@@ -1100,6 +1100,8 @@ class VpsWheelJobRunner(
                             },
                         ),
                 )
+                // E10: warm the Gradle caches in the background while the planner runs. Eval-only jobs skip it.
+                if (!spec.evalOnly) tools.startGradlePrewarm()
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
 
@@ -1507,6 +1509,7 @@ class VpsWheelJobRunner(
                 }
                 speculativeCritic?.second?.cancel()
                 speculativeCritic = null
+                runCatching { tools.cancelGradlePrewarm() }
                 mmu.ledger.releaseFileLocks(WORKER_ID)
                 // Tüm API/GitHub token'ları ve oturum sır maskeleri bellekten temizlenir (diske zaten hiç yazılmadı).
                 secretMasker.wipe()
@@ -3140,6 +3143,104 @@ class VpsWheelJobRunner(
             ctx.emit("critic_review", JSONObject().put("status", "SPECULATIVE").put("message", "Critic, Gradle çalışırken aynı değişikliği inceliyor."))
         }
 
+        /**
+         * X1: the change touches no Gradle module, so no Gradle run happens. A changed `.py` file runs pytest instead
+         * (when python3 is available); its exit code is the verification result. Otherwise the check is skipped.
+         */
+        private suspend fun verifyWithoutGradleModule(
+            workerMessages: AppendOnlyTail,
+            changedPaths: List<String>,
+        ): TurnResult {
+            val python3 = runCatching { tools.runShell("command -v python3").exitCode == 0 }.getOrDefault(false)
+            val pytest = VpsLocalTools.pythonVerifyCommand(changedPaths, python3)
+            if (pytest == null) {
+                val note = "Gradle modülü değişmedi; Gradle doğrulaması atlandı"
+                ctx.emit(
+                    "verify",
+                    JSONObject()
+                        .put("task", "")
+                        .put("round", turn)
+                        .put("skipped", true)
+                        .put("message", note),
+                )
+                val skippedSummary = "SKIPPED — değişiklik hiçbir Gradle modülüne dokunmuyor; Gradle çalıştırılmadı."
+                if (securityGateBlocksNonGradle(workerMessages, skippedSummary)) return TurnResult.NEXT
+                handoffLedger.recordVerifiedFact(note)
+                verified = true
+                gradleSummary = skippedSummary
+                return TurnResult.NEXT
+            }
+            ctx.emit(
+                "verify",
+                JSONObject()
+                    .put("task", pytest)
+                    .put("round", turn)
+                    .put("message", "Doğrulama · $pytest (tur $turn)"),
+            )
+            watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
+            val result = tools.runShell(pytest)
+            val tail = result.output.lines().takeLast(40).joinToString("\n").take(1_500)
+            ctx.emit(
+                "gradle",
+                JSONObject()
+                    .put("exitCode", result.exitCode)
+                    .put("output", tail)
+                    .put(
+                        "message",
+                        if (result.exitCode == 0) "pytest geçti · $pytest" else "pytest başarısız (exit=${result.exitCode})",
+                    ),
+            )
+            if (result.exitCode != 0) {
+                workerMessages +=
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", "pytest başarısız (exit=${result.exitCode}) · $pytest\n$tail\nHatayı düzelt ve yeniden doğrula.")
+                hasBackpressure = true
+                return TurnResult.NEXT
+            }
+            val pytestSummary = "pytest doğrulaması geçti · $pytest · exit=0"
+            if (securityGateBlocksNonGradle(workerMessages, pytestSummary)) return TurnResult.NEXT
+            verified = true
+            gradleSummary = pytestSummary
+            handoffLedger.recordVerifiedFact("pytest geçti · $pytest · exit=0")
+            handoffLedger.clearOpenFailures("gradle")
+            bus.markVerifierPassed()
+            return TurnResult.NEXT
+        }
+
+        /**
+         * X1: a change outside every Gradle module still goes through the Security & Lint Gate (secrets, banned
+         * patterns) before it counts as verified. Returns true when the gate blocked the push.
+         */
+        private suspend fun securityGateBlocksNonGradle(workerMessages: AppendOnlyTail, summary: String): Boolean {
+            val gate =
+                tools.runSecurityLintGate(
+                    gradleSummary = summary,
+                    baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
+                    allowKtlintWarnOnly = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS,
+                )
+            if (!gate.blocked) {
+                gateBlockFeedback = null
+                return false
+            }
+            if (gate.blockedOnlyByKtlint) ktlintRepairTurns++
+            gateBlockFeedback = gate.feedback
+            ctx.emit(
+                "security_gate",
+                JSONObject()
+                    .put("blocked", true)
+                    .put("round", turn)
+                    .put("feedback", gate.feedback.take(1_500))
+                    .put("message", "Security & Lint Gate · push engellendi (tur $turn)"),
+            )
+            workerMessages +=
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", securityGateFeedback(gate.feedback))
+            hasBackpressure = true
+            return true
+        }
+
         /** The speculative verdict when it reviewed exactly the current diff; null means review now. */
         private suspend fun takeSpeculativeCritic(): VpsAdversarialReviewer.Result? {
             val (fingerprint, deferred) = speculativeCritic ?: return null
@@ -3171,6 +3272,19 @@ class VpsWheelJobRunner(
                 gradleSummary = "SKIPPED — repoda gradlew yok; yerel derleme/test çalıştırılmadı, doğrulama CI'da."
                 return TurnResult.NEXT
             }
+            // X1: the change touches no Gradle module (bench scripts, docs): the module suite is not run at all.
+            val changedForFinal =
+                if (hasGradle && godot == null) {
+                    currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get)
+                } else {
+                    emptyList()
+                }
+            if (changedForFinal.isNotEmpty() && gradleTask.trim() == DEFAULT_GRADLE_TASK &&
+                VpsLocalTools.resolveAffectedGradleTask(changedForFinal, DEFAULT_GRADLE_TASK, spec.evalOnly) ==
+                VpsLocalTools.NO_GRADLE_MODULE_TASK
+            ) {
+                return verifyWithoutGradleModule(workerMessages, changedForFinal)
+            }
             startSpeculativeCritic()
             // ---- Kör Denetçi: Gradle doğrulaması ----
             val finalGradleTask =
@@ -3179,7 +3293,7 @@ class VpsWheelJobRunner(
                 } else if (hasGradle) {
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = gradleTask,
-                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get),
+                        changedPaths = changedForFinal,
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
                             resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
@@ -6663,12 +6777,19 @@ class VpsWheelJobRunner(
             if (!gradleGuard.shouldRun(gradleKey, workspaceFingerprint(tools))) {
                 return gradleGuard.loopBreakerMessage(gradleKey) to false
             }
+            val changedNow = runCatching { changedPaths() }.getOrDefault(emptyList())
+            // X1: the default task on a change that touches no Gradle module (bench scripts, docs): nothing to verify.
+            if (taskName.trim() == DEFAULT_GRADLE_TASK && changedNow.isNotEmpty() &&
+                VpsLocalTools.resolveAffectedGradleTask(changedNow, DEFAULT_GRADLE_TASK) == VpsLocalTools.NO_GRADLE_MODULE_TASK
+            ) {
+                return "SKIPPED — değişiklik hiçbir Gradle modülüne ya da build dosyasına dokunmuyor; Gradle çalıştırılmadı." to false
+            }
             return try {
                 val fastRes =
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = taskName,
                         explicitTests = testsFilter,
-                        changedPaths = runCatching { changedPaths() }.getOrDefault(emptyList()),
+                        changedPaths = changedNow,
                         isFinalGate = false,
                         resolveFinalTask = { task, paths -> resolveFinalGradleTask(task, paths) },
                         repoRoot = tools.root,

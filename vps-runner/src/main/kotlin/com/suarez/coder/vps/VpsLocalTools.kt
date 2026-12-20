@@ -1074,12 +1074,36 @@ class VpsLocalTools(
     @Volatile
     var gradleExecutable: String? = null
 
+    /** E10: the background compile started with the worktree; a real Gradle run waits for it first. */
+    @Volatile
+    internal var gradlePrewarm: GradlePrewarm? = null
+
+    /**
+     * E10: starts the best-effort prewarm compile. Skipped when the repo has no `gradlew`. Never throws.
+     * Returns true when a prewarm was started.
+     */
+    fun startGradlePrewarm(): Boolean =
+        runCatching {
+            val buildRoot = BuildRootDetector.gradleRoot(root) ?: return@runCatching false
+            if (!File(buildRoot, "gradlew").isFile) return@runCatching false
+            val cmd = buildGradleCommand(PREWARM_GRADLE_TASKS, GradleCacheConfig.buildArgs(enableConfigurationCache = null))
+            gradlePrewarm = GradlePrewarm(cmd, buildRoot)
+            true
+        }.getOrDefault(false)
+
+    /** E10: kills the prewarm if it is still running (the job ended or was cancelled). */
+    fun cancelGradlePrewarm() {
+        gradlePrewarm?.cancel()
+    }
+
     fun runGradle(
         task: String,
         extraArgs: List<String> = emptyList(),
         tests: String? = null,
         enableConfigurationCache: Boolean? = null,
     ): GradleResult {
+        // E10: never two Gradle builds in one worktree: the prewarm compile finishes (or is killed) first.
+        gradlePrewarm?.awaitFinished()
         val (effTask, effTests) = GradleTestTaskPolicy.sanitize(task, tests)
         val existingTokens =
             (effTask.trim().split(Regex("\\s+")) + extraArgs.flatMap { it.trim().split(Regex("\\s+")) })
@@ -1163,6 +1187,8 @@ class VpsLocalTools(
         // E1: a `cd /testbed` (or `/testbed/...`) prefix from a foreign prompt is meaningless in this worktree.
         val stripped = stripForeignTestbedPrefix(original, root.canonicalFile.path)
         val cmd = stripped.ifBlank { original }
+        // E10: a `./gradlew` typed into run_shell must not overlap the prewarm compile either.
+        if (cmd.contains("gradlew")) gradlePrewarm?.awaitFinished()
         val timeout = (timeoutSec ?: effectiveShellTimeoutSec(cmd)).coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
         lastShellChangedWorkspace = false
         val cwdNote = if (cmd != original) "note: leading /testbed path removed; actual repo cwd is ${root.canonicalFile.path}\n" else ""
@@ -4436,10 +4462,14 @@ class VpsLocalTools(
             return out.toString()
         }
 
+        /** X1: returned by [resolveAffectedGradleTask] when the changes touch no Gradle module or build file. */
+        const val NO_GRADLE_MODULE_TASK = ""
+
         /**
          * Pure affected-module resolver. Empty input keeps [defaultTask]; app/root build
          * changes include `:app:testDebugUnitTest`; core/vps-runner-only changes avoid
-         * the expensive `:app` Robolectric suite entirely.
+         * the expensive `:app` Robolectric suite entirely. Changes that touch none of
+         * them (bench scripts, docs) return [NO_GRADLE_MODULE_TASK] so no Gradle run happens.
          */
         fun resolveAffectedGradleTask(
             changedPaths: List<String>,
@@ -4458,6 +4488,7 @@ class VpsLocalTools(
                         path.startsWith("build.gradle.") ||
                         path == "settings.gradle" || path == "settings.gradle.kts" ||
                         path.startsWith("settings.gradle.") ||
+                        path == "gradle.properties" || path == "gradlew" || path == "gradlew.bat" ||
                         path == "gradle" || path.startsWith("gradle/")
                 }
             val touchesCore = normalized.any { it == "core" || it.startsWith("core/") }
@@ -4473,7 +4504,53 @@ class VpsLocalTools(
             if (touchesCore && touchesVpsRunner) return ":core:test :vps-runner:test"
             if (touchesCore) return if (evalOnly) ":core:test" else ":core:test :vps-runner:test"
             if (touchesVpsRunner) return ":vps-runner:test"
-            return defaultTask
+            // Source or build-like files outside a known module may still belong to a Gradle build (root `src/`,
+            // a root-level .kt): only changes that are clearly not Gradle input skip the run.
+            if (normalized.any { it.startsWith("src/") || isCodePath(it) }) return defaultTask
+            return NO_GRADLE_MODULE_TASK
+        }
+
+        /**
+         * X1: the changed `.py` files reduced to pytest targets: each file's top-level directory, or the file itself
+         * when it sits at the repo root. Null when no Python file changed.
+         */
+        fun pythonVerifyTargets(changedPaths: List<String>): List<String>? {
+            val py =
+                changedPaths
+                    .map { normalizeChangedPath(it) }
+                    .filter { it.endsWith(".py") && it.isNotBlank() }
+            if (py.isEmpty()) return null
+            return py.map { p -> if (p.contains('/')) p.substringBefore('/') else p }.distinct().sorted()
+        }
+
+        /**
+         * X1 branch choice: `python3 -m pytest -q <targets>` when a `.py` file changed and python3 is available.
+         * Null means there is nothing to run here.
+         */
+        fun pythonVerifyCommand(
+            changedPaths: List<String>,
+            python3Available: Boolean,
+        ): String? {
+            val targets = pythonVerifyTargets(changedPaths)?.takeIf { python3Available } ?: return null
+            return "python3 -m pytest -q " + targets.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        }
+
+        /** E10: the Gradle tasks the background prewarm compiles so the first real run finds warm caches. */
+        const val PREWARM_GRADLE_TASKS = ":core:compileKotlin :vps-runner:compileKotlin"
+
+        /** E10: starts a prewarm process with the same secret-stripped environment as [runProcessWithTimeout]. */
+        internal fun startGradlePrewarmProcess(
+            command: List<String>,
+            workdir: File,
+        ): Process {
+            val pb =
+                ProcessBuilder(command)
+                    .directory(workdir)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            pb.environment().keys.removeAll { isSecretEnvName(it) }
+            pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
+            return pb.start()
         }
 
         /**
