@@ -54,6 +54,15 @@ class LiveCouncilOrchestrator(
         val message: KonseyMessage,
     )
 
+    /** One seat's round-1 answer, held until all seats finish so history and events are written in seat order. */
+    private class Round1Take(
+        val seat: KonseySeat,
+        val seatState: SeatConversationState,
+        val prompt: String,
+        val interventionCount: Int,
+        val message: KonseyMessage,
+    )
+
     private class SeatConversationState {
         val history: MutableList<ChatMessage> = ArrayList()
         var deliveredEventCursor: Int = 0
@@ -295,6 +304,7 @@ class LiveCouncilOrchestrator(
                 ?.takeIf { it.pages.isNotEmpty() }
         val initialTarget = safeConfig.debateRounds.coerceIn(KonseyConfig.MIN_DEBATE_ROUNDS, KonseyConfig.MAX_DEBATE_ROUNDS)
         val agendaId = "ag-" + UUID.randomUUID().toString().take(8)
+        startSpendMeter(safeConfig.maxCostUsd)
         synchronized(stateLock) {
             interventions.clear()
             agendaEvents.clear()
@@ -333,6 +343,8 @@ class LiveCouncilOrchestrator(
                 latestVerdict = null,
                 lastActivityAt = topicMsg.timestamp,
                 evidence = null,
+                costCapReached = false,
+                seatErrors = emptyList(),
             )
         }
 
@@ -347,31 +359,56 @@ class LiveCouncilOrchestrator(
         val debateMessages = ArrayList<KonseyMessage>()
 
         // ---- TUR 1: Independent member takes ----
-        for (seat in safeConfig.seats) {
-            awaitIfPaused()
-            if (skipToChairman.get() && round1Messages.isNotEmpty()) break
-            val seatState = synchronized(stateLock) { seatConversationFor(seat.id) }
-            val currentInterventions = interventions.toList()
-            val prompt = buildRound1Prompt(cleanTopic, seat, currentInterventions, evidenceBlockFor(seat.id))
-            val msg = invokeSeatTurn(
-                agendaId = agendaId,
-                seat = seat,
-                round = 1,
-                kind = KonseyMessageKind.MEMBER_ROUND_1,
-                systemPrompt = seatSystemPrompt(seat),
-                priorHistory = seatState.history.toList(),
-                userPrompt = prompt,
-                roleTag = "round1",
-            )
-            if (msg != null) {
-                synchronized(stateLock) {
-                    seatState.history += ChatMessage.User(prompt)
-                    seatState.history += ChatMessage.Assistant(msg.text, model = seat.modelRef.model)
-                    seatState.deliveredInterventionCursor = currentInterventions.size
-                    agendaEvents += AgendaEvent(round = 1, message = msg)
-                }
-                round1Messages += msg
+        // Seats answer in parallel (at most ROUND1_SEAT_CONCURRENCY at once). Results are written back in seat order.
+        val round1Takes =
+            coroutineScope {
+                val gate = Semaphore(ROUND1_SEAT_CONCURRENCY)
+                safeConfig.seats.mapIndexed { index, seat ->
+                    async {
+                        gate.withPermit {
+                            awaitIfPaused()
+                            // The first seat always runs, so a skip request can never leave round 1 empty.
+                            if (index > 0 && skipToChairman.get()) return@withPermit null
+                            val seatState = synchronized(stateLock) { seatConversationFor(seat.id) }
+                            val currentInterventions = interventions.toList()
+                            val prompt = buildRound1Prompt(cleanTopic, seat, currentInterventions, evidenceBlockFor(seat.id))
+                            val msg =
+                                invokeSeatTurn(
+                                    agendaId = agendaId,
+                                    seat = seat,
+                                    round = 1,
+                                    kind = KonseyMessageKind.MEMBER_ROUND_1,
+                                    systemPrompt = seatSystemPrompt(seat),
+                                    priorHistory = seatState.history.toList(),
+                                    userPrompt = prompt,
+                                    roleTag = "round1",
+                                    publishMessage = false,
+                                )
+                            if (msg == null) null else Round1Take(seat, seatState, prompt, currentInterventions.size, msg)
+                        }
+                    }
+                }.awaitAll()
             }
+        val publishedRound1 = round1Takes.filterNotNull()
+        if (publishedRound1.isNotEmpty()) {
+            updateState { state ->
+                state.copy(
+                    messages = state.messages + publishedRound1.map { it.message },
+                    activeSpeakerPreview = "",
+                    lastActivityAt = publishedRound1.last().message.timestamp,
+                )
+            }
+        }
+        for (take in round1Takes) {
+            if (take == null) continue
+            val msg = take.message
+            synchronized(stateLock) {
+                take.seatState.history += ChatMessage.User(take.prompt)
+                take.seatState.history += ChatMessage.Assistant(msg.text, model = take.seat.modelRef.model)
+                take.seatState.deliveredInterventionCursor = take.interventionCount
+                agendaEvents += AgendaEvent(round = 1, message = msg)
+            }
+            round1Messages += msg
         }
 
         if (round1Messages.isEmpty()) {
@@ -429,6 +466,7 @@ class LiveCouncilOrchestrator(
         if (agendaId.isBlank()) return null
         val topic = snapshot.topic.ifBlank { snapshot.latestVerdict?.topic.orEmpty() }
         if (topic.isBlank()) return null
+        startSpendMeter(config.sanitized().maxCostUsd)
 
         val safeConfig = config.sanitized()
         hydrateSeatConversationsFromStateIfNeeded(agendaId, topic, safeConfig)
@@ -515,6 +553,10 @@ class LiveCouncilOrchestrator(
         for (seat in seats) {
             awaitIfPaused()
             if (skipToChairman.get()) break
+            if (costCapReached()) {
+                noteCostCapOnce(agendaId, round)
+                break
+            }
             val seatState = synchronized(stateLock) { seatConversationFor(seat.id) }
             val currentInterventions = interventions.toList()
             val deltaSnapshot = synchronized(stateLock) {
@@ -718,6 +760,7 @@ class LiveCouncilOrchestrator(
     ): List<PeerBallot> = coroutineScope {
         seats.map { seat ->
             async {
+                if (costCapReached()) return@async null
                 try {
                     withTimeout(seatTimeoutMs) {
                         val client = clientFactory.create(seat.modelRef)
@@ -739,8 +782,14 @@ class LiveCouncilOrchestrator(
                         )
                     }
                 } catch (ce: CancellationException) {
-                    if (ce is TimeoutCancellationException) null else throw ce
-                } catch (_: Throwable) {
+                    if (ce is TimeoutCancellationException) {
+                        recordSeatError("ranking", seat, ce)
+                        null
+                    } else {
+                        throw ce
+                    }
+                } catch (t: Throwable) {
+                    recordSeatError("ranking", seat, t)
                     null
                 }
             }
@@ -904,7 +953,13 @@ class LiveCouncilOrchestrator(
         priorHistory: List<ChatMessage>,
         userPrompt: String,
         roleTag: String,
+        /** False keeps the answer out of the transcript; the caller publishes it later in seat order. */
+        publishMessage: Boolean = true,
     ): KonseyMessage? {
+        if (costCapReached()) {
+            noteCostCapOnce(agendaId, round)
+            return null
+        }
         updateState {
             it.copy(
                 activeSpeakerName = seat.shortLabel(),
@@ -933,6 +988,7 @@ class LiveCouncilOrchestrator(
                 val cost = resolveCallCost(seat.modelRef.model, resp.usage, resp.costUsd)
                 recordCallStats(seat.modelRef, roleTag, resp.usage, cost)
                 if (text.isBlank()) {
+                    recordSeatError("round $round", seat, IllegalStateException("empty response"))
                     appendSystemStatus(
                         agendaId = agendaId,
                         round = round,
@@ -957,7 +1013,7 @@ class LiveCouncilOrchestrator(
                     )
                     updateState { state ->
                         state.copy(
-                            messages = state.messages + msg,
+                            messages = if (publishMessage) state.messages + msg else state.messages,
                             activeSpeakerPreview = "",
                             lastActivityAt = msg.timestamp,
                         )
@@ -967,6 +1023,7 @@ class LiveCouncilOrchestrator(
             }
         } catch (ce: CancellationException) {
             if (ce is TimeoutCancellationException) {
+                recordSeatError("round $round", seat, ce)
                 appendSystemStatus(
                     agendaId = agendaId,
                     round = round,
@@ -978,10 +1035,11 @@ class LiveCouncilOrchestrator(
                 throw ce
             }
         } catch (t: Throwable) {
+            recordSeatError("round $round", seat, t)
             appendSystemStatus(
                 agendaId = agendaId,
                 round = round,
-                text = "${seat.shortLabel()} yanıt veremedi (${t.message?.take(90) ?: "hata"}); devam ediliyor.",
+                text = "${seat.shortLabel()} yanıt veremedi (${t::class.simpleName}: ${t.message?.take(90) ?: "hata"}); devam ediliyor.",
                 isError = true,
             )
             null
@@ -1013,6 +1071,53 @@ class LiveCouncilOrchestrator(
         }
     }
 
+    /** Spend of the debate in progress. Reset by runDebate and extendOneMoreRound; read by every seat call. */
+    private val spendLock = Any()
+    private var debateSpendUsd = 0.0
+    private var debateMaxCostUsd: Double? = null
+    private val capNoted = AtomicBoolean(false)
+
+    private fun startSpendMeter(maxCostUsd: Double?) {
+        synchronized(spendLock) {
+            debateSpendUsd = 0.0
+            debateMaxCostUsd = maxCostUsd
+        }
+        capNoted.set(false)
+    }
+
+    private fun costCapReached(): Boolean =
+        synchronized(spendLock) { debateMaxCostUsd?.let { debateSpendUsd >= it } ?: false }
+
+    /** Once per debate: a visible note and a state flag, so the UI and the transcript both say why seats stopped. */
+    private fun noteCostCapOnce(agendaId: String, round: Int) {
+        if (!capNoted.compareAndSet(false, true)) return
+        val (spent, cap) = synchronized(spendLock) { debateSpendUsd to debateMaxCostUsd }
+        updateState { it.copy(costCapReached = true) }
+        appendSystemStatus(
+            agendaId = agendaId,
+            round = round,
+            text = "Maliyet sınırına ulaşıldı (\$${String.format(java.util.Locale.ROOT, "%.4f", spent)} / \$${String.format(java.util.Locale.ROOT, "%.4f", cap ?: 0.0)}). " +
+                "Yeni üye çağrısı başlatılmadı; mevcut görüşlerle devam ediliyor.",
+            isError = true,
+        )
+    }
+
+    private fun recordSeatError(
+        stage: String,
+        seat: KonseySeat,
+        t: Throwable,
+    ) {
+        val err =
+            KonseySeatError(
+                stage = stage,
+                seatId = seat.id,
+                seatName = seat.shortLabel(),
+                errorType = t::class.simpleName ?: "Error",
+                message = (t.message ?: "").take(200),
+            )
+        updateState { it.copy(seatErrors = it.seatErrors + err) }
+    }
+
     private fun resolveCallCost(modelId: String, usage: Usage, apiCostUsd: Double?): Double {
         if (apiCostUsd != null && apiCostUsd >= 0.0) return apiCostUsd
         usage.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
@@ -1021,6 +1126,7 @@ class LiveCouncilOrchestrator(
     }
 
     private fun recordCallStats(ref: ModelRef, roleTag: String, usage: Usage, costUsd: Double) {
+        synchronized(spendLock) { debateSpendUsd += costUsd.coerceAtLeast(0.0) }
         updateState { state ->
             state.copy(stats = state.stats.plus(usage, costUsd))
         }
@@ -1352,6 +1458,7 @@ class LiveCouncilOrchestrator(
         const val EVIDENCE_NOTE_MAX_OUTPUT_TOKENS = 1_200
         /** P-6: seats reading evidence at the same time. */
         const val EVIDENCE_SEAT_CONCURRENCY = 5
+        const val ROUND1_SEAT_CONCURRENCY = 3
 
         const val DEFAULT_SEAT_TIMEOUT_MS = 120_000L
         const val DEFAULT_CHAIRMAN_TIMEOUT_MS = 180_000L
