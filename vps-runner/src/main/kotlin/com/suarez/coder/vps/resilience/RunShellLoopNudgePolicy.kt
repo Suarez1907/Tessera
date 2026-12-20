@@ -1,19 +1,22 @@
 package com.suarez.coder.vps.resilience
 
 /**
- * P27b — RunShellLoopNudgePolicy.
+ * Soft and urgent nudges for the `run_shell` loop, keyed to the consecutive count kept by RunShellLoopGuard.
  *
- * Stateful tracker that nudges cheap models away from the 24-call `run_shell`
- * loop-breaker HARD_STOP by escalating soft nudges before the hard stop.
+ * The caller passes the guard's count after every tool call. Each level fires once per streak, on the call that
+ * first reaches it. A count lower than the previous one means the guard reset (a file edit or other progress), so the
+ * next streak starts fresh. The hard stop is enforced by the guard; this policy only names that limit in its text.
  *
- * Strictly fail-open: never throws on blank/weird tool names.
+ * Strictly fail-open: never throws.
  */
 class RunShellLoopNudgePolicy(
-    val softNudgeThreshold: Int = 10,
-    val urgentNudgeThreshold: Int = 18,
-    val hardStopThreshold: Int = 24,
+    val softNudgeThreshold: Int = DEFAULT_SOFT_NUDGE_THRESHOLD,
+    val hardStopThreshold: Int = DEFAULT_HARD_STOP_THRESHOLD,
 ) {
-    /** Action returned by [onToolCall] for the caller to surface or enforce. */
+    /** Halfway between the soft nudge and the hard stop. */
+    val urgentNudgeThreshold: Int = softNudgeThreshold + (hardStopThreshold - softNudgeThreshold) / 2
+
+    /** Action returned by [onGuardCount] for the caller to surface. */
     sealed class Action {
         object CONTINUE : Action()
 
@@ -24,87 +27,47 @@ class RunShellLoopNudgePolicy(
         data class URGENT_NUDGE(
             val message: String,
         ) : Action()
-
-        data class HARD_STOP(
-            val message: String,
-        ) : Action()
     }
 
-    private var streak: Int = 0
-
-    /** Current consecutive `run_shell` streak without a file mutation. */
-    fun currentStreak(): Int = streak
-
-    /** Reset the consecutive `run_shell` streak to zero. */
-    fun reset() {
-        streak = 0
-    }
+    private var lastCount = 0
+    private var highestLevelFired = NO_LEVEL
 
     /**
-     * Observe a tool call and return the escalation [Action].
-     *
-     * - Any file mutation (`write_file`, `patch_file`, `edit_file`, `apply_patch`,
-     *   or `isFileMutation = true`) resets the streak to 0 and returns CONTINUE.
-     * - Consecutive `run_shell` calls without mutation escalate:
-     *   SOFT_NUDGE at [softNudgeThreshold], URGENT_NUDGE at [urgentNudgeThreshold],
-     *   HARD_STOP at [hardStopThreshold].
-     * - Non-shell, non-mutation tools leave the streak untouched and return CONTINUE.
+     * Observes the guard's consecutive `run_shell` count after a tool call and returns the nudge for it, if any.
+     * SOFT_NUDGE is returned on the first call at [softNudgeThreshold], URGENT_NUDGE on the first call at
+     * [urgentNudgeThreshold]. Every other call returns CONTINUE.
      */
-    fun onToolCall(
-        toolName: String,
-        isFileMutation: Boolean = false,
-    ): Action {
-        val name =
-            try {
-                toolName?.trim()?.lowercase().orEmpty()
-            } catch (_: Throwable) {
-                ""
+    fun onGuardCount(count: Int): Action {
+        if (count < lastCount) highestLevelFired = NO_LEVEL
+        lastCount = count
+        val level =
+            when {
+                count >= urgentNudgeThreshold -> URGENT_LEVEL
+                count >= softNudgeThreshold -> SOFT_LEVEL
+                else -> NO_LEVEL
             }
-
-        if (isFileMutation || name in MUTATION_TOOLS) {
-            reset()
-            return Action.CONTINUE
-        }
-
-        if (name != SHELL_TOOL) {
-            return Action.CONTINUE
-        }
-
-        streak += 1
-        return when {
-            streak >= hardStopThreshold -> {
-                Action.HARD_STOP(
-                    "HARD_STOP: $streak consecutive run_shell calls without any file mutation " +
-                        "(limit $hardStopThreshold). Stop exploring and write the code now with " +
-                        "write_file/patch_file, then verify with a single targeted test run.",
-                )
-            }
-
-            streak >= urgentNudgeThreshold -> {
-                Action.URGENT_NUDGE(
-                    "URGENT NUDGE: $streak consecutive run_shell calls without any file mutation. " +
-                        "Hard stop is imminent at $hardStopThreshold calls. Immediately write your " +
-                        "code with write_file/patch_file instead of running more shell commands.",
-                )
-            }
-
-            streak >= softNudgeThreshold -> {
-                Action.SOFT_NUDGE(
-                    "SOFT NUDGE: $streak consecutive run_shell calls without any file mutation. " +
-                        "Consider using read_file/write_file/patch_file directly instead of shell " +
-                        "exploration; you have $urgentNudgeThreshold calls before an urgent warning " +
-                        "and $hardStopThreshold before a hard stop.",
-                )
-            }
-
-            else -> {
-                Action.CONTINUE
-            }
+        if (level == NO_LEVEL || level <= highestLevelFired) return Action.CONTINUE
+        highestLevelFired = level
+        return if (level == URGENT_LEVEL) {
+            Action.URGENT_NUDGE(
+                "URGENT NUDGE: $count consecutive run_shell calls without a file edit. The run is stopped at " +
+                    "$hardStopThreshold counted calls. Write the code now with write_file/patch_file instead of " +
+                    "running more shell commands. Build and test commands are not counted.",
+            )
+        } else {
+            Action.SOFT_NUDGE(
+                "SOFT NUDGE: $count consecutive run_shell calls without a file edit. Prefer read_file/write_file/" +
+                    "patch_file over shell exploration. An urgent warning comes at $urgentNudgeThreshold calls, and " +
+                    "the run is stopped at $hardStopThreshold counted calls. Build and test commands are not counted.",
+            )
         }
     }
 
     companion object {
-        private const val SHELL_TOOL = "run_shell"
-        private val MUTATION_TOOLS = setOf("write_file", "patch_file", "edit_file", "apply_patch")
+        const val DEFAULT_SOFT_NUDGE_THRESHOLD = 12
+        const val DEFAULT_HARD_STOP_THRESHOLD = 24
+        private const val NO_LEVEL = 0
+        private const val SOFT_LEVEL = 1
+        private const val URGENT_LEVEL = 2
     }
 }

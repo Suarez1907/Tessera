@@ -16,6 +16,13 @@ object GradleTestTaskPolicy {
         return tasks.isNotEmpty() && tasks.all { isTestTaskName(it.substringAfterLast(':')) }
     }
 
+    /** The test task to run a filter on: [task] itself when it is a test task, `:core:test` for `:core:compileKotlin`, else null. */
+    fun testTaskOf(task: String): String? {
+        if (isTestTask(task)) return task.trim()
+        val module = singleTaskModule(task) ?: return null
+        return testTaskFor(module)
+    }
+
     /**
      * Returns the task and test filter to run.
      * A blank [tests] yields the task unchanged with no filter.

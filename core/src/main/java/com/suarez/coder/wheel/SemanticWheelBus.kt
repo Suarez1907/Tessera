@@ -611,7 +611,9 @@ class SemanticWheelBus(
         if (brokenContract.isNotBlank()) {
             return VerifierDefectClass.ARCHITECTURAL_DEFECT
         }
-        val combined = (findings + listOf(fullErrorOrStacktrace)).joinToString("\n")
+        // Only failure lines decide the class. Plain Gradle output also carries generic words such as "dependency"
+        // or "interface" in task headers and progress lines, which made every red build look architectural.
+        val combined = (findings + parsedErrorLines(fullErrorOrStacktrace)).joinToString("\n")
         if (CONTRACT_DEFECT_REGEX.containsMatchIn(combined)) {
             return VerifierDefectClass.ARCHITECTURAL_DEFECT
         }
@@ -1000,6 +1002,26 @@ class SemanticWheelBus(
             """tasarım|design|mimari|architect|arayüz|interface|uyumsuz|mismatch|incompatib|çakış|conflict|bağımlılık|dependency|protocol|schema|şema|cross[- ]?file|çoklu\s+dosya""",
             RegexOption.IGNORE_CASE,
         )
+
+        private val TASK_FAILED_LINE_REGEX = Regex("""> Task .+ FAILED""")
+
+        /**
+         * The failure lines of compiler or Gradle output: `e: ...`, `error:`, `FAILED`, `Caused by:`,
+         * `> Task ... FAILED`, and any line naming an exception. Every other line is not a failure.
+         */
+        fun parsedErrorLines(output: String): List<String> =
+            output.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && isFailureLine(it) }
+                .toList()
+
+        private fun isFailureLine(line: String): Boolean =
+            line.startsWith("e: ") ||
+                line.startsWith("error:") ||
+                line.startsWith("FAILED") ||
+                line.startsWith("Caused by:") ||
+                TASK_FAILED_LINE_REGEX.matches(line) ||
+                line.contains("Exception")
 
         fun sha256Hex(text: String): String =
             com.suarez.coder.util.Sha256.hex(text)

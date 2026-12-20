@@ -720,10 +720,12 @@ class VpsBulletproofCompletionTest {
             assertEquals(5_000L, VpsWheelJobRunner.resolveLlmRetryDelayMs(1, 502, null))
             assertEquals(12_000L, VpsWheelJobRunner.resolveLlmRetryDelayMs(2, 500, null))
             assertEquals(7_000L, VpsWheelJobRunner.resolveLlmRetryDelayMs(0, 429, "7"))
-            assertEquals(30_000L, VpsWheelJobRunner.resolveLlmRetryDelayMs(0, 429, "120"))
+            assertEquals(90_000L, VpsWheelJobRunner.resolveLlmRetryDelayMs(0, 429, "120"))
 
-            // End-to-end runner transient retry test: 429 (Retry-After: 45 -> capped 30s), 503, empty choices, then 200 OK
+            // End-to-end runner transient retry test: 429 (Retry-After: 45s, within the 90s cap), 503, empty choices, then 200 OK
             val sleepDelays = CopyOnWriteArrayList<Long>()
+            llmQueue += MockResponse().setResponseCode(429).addHeader("Retry-After", "45").setBody("""{"error":"rate limit"}""")
+            // The planner's retry after the Retry-After wait is also rate limited. Only this second 429 fails over.
             llmQueue += MockResponse().setResponseCode(429).addHeader("Retry-After", "45").setBody("""{"error":"rate limit"}""")
             llmQueue += MockResponse().setResponseCode(503).setBody("""{"error":"overloaded"}""")
             llmQueue += MockResponse().setResponseCode(200).setBody("""{"choices":[]}""")
@@ -742,13 +744,14 @@ class VpsBulletproofCompletionTest {
                     retrySleeper = { sleepDelays += it },
                 )
             assertEquals("completed", job.status)
-            // The locked planner's 429 now fails over to the implementer model without a wait (P13a), so only the
-            // 503 and empty-choices retries sleep here. The 429 Retry-After cap is still covered by resolveLlmRetryDelayMs above.
-            assertEquals(listOf(2_000L, 5_000L), sleepDelays.toList())
+            // B5: the planner's first 429 (Retry-After 45s, within the 90s cap) is waited out once on the same model.
+            // A second 429 then fails over. The 503 and empty-choices retries follow on the failover model. The 429 cap is still covered by resolveLlmRetryDelayMs above.
+            assertEquals(listOf(45_000L, 2_000L, 5_000L), sleepDelays.toList())
             val planner429Failover = job.events.filter { it.type == "model_budget_routed" }.map { org.json.JSONObject(it.data) }
             assertTrue(planner429Failover.any { it.optString("reason") == "instant_failover_429" && it.optString("role") == "planner" })
             val retryEvents = job.events.filter { it.type == "llm_retry" }
-            assertEquals(2, retryEvents.size)
+            // The Retry-After wait, the 503 retry and the empty-choices retry.
+            assertEquals(3, retryEvents.size)
             assertTrue(retryEvents.none { it.terminal })
 
             // Transient socket disconnect/IOException retries up to 3 times with 2s->5s->12s and recovers
