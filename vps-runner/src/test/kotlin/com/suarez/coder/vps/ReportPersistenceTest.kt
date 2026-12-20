@@ -17,7 +17,7 @@ class ReportPersistenceTest {
             assertEquals(body.length, persisted.bytes)
             assertEquals("Full review", persisted.summary)
             val meta = ReportPersistence.toMetadata(persisted)
-            assertEquals(persisted.path, meta.getString("reportPath"))
+            assertEquals("readonly-final-report.md", meta.getString("reportPath"))
             assertEquals("Full review", meta.getString("reportSummary"))
             assertEquals(body.length, meta.getInt("reportBytes"))
         } finally {

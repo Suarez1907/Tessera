@@ -82,6 +82,8 @@ import com.suarez.coder.vps.routing.JobPinScope
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
+import com.suarez.coder.vps.routing.LlmRequestParams
+import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -199,6 +201,7 @@ class VpsWheelJobRunner(
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
     private val unsupportedParams = UnsupportedLlmParamCache()
     private val baselineVerifier = GradleBaselineVerifier()
+    private val uncachedTurnCap = UncachedTurnCap()
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -6040,6 +6043,27 @@ class VpsWheelJobRunner(
             if (overflowCandidates.isEmpty()) escalationCandidates else overflowCandidates + escalationCandidates
         val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens, scope = pinScope)
         var activeBinding = budgetSelection.binding
+        // B5: after two uncached turns in a row for this job, wait for the primary's cooldown (max 60 s) instead of another uncached turn.
+        if (rateBudgetScheduler.hasPromptCache(binding) &&
+            !rateBudgetScheduler.hasPromptCache(activeBinding) &&
+            uncachedTurnCap.isBlocked(pinScope)
+        ) {
+            val capWaitMs =
+                uncachedTurnCap.waitMs(rateBudgetScheduler.cooldownRemainingMs(binding.provider, binding.model))
+            sse?.invoke(
+                "model_budget_wait",
+                JSONObject()
+                    .put(
+                        "message",
+                        "${activeBinding.model} önbelleksiz üst üste ${uncachedTurnCap.streak(pinScope)} tur; " +
+                            "${binding.model} için ${(capWaitMs + 999L) / 1000L} sn bekleniyor",
+                    ).put("model", binding.model)
+                    .put("waitMs", capWaitMs),
+            )
+            if (capWaitMs > 0L) delay(capWaitMs)
+            activeBinding = binding
+        }
+        uncachedTurnCap.record(pinScope, rateBudgetScheduler.hasPromptCache(activeBinding))
         if (budgetSelection.routed) {
             sse?.invoke(
                 "model_budget_routed",
@@ -6103,21 +6127,24 @@ class VpsWheelJobRunner(
             if (includeTools) {
                 payload.put("tools", workerToolDefinitions(readOnly))
             }
+            // B7: output cap under the model's own key, never above the preset's maximum.
+            LlmRequestParams.putOutputCap(payload, binding.model, binding.role)
             // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
             // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
+            // B7: temperature only when the preset supports it (and the model is not a known reasoning family).
             if (decision.allowTemperature && !GeminiClient.isGemini4(binding.model)) {
-                payload.put("temperature", 0.2)
+                LlmRequestParams.temperatureFor(binding.role, binding.model)?.let { payload.put("temperature", it) }
             }
-            if (GeminiClient.isGemini4(binding.model)) {
-                payload.put(
-                    "reasoning_effort",
+            // B8a: effort mapped to the provider's valid set (xhigh -> high unless the model is known to accept it).
+            val wireEffort =
+                if (GeminiClient.isGemini4(binding.model)) {
                     GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let {
                         if (it == "minimal") "low" else it
-                    },
-                )
-            } else {
-                payload.put("reasoning_effort", decision.wireValue)
-            }
+                    }
+                } else {
+                    decision.wireValue
+                }
+            payload.put("reasoning_effort", LlmRequestParams.mapEffort(binding.model, wireEffort))
             unsupportedParams.stripKnownUnsupported(binding.baseUrl, binding.model, payload)
             return payload
         }
@@ -6201,6 +6228,8 @@ class VpsWheelJobRunner(
                 // so telemetry and cost count them once.
                 var emptyAttemptUsage = Usage()
                 val strippedParams = HashSet<String>(2)
+                // B8b: an invalid reasoning_effort value gets exactly one retry at the next lower effort.
+                var effortLoweredOnce = false
                 val failedFailoverKeys = HashSet<String>()
                 val allStallCandidates =
                     buildList {
@@ -6444,10 +6473,42 @@ class VpsWheelJobRunner(
                         }
 
                     if (res.code == 400) {
-                        val toStrip = detectUnsupportedLlmParams(res.body).filter { body.has(it) && strippedParams.add(it) }
+                        val diagnosis = LlmRequestParams.diagnose400(res.body)
+                        val currentEffort = body.optString("reasoning_effort", "")
+                        val loweredEffort =
+                            if (!effortLoweredOnce &&
+                                "reasoning_effort" in diagnosis.invalidValueParams &&
+                                body.has("reasoning_effort")
+                            ) {
+                                LlmRequestParams.lowerEffort(currentEffort)
+                            } else {
+                                null
+                            }
+                        if (loweredEffort != null) {
+                            // The VALUE was rejected, not the parameter: retry once at the next lower effort and cache nothing.
+                            effortLoweredOnce = true
+                            body.put("reasoning_effort", loweredEffort)
+                            currentRequest = buildRequest(body)
+                            sse?.invoke(
+                                "llm_retry",
+                                JSONObject()
+                                    .put("role", binding.role)
+                                    .put("code", 400)
+                                    .put("loweredParam", "reasoning_effort")
+                                    .put("message", "LLM HTTP 400 (${binding.role}): reasoning_effort $currentEffort geçersiz; $loweredEffort ile yeniden deneniyor..."),
+                            )
+                            continue
+                        }
+                        // Unknown parameters are cached per (endpoint, model). Rejected values are only dropped for this request.
+                        val candidates = diagnosis.unknownParams + diagnosis.invalidValueParams
+                        val toStrip = candidates.filter { body.has(it) && strippedParams.add(it) }
                         if (toStrip.isNotEmpty()) {
                             toStrip.forEach { body.remove(it) }
-                            unsupportedParams.record(activeBinding.baseUrl, activeBinding.model, toStrip)
+                            unsupportedParams.record(
+                                activeBinding.baseUrl,
+                                activeBinding.model,
+                                toStrip.filter { it in diagnosis.unknownParams },
+                            )
                             currentRequest = buildRequest(body)
                             sse?.invoke(
                                 "llm_retry",
@@ -8048,14 +8109,6 @@ class VpsWheelJobRunner(
                 cur = cur.cause
             }
             return false
-        }
-
-        internal fun detectUnsupportedLlmParams(http400Body: String): List<String> {
-            val lower = http400Body.lowercase(Locale.ROOT)
-            val unsupported = ArrayList<String>(2)
-            if (lower.contains("reasoning_effort")) unsupported += "reasoning_effort"
-            if (lower.contains("temperature")) unsupported += "temperature"
-            return unsupported
         }
 
         /**
