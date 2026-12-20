@@ -57,4 +57,46 @@ class SwarmCommandGuardTest {
         assertFalse(SwarmCommandGuard.isBlocked("ls -la"))
         assertFalse(SwarmCommandGuard.isBlocked("git status"))
     }
+
+    @Test
+    fun `izinli prefix ile zincirlenen kurulum engellenir`() {
+        assertTrue(SwarmCommandGuard.isBlocked("./gradlew test; apt-get install -y curl"))
+        assertTrue(SwarmCommandGuard.isBlocked("./gradlew test && sudo apt-get install foo"))
+        assertTrue(SwarmCommandGuard.isBlocked("npm test || npm install -g typescript"))
+        assertTrue(SwarmCommandGuard.isBlocked("pytest -q | sh -c 'pip install x'"))
+        assertTrue(SwarmCommandGuard.isBlocked("npm run build\napt-get install foo"))
+        assertTrue(SwarmCommandGuard.isBlocked("npm test & pip install requests"))
+    }
+
+    @Test
+    fun `komut yerine koyma icindeki kurulum engellenir`() {
+        assertTrue(SwarmCommandGuard.isBlocked("./gradlew \$(apt-get install -y curl)"))
+        assertTrue(SwarmCommandGuard.isBlocked("npm test \$(pip install x)"))
+        assertTrue(SwarmCommandGuard.isBlocked("echo `apt-get install -y curl`"))
+        assertTrue(SwarmCommandGuard.isBlocked("./gradlew test <(apt-get install foo)"))
+        assertTrue(SwarmCommandGuard.isBlocked("pytest \$(sdkmanager --list)"))
+    }
+
+    @Test
+    fun `tirnak ve ters egik cizgi ile parcalanan kalip engellenir`() {
+        assertTrue(SwarmCommandGuard.isBlocked("ap\"\"t-get install -y curl"))
+        assertTrue(SwarmCommandGuard.isBlocked("\"apt\"-get install foo"))
+        assertTrue(SwarmCommandGuard.isBlocked("ap\\t-get install foo"))
+        assertTrue(SwarmCommandGuard.isBlocked("npm 'i' -g typescript"))
+    }
+
+    @Test
+    fun `npm global bayrak alt komuttan once engellenir`() {
+        assertTrue(SwarmCommandGuard.isBlocked("npm -g install typescript"))
+        assertTrue(SwarmCommandGuard.isBlocked("npm --global i typescript"))
+        assertTrue(SwarmCommandGuard.isBlocked("npm -g add typescript"))
+    }
+
+    @Test
+    fun `tek basit proje komutu icindeki tirnakli metin izinli kalir`() {
+        assertFalse(SwarmCommandGuard.isBlocked("pytest -k \"pip install\""))
+        assertFalse(SwarmCommandGuard.isBlocked("./gradlew :core:test --tests \"*Install*\""))
+        assertNull(SwarmCommandGuard.blockedReason("npm test"))
+        assertFalse(SwarmCommandGuard.isAllowedProjectCommand("npm test && rm -rf build"))
+    }
 }

@@ -52,7 +52,7 @@ object CouncilEvidencePacker {
         val limit = pack.pageCharLimit.coerceIn(CouncilEvidencePack.MIN_PAGE_CHAR_LIMIT, CouncilEvidencePack.MAX_PAGE_CHAR_LIMIT)
         val docs =
             pack.docs
-                .filter { it.path.isNotBlank() && it.content.isNotEmpty() }
+                .filter { it.path.isNotBlank() && it.content.isNotBlank() }
                 .distinctBy { it.path }
                 .sortedBy { it.path }
         val pieces = ArrayList<CouncilEvidenceDoc>()
