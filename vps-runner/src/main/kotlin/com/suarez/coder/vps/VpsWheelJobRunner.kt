@@ -5418,7 +5418,10 @@ class VpsWheelJobRunner(
         }
         return try {
             val out = executeTool(subCtx.tools, norm, args)
-            val didEdit = norm in FILE_EDIT_TOOLS && toolMayHaveModifiedFiles(norm, out)
+            // E5: run_shell counts as an edit only when its before/after workspace fingerprint changed.
+            val didEdit =
+                (norm in FILE_EDIT_TOOLS && toolMayHaveModifiedFiles(norm, out)) ||
+                    (norm == "run_shell" && subCtx.tools.lastShellChangedWorkspace)
             if (didEdit) {
                 val targetPath = args.optString("path").trim()
                 if (targetPath.isNotBlank()) {
@@ -6579,7 +6582,8 @@ class VpsWheelJobRunner(
                         // runInterruptible: a job cancel interrupts the thread, so the shell child is killed promptly.
                         runInterruptible(Dispatchers.IO) { executeTool(tools, normTool, args) }
                     }
-                val mutated = toolMayHaveModifiedFiles(normTool, out)
+                val mutated =
+                    if (normTool == "run_shell") tools.lastShellChangedWorkspace else toolMayHaveModifiedFiles(normTool, out)
                 if (mutated) {
                     if (normTool == "apply_patch" && path.isNotBlank()) speculativeEditGuard?.recordWritten(path)
                     explorationBudgetGuard?.recordEdit(path.takeIf { normTool == "apply_patch" && it.isNotBlank() })
@@ -6811,7 +6815,8 @@ class VpsWheelJobRunner(
                 tools
                     .runShell(
                         a.optString("command").ifBlank { a.optString("cmd") },
-                        a.optInt("timeout_sec", a.optInt("timeoutSec", VpsLocalTools.DEFAULT_SHELL_TIMEOUT_SEC)),
+                        // E3: no explicit timeout → auto (600s for build/test runners, 60s otherwise).
+                        listOf("timeout_sec", "timeoutSec").firstOrNull { a.has(it) }?.let { a.optInt(it) },
                     ).output
             }
 
