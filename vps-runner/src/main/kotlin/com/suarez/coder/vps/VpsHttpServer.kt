@@ -1101,6 +1101,10 @@ class VpsHttpServer(
                 registry.notifyLifecycleChanged(job)
                 job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
                 val ctx = VpsJobContext(job, registry)
+                ctx.lessons =
+                    runCatching { jobLessonLog.recent(limit = JobLessonLog.MAX_RECORDS) }
+                        .onFailure { logJobHookFailure("lesson", it) }
+                        .getOrDefault(emptyList())
                 // Secrets are wiped BEFORE the job turns terminal, so anyone who sees
                 // the terminal state (SSE clients, tests) never sees a live token.
                 var outcome: Pair<String, JSONObject>

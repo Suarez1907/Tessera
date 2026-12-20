@@ -1,6 +1,8 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.evolution.LessonCategory
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,6 +17,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 
 /**
  * Port 0 üzerinde GERÇEK [VpsHttpServer] ayağa kaldırır ve `/v2/jobs*` sözleşmesini
@@ -75,6 +78,40 @@ class VpsHttpServerTest {
     private val idleEngine = object : VpsJobEngine {
         override suspend fun run(ctx: VpsJobContext) {
             ctx.emit("noop", JSONObject().put("message", "hazır"))
+        }
+    }
+
+    @Test
+    fun terminal_failure_is_available_to_the_next_job_at_start() {
+        val root = java.nio.file.Files.createTempDirectory("vps-lessons-").toFile()
+        val received = CopyOnWriteArrayList<LessonCategory>()
+        val started = CountDownLatch(1)
+        val engine =
+            object : VpsJobEngine {
+                override suspend fun run(ctx: VpsJobContext) {
+                    if (ctx.spec.prompt == "first") throw IllegalStateException("tests failed")
+                    received.addAll(ctx.lessons.map { it.category })
+                    started.countDown()
+                }
+            }
+        val s = VpsHttpServer(requestedPort = 0, host = "127.0.0.1", token = "sekret", engine = engine, toolWorkspacesRoot = root)
+        s.start()
+        server = s
+        try {
+            val first = JSONObject(jobBody("main")).put("newBranch", "feat/first").put("prompt", "first")
+            val (code, response) = post(s, "/v2/jobs", first.toString())
+            assertEquals(200, code)
+            val firstId = JSONObject(response).getString("jobId")
+            awaitTerminal(s, firstId)
+            runBlocking { s.registry.jobs[firstId]!!.coroutine?.join() }
+            val second = JSONObject(jobBody("main")).put("newBranch", "feat/second").put("prompt", "second")
+            assertEquals(200, post(s, "/v2/jobs", second.toString()).first)
+            assertTrue(started.await(8, TimeUnit.SECONDS))
+            assertTrue(received.contains(LessonCategory.TEST_FAILURE))
+        } finally {
+            s.stop()
+            server = null
+            root.deleteRecursively()
         }
     }
 
