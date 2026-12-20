@@ -35,16 +35,25 @@ class ToolOutputBudgetTest {
     }
 
     @Test
-    fun `disabled returns identical string even for huge input`() {
+    fun `explicit off returns identical string even for huge input`() {
         val huge = numberedFile(5_000)
         assertEquals(huge, ToolOutputBudget.apply("read_file", null, huge, env = off))
         val bigShell = "x".repeat(100_000)
         assertEquals(bigShell, ToolOutputBudget.apply("run_shell", null, bigShell, env = off))
-        assertFalse(ToolOutputBudget.isEnabled(off))
-        assertFalse(ToolOutputBudget.isEnabled(emptyMap()))
-        assertFalse(ToolOutputBudget.isEnabled(mapOf(ToolOutputBudget.ENV_FLAG to "true")))
+        for (value in listOf("off", " OFF ", "false", "FALSE", "0")) {
+            assertFalse(value, ToolOutputBudget.isEnabled(mapOf(ToolOutputBudget.ENV_FLAG to value)))
+        }
+    }
+
+    @Test
+    fun `budget is active by default`() {
+        assertTrue(ToolOutputBudget.isEnabled(emptyMap()))
+        assertTrue(ToolOutputBudget.isEnabled(mapOf(ToolOutputBudget.ENV_FLAG to "")))
         assertTrue(ToolOutputBudget.isEnabled(on))
         assertTrue(ToolOutputBudget.isEnabled(mapOf(ToolOutputBudget.ENV_FLAG to "ON")))
+        assertTrue(ToolOutputBudget.isEnabled(mapOf(ToolOutputBudget.ENV_FLAG to "true")))
+        val huge = "x".repeat(100_000)
+        assertTrue(ToolOutputBudget.apply("run_shell", null, huge, env = emptyMap()).length < huge.length)
     }
 
     @Test

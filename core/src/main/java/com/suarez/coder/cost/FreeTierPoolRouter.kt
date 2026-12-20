@@ -219,7 +219,10 @@ class FreeTierPoolRouter(
         }
         val cooldownSec =
             when {
-                httpStatus == HTTP_TOO_MANY_REQUESTS -> snapshot?.retryAfterSeconds ?: DEFAULT_COOLDOWN_SEC
+                // 402 is how several providers report an exhausted quota. Cooling the endpoint stops the router from
+                // picking it again on every turn.
+                httpStatus == HTTP_TOO_MANY_REQUESTS || httpStatus == HTTP_PAYMENT_REQUIRED ->
+                    snapshot?.retryAfterSeconds ?: DEFAULT_COOLDOWN_SEC
                 httpStatus in HTTP_SERVER_ERRORS -> snapshot?.retryAfterSeconds ?: SERVER_ERROR_COOLDOWN_SEC
                 else -> null
             }
@@ -451,6 +454,7 @@ class FreeTierPoolRouter(
         const val SERVER_ERROR_COOLDOWN_SEC = 30L
 
         private const val HTTP_TOO_MANY_REQUESTS = 429
+        private const val HTTP_PAYMENT_REQUIRED = 402
         private val HTTP_SERVER_ERRORS = setOf(500, 502, 503, 504)
 
         /**
