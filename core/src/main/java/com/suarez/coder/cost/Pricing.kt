@@ -108,16 +108,13 @@ object Pricing {
         "mistralai/pixtral-large-2502" to Price(2.00, 6.00, 1.00),
         "nvidia/nemotron-nano-3-30b" to Price(0.06, 0.24, 0.03),
         "google/gemma-4-31b-it" to Price(0.14, 0.40, 0.07),
-        // B16: explicit rows for the Azure AI Foundry curated allowlist, so none of them falls back to the generic $2/$10.
-        // Rates for these rows are the published list prices as recorded in this table; re-check them before a release.
-        // Azure DeepSeek-R1 and DeepSeek-V3-0324 have no row on purpose: the old $0.14/$0.28 was wrong for Azure, and an
-        // unpriced model falls back to the generic rate (and to the chain's highest tier for capped jobs), which errs high.
+        // B16: hand-entered rows must trace to an official price page (checked 2026-12-20).
+        // o4-mini: https://developers.openai.com/api/docs/models/o4-mini ($1.10 in, $0.275 cached, $4.40 out per 1M).
+        // Not listed on an official page that day, so no row (they fall back to the generic rate, and to the chain's
+        // highest tier for capped jobs, which errs high): Azure DeepSeek-R1 and DeepSeek-V3-0324, Llama-3.3-70B-Instruct
+        // (Azure page shows no figure), grok-3 and grok-3-mini (not in xAI's price table), Mistral Large 2411/2407
+        // (not in Mistral's price table).
         "openai/o4-mini" to Price(1.10, 4.40, 0.275),
-        "meta-llama/llama-3.3-70b-instruct" to Price(0.71, 0.71, 0.71),
-        "x-ai/grok-3" to Price(3.00, 15.00, 0.75),
-        "x-ai/grok-3-mini" to Price(0.30, 0.50, 0.075),
-        "mistralai/mistral-large-2411" to Price(2.00, 6.00, 2.00),
-        "mistralai/mistral-large-2407" to Price(2.00, 6.00, 2.00),
     )
 
     private val REGIONAL_PREFIX_REGEX = Regex("^(?:global|us|eu|apac|ap)\\.")
