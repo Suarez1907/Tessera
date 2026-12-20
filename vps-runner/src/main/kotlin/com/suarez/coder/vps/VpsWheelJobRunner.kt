@@ -58,6 +58,8 @@ import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.isStaleFilePage
 import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.critic.CriticVerifierContext
+import com.suarez.coder.vps.evolution.LessonPrompt
+import com.suarez.coder.vps.harness.CheapTierGate
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.HarnessWiring
 import com.suarez.coder.vps.planning.FileLinePlanValidator
@@ -706,6 +708,7 @@ class VpsWheelJobRunner(
         val tools =
             toolsFactory?.invoke(spec, workdir)
                 ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
+        private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
         var fileMutatingTurns = 0
         val resumeService =
@@ -1189,6 +1192,16 @@ class VpsWheelJobRunner(
                 // plan/işçi/mimar/critic tüm roller aynı bayt dizilimini kullansın (KV-cache öneki sabit).
                 val repoMapBlock =
                     runCatching { com.suarez.coder.vps.symbols.RankedRepoMap.prefixBlock(workdir, envProvider) }.getOrDefault("")
+                val lessonBlock =
+                    if (CheapTierGate.isCheapTier(
+                            roles.outer.model,
+                            isZeroMarginalCostEndpoint(roles.outer.baseUrl, roles.outer.model, roles.outer.provider),
+                        )
+                    ) {
+                        runCatching { LessonPrompt.select(spec.prompt, ctx.lessons) }.getOrDefault("")
+                    } else {
+                        ""
+                    }
                 val jobStaticPrefix = effectiveStaticPrefix() + repoMapBlock
                 val jobStartSnapshot =
                     JobStartSnapshot.capture(
@@ -1417,7 +1430,7 @@ class VpsWheelJobRunner(
                                     } else {
                                         content
                                     }
-                                },
+                                } + lessonBlock,
                             ),
                             JSONObject().put("role", "user").put(
                                 "content",
@@ -2294,7 +2307,7 @@ class VpsWheelJobRunner(
                     signals =
                         ComplexitySignals(
                             taskPrompt = spec.prompt,
-                            changedFileCount = tools.changedPaths().size,
+                            changedFileCount = turnChangedPaths.get().size,
                             failureStreak = gradleStreak,
                             verifierBackpressure = hasBackpressure,
                         ),
@@ -2317,6 +2330,7 @@ class VpsWheelJobRunner(
             workerPrefix: ImmutablePrefix,
         ): TurnResult {
             turn++
+            turnChangedPaths.invalidate()
             ctx.checkpoint()
             // P22b: PR zaten açık ve CI kırmızı değilse, PR sonrası ek turlar iş sonucunu ERROR'a çevirmemeli.
             if (!heldPrUrl.isNullOrBlank()) {
@@ -2372,12 +2386,11 @@ class VpsWheelJobRunner(
                 }
             }
 
-            bus.consumeBroadcastSnapshot("worker-$turn")
             val effort =
                 gearCtl.resolveTurnEffort(
                     WheelGearAndThinkingController.TurnEffortContext(
                         modelId = roles.outer.model,
-                        touchedFileCount = tools.changedPaths().size,
+                        touchedFileCount = turnChangedPaths.get().size,
                         isFirstCompileOrTestFailure = gradleStreak == 1,
                         isVerifierBackpressure = hasBackpressure,
                         repeatedErrorCount = gradleStreak,
@@ -2386,15 +2399,6 @@ class VpsWheelJobRunner(
                     ),
                     recordTelemetry = true,
                 )
-            bus.sendRingHandoff(
-                SemanticWheelBus.WheelHandoffPacket(
-                    fromNode = WheelNode.PLANNER,
-                    toNode = WheelNode.WORKER,
-                    taskSummary = "Tur #$turn: ${spec.prompt.take(300)}",
-                    changedFiles = tools.changedPaths(),
-                    gear = gearCtl.currentGear,
-                ),
-            )
             // Önek değişmezliği denetimi: sistem + ilk kullanıcı mesajı bayt bazında sabit kalmalı.
             val prefixReport = workerMessages.verify()
             if (!prefixReport.ok) {
@@ -2632,7 +2636,7 @@ class VpsWheelJobRunner(
                 reply.done ||
                     (
                         !isJsonObj && reply.actions.isEmpty() &&
-                            (usedNativeToolCalls || tools.changedPaths().isNotEmpty() || tools.hasCommitsAheadOf(spec.baseBranch))
+                            (usedNativeToolCalls || turnChangedPaths.get().isNotEmpty() || tools.hasCommitsAheadOf(spec.baseBranch))
                     )
 
             if (reply.actions.isEmpty() && !effectiveDone) {
@@ -2691,7 +2695,7 @@ class VpsWheelJobRunner(
                 val check =
                     ChecklistCoverage.evaluate(
                         items = checklistGate.items,
-                        changedPaths = (allTouchedFiles + tools.changedPaths()).distinct(),
+                        changedPaths = (allTouchedFiles + turnChangedPaths.get()).distinct(),
                         diff = jobDiffText(),
                     )
                 if (!check.allAddressed) {
@@ -2855,8 +2859,10 @@ class VpsWheelJobRunner(
                         jobId = ctx.jobId,
                         harness = harness,
                         toolCallLoopGuard = toolCallLoopGuard,
+                        changedPaths = turnChangedPaths::get,
                         thresholds = thresholds,
                     )
+                turnChangedPaths.afterTool(normName)
                 val safeOut =
                     ToolOutputBudget.apply(
                         normName,
@@ -3122,7 +3128,7 @@ class VpsWheelJobRunner(
                 } else if (hasGradle) {
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = gradleTask,
-                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
+                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get),
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
                             resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
@@ -3564,6 +3570,7 @@ class VpsWheelJobRunner(
                                                 jobId = ctx.jobId,
                                                 harness = harness,
                                                 toolCallLoopGuard = toolCallLoopGuard,
+                                                changedPaths = turnChangedPaths::get,
                                                 thresholds = thresholds,
                                             )
                                         }
@@ -3591,6 +3598,7 @@ class VpsWheelJobRunner(
                                 jobId = ctx.jobId,
                                 harness = harness,
                                 toolCallLoopGuard = toolCallLoopGuard,
+                                changedPaths = turnChangedPaths::get,
                                 thresholds = thresholds,
                             ),
                         )
@@ -3598,6 +3606,7 @@ class VpsWheelJobRunner(
                 for ((offset, index) in batch.withIndex()) {
                     val tc = llmResp.toolCalls[index]
                     val normName = tc.name.trim()
+                    turnChangedPaths.afterTool(normName)
                     val path = toolTarget(tc.args)
                     val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
                     val (out, didWrite) = results[offset]
@@ -5054,7 +5063,21 @@ class VpsWheelJobRunner(
                     )
                 }
             }
-        val swarmResult = runner.runSwarm(ctx, spec, dagJson, tools, planContext = plan)
+        val swarmResult =
+            try {
+                runner.runSwarm(ctx, spec, dagJson, tools, planContext = plan)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                ctx.emit(
+                    "swarm_fallback",
+                    JSONObject()
+                        .put("fallbackToSingleBranch", true)
+                        .put("reason", "Swarm başarısız; tek-dal akışına geri dönülüyor.")
+                        .put("message", "swarm_fallback · Swarm başarısız"),
+                )
+                return null
+            }
         val mergedBranches =
             (swarmResult.mergeResult?.mergedBranches.orEmpty() + swarmResult.rescuedBranches).distinct()
         val handoffWorthy =
@@ -5715,7 +5738,13 @@ class VpsWheelJobRunner(
             currentMessages: List<JSONObject>,
         ): JSONObject {
             val msgArray = JSONArray()
-            for (m in OpenAiMessageSanitizer.sanitize(currentMessages)) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
+            val eligibleMessages =
+                LessonPrompt.forModel(
+                    currentMessages,
+                    currentBinding.model,
+                    isZeroMarginalCostEndpoint(currentBinding.baseUrl, currentBinding.model, currentBinding.provider),
+                )
+            for (m in OpenAiMessageSanitizer.sanitize(eligibleMessages)) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
 
@@ -6419,6 +6448,7 @@ class VpsWheelJobRunner(
         jobId: String = "",
         harness: HarnessWiring? = null,
         toolCallLoopGuard: ToolCallLoopGuard,
+        changedPaths: () -> List<String> = tools::changedPaths,
         thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
     ): Pair<String, Boolean> {
         val startNs = System.nanoTime()
@@ -6443,6 +6473,7 @@ class VpsWheelJobRunner(
                     jobId = jobId,
                     harness = harness,
                     toolCallLoopGuard = toolCallLoopGuard,
+                    changedPaths = changedPaths,
                     thresholds = thresholds,
                 )
             isError = ToolLatencySummary.isErrorResult(toolName.trim(), result.first)
@@ -6474,6 +6505,7 @@ class VpsWheelJobRunner(
         jobId: String = "",
         harness: HarnessWiring? = null,
         toolCallLoopGuard: ToolCallLoopGuard,
+        changedPaths: () -> List<String> = tools::changedPaths,
         thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
@@ -6578,7 +6610,7 @@ class VpsWheelJobRunner(
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = taskName,
                         explicitTests = testsFilter,
-                        changedPaths = runCatching { tools.changedPaths() }.getOrDefault(emptyList()),
+                        changedPaths = runCatching { changedPaths() }.getOrDefault(emptyList()),
                         isFinalGate = false,
                         resolveFinalTask = { task, paths -> resolveFinalGradleTask(task, paths) },
                         repoRoot = tools.root,
@@ -7245,8 +7277,9 @@ class VpsWheelJobRunner(
         tools: VpsLocalTools,
         baseBranch: String,
         touchedFiles: Collection<String>,
+        changedPaths: () -> List<String> = tools::changedPaths,
     ): List<String> {
-        val fromTools = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+        val fromTools = runCatching { changedPaths() }.getOrDefault(emptyList())
         val fromAdversarial =
             runCatching { tools.adversarialChangedPaths(baseBranch) }.getOrDefault(emptyList())
         return (fromTools + fromAdversarial + touchedFiles)
@@ -8194,7 +8227,7 @@ class VpsWheelJobRunner(
                 .put(
                     toolDef(
                         "read_file",
-                        "Çalışma ağacındaki bir dosyayı satır numaralarıyla okur.",
+                        "Dosyayı satır numaralarıyla okur. path worktree köküne göreli (src/A.kt).",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put("start_line", JSONObject().put("type", "integer"))
@@ -8204,7 +8237,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "rg_search",
-                        "Çalışma ağacında metin/regex araması yapar.",
+                        "Worktree'de regex arar; dosya:satır döner, en fazla 200 eşleşme. path ile kapsamı daraltır.",
                         JSONObject()
                             .put("query", JSONObject().put("type", "string"))
                             .put("path", JSONObject().put("type", "string")),
@@ -8213,7 +8246,8 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "patch_file",
-                        "Dosyadaki benzersiz old_block metnini new_block ile değiştirir.",
+                        "Tercih edilen düzenleme aracı. path worktree köküne göreli. old_block dosyada tam 1 kez geçmeli; " +
+                            "birebir kopyala (girinti dahil). Eşleşmezse en yakın satırlar döner.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put("old_block", JSONObject().put("type", "string"))
@@ -8223,7 +8257,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "write_file",
-                        "Dosyayı oluşturur veya üzerine yazar.",
+                        "Dosyayı oluşturur ya da tamamen yazar. Mevcut dosyada küçük değişiklik için patch_file kullan.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put("content", JSONObject().put("type", "string"))
@@ -8233,16 +8267,14 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "delete_file",
-                        "Çalışma ağacındaki bir dosyayı siler.",
+                        "Worktree'deki bir dosyayı siler (dizin değil).",
                         JSONObject().put("path", JSONObject().put("type", "string")),
                         listOf("path"),
                     ),
                 ).put(
                     toolDef(
                         "run_gradle",
-                        "Gradle doğrulama/test görevini çalıştırır. Ara turlarda hızlı geri bildirim için " +
-                            "opsiyonel tests filtresi (örn. com.suarez.coder.vps.VpsLocalToolsTest) verilebilir; " +
-                            "final pre-PR kapısı tam etkilenen-modül görevini koşar.",
+                        "Gradle görevini çalıştırır. Ara turda tests ile tek sınıf filtrelenebilir; başarısız testler JUnit raporundan listelenir.",
                         JSONObject()
                             .put("task", JSONObject().put("type", "string"))
                             .put("tests", JSONObject().put("type", "string")),
@@ -8251,8 +8283,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "run_shell",
-                        "Worktree içinde bash -lc çalıştırır (git status/diff, rg, gradle, python3, ktlint). " +
-                            "rm -rf /, sudo, systemctl, main/master push ve sır dosyaları yasaktır.",
+                        "Worktree kökünde bash -lc çalıştırır (cd gerekmez). Yasak: rm -rf /, sudo, systemctl, main/master push, sır dosyaları. Çıktı kırpılır.",
                         JSONObject()
                             .put("command", JSONObject().put("type", "string"))
                             .put("timeout_sec", JSONObject().put("type", "integer")),
@@ -8271,7 +8302,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "apply_patch",
-                        "Tek dosyaya birden fazla old_block/new_block hunk'ını atomik uygular. Biri eşleşmezse hepsi geri alınır.",
+                        "Tek dosyada birden çok old_block/new_block hunk'ını uygular; biri eşleşmezse hiçbiri yazılmaz.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put(
@@ -8304,8 +8335,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "web_fetch",
-                        "Bir URL'i indirir ve script/style temizlenmiş düz metne çevirir. " +
-                            "Yalnızca http/https; loopback, RFC1918, link-local ve multicast adresler SSRF korumasıyla engellenir.",
+                        "URL'i indirip düz metne çevirir. Yalnızca http/https; özel ağ hedefleri SSRF nedeniyle engellenir.",
                         JSONObject()
                             .put("url", JSONObject().put("type", "string"))
                             .put("max_chars", JSONObject().put("type", "integer")),
@@ -8336,10 +8366,8 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "verify_web_ui",
-                        "Headless Chromium (Playwright, PLAYWRIGHT_BROWSERS_PATH) ile worktree içindeki bir HTML dosyasını " +
-                            "veya http://127.0.0.1 / http://localhost adresini açar. JS konsol hataları, yakalanmamış sayfa hataları, " +
-                            "HTTP>=400 ve yatay viewport taşmasını toplar. capture_ocr=true ise ekran görüntüsünde tesseract çalışır. " +
-                            "Playwright/Chromium yoksa açık bir mesajla geri döner; dış ağ yasaktır.",
+                        "Headless Chromium ile worktree HTML dosyasını veya localhost adresini açar; JS/sayfa hatalarını, HTTP>=400 ve " +
+                            "yatay taşmayı toplar. Dış ağ yasak.",
                         JSONObject()
                             .put("target", JSONObject().put("type", "string"))
                             .put("wait_ms", JSONObject().put("type", "integer"))
@@ -8424,6 +8452,26 @@ class VpsWheelJobRunner(
             return "PRE-PR SECURITY & LINT GATE push'u engelledi. Sızıntıyı veya workflow sözdizimini düzelt ve done=true yap. " +
                 "Ham sır yazılmaz; secret=***REDACTED***. allowAutoMerge=false.\n$safe"
         }
+    }
+}
+
+internal class TurnChangedPaths(private val load: () -> List<String>) {
+    private var paths: List<String>? = null
+
+    fun get(): List<String> = paths ?: load().also { paths = it }
+
+    fun invalidate() {
+        paths = null
+    }
+
+    fun afterTool(name: String) {
+        if (name.trim() in MUTATING_TOOLS) {
+            invalidate()
+        }
+    }
+
+    private companion object {
+        val MUTATING_TOOLS = setOf("write_file", "patch_file", "apply_patch", "delete_file", "run_shell", "run_gradle")
     }
 }
 

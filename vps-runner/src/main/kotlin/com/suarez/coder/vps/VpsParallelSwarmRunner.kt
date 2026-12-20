@@ -449,10 +449,6 @@ class VpsParallelSwarmRunner(
         // Oluşturulan (ya da oluşturulmak üzere olan) alt worktree'ler; iptal/hata halinde finally'de temizlenir.
         val trackedWorktrees = ConcurrentHashMap<String, File>()
 
-        fun untrack(subBranch: String) {
-            trackedWorktrees.remove(subBranch)
-        }
-
         try {
             coroutineScope {
                 val pending = LinkedHashSet(ordered.map { it.id })
@@ -523,8 +519,6 @@ class VpsParallelSwarmRunner(
                             ownership.violations(result.subtask, result.changedFiles).isEmpty()
                     if (clean) {
                         mergeCleanResult(result)
-                        runCatching { cleanupAll(spec, listOf(result), integrationTools) }
-                        untrack(result.subBranch)
                     } else {
                         // Yarım kalan ama sahiplik içindeki iş atılmaz: entegrasyon dalına alınır,
                         // tek-dal işçisi sıfırdan başlamak yerine kalanını bitirir.
@@ -532,10 +526,8 @@ class VpsParallelSwarmRunner(
                         if (result.partial && result.committed &&
                             ownership.violations(result.subtask, result.changedFiles).isEmpty()
                         ) {
-                            runCatching { mergeCleanResult(result) }
+                            mergeCleanResult(result)
                         }
-                        runCatching { cleanupAll(spec, listOf(result), integrationTools) }
-                        untrack(result.subBranch)
                         val detail =
                             when {
                                 !result.success -> {
@@ -570,6 +562,14 @@ class VpsParallelSwarmRunner(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: Exception) {
+            val detail = integrationTools.redactSensitiveText(e.message ?: e.javaClass.simpleName).take(240)
+            synchronized(failedLock) {
+                if (failureReason == null) {
+                    failureReason = "Swarm başarısız ($detail); tek-dal akışına geri dönülüyor."
+                }
+                failedIds += ordered.filter { it.id !in mergedIds }.map { it.id }
+            }
         } finally {
             // İptal (CancellationException/StopException) dahil hiçbir yolda git worktree sızmasın.
             if (trackedWorktrees.isNotEmpty()) {
@@ -928,21 +928,6 @@ class VpsParallelSwarmRunner(
             .filter { it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it) }
             .distinct()
             .sorted()
-    }
-
-    private fun cleanupAll(
-        spec: VpsJobSpec,
-        results: List<SubtaskRunResult>,
-        integrationTools: VpsLocalTools? = null,
-    ) {
-        for (r in results) {
-            runCatching {
-                // Mirror kilidi prepareSubWorktree ile aynı mirror üzerinden alınır;
-                // integrationTools üzerinden temizlik root mirror'ını doğru çözer.
-                val probe = integrationTools ?: VpsLocalTools(r.worktreeDir)
-                probe.cleanupSubWorktree(spec.repo, r.worktreeDir, r.subBranch)
-            }
-        }
     }
 
     private fun emitFallback(
