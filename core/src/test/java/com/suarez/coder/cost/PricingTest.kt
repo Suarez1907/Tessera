@@ -434,8 +434,6 @@ class PricingTest {
         val rows = listOf(
             Triple("o4-mini", 1.10, 4.40),
             Triple("azure_ai/o4-mini", 1.10, 4.40),
-            Triple("DeepSeek-R1", 0.14, 0.28),
-            Triple("azure_ai/DeepSeek-V3-0324", 0.14, 0.28),
             Triple("Llama-3.3-70B-Instruct", 0.71, 0.71),
             Triple("grok-3", 3.00, 15.00),
             Triple("x-ai/grok-3-mini", 0.30, 0.50),

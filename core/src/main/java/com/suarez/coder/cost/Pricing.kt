@@ -110,9 +110,9 @@ object Pricing {
         "google/gemma-4-31b-it" to Price(0.14, 0.40, 0.07),
         // B16: explicit rows for the Azure AI Foundry curated allowlist, so none of them falls back to the generic $2/$10.
         // Rates for these rows are the published list prices as recorded in this table; re-check them before a release.
+        // Azure DeepSeek-R1 and DeepSeek-V3-0324 have no row on purpose: the old $0.14/$0.28 was wrong for Azure, and an
+        // unpriced model falls back to the generic rate (and to the chain's highest tier for capped jobs), which errs high.
         "openai/o4-mini" to Price(1.10, 4.40, 0.275),
-        "deepseek/deepseek-r1" to Price(0.14, 0.28, 0.014),
-        "deepseek/deepseek-v3-0324" to Price(0.14, 0.28, 0.014),
         "meta-llama/llama-3.3-70b-instruct" to Price(0.71, 0.71, 0.71),
         "x-ai/grok-3" to Price(3.00, 15.00, 0.75),
         "x-ai/grok-3-mini" to Price(0.30, 0.50, 0.075),
