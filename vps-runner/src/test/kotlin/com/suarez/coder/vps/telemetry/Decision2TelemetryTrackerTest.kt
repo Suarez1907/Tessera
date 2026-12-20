@@ -7,6 +7,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class Decision2TelemetryTrackerTest {
+    @Test
+    fun boundedSamplesKeepLifetimeCountersAndDoNotCrossTrackers() {
+        val tracker = Decision2TelemetryTracker()
+        repeat(Decision2TelemetryTracker.MAX_SAMPLES + 100) {
+            tracker.record("kind-$it", it.toLong(), it % 2 == 0, it % 2 != 0, 2)
+        }
+        val count = Decision2TelemetryTracker.MAX_SAMPLES + 100
+        val json = tracker.toJson()
+        assertEquals(count, tracker.count())
+        assertEquals(Decision2TelemetryTracker.MAX_SAMPLES, tracker.snapshot().size)
+        assertEquals(Decision2TelemetryTracker.MAX_SAMPLES, json.getInt("latencySampleCount"))
+        assertEquals(count * 2L, tracker.totalTokensSaved())
+        assertEquals(0.5, tracker.successRate(), 0.0)
+        assertEquals(Decision2TelemetryTracker.MAX_KINDS, json.getJSONObject("byTaskKind").length())
+        assertEquals(0, Decision2TelemetryTracker().count())
+    }
 
     @Test
     fun emptyState() {

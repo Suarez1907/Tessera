@@ -38,7 +38,7 @@ object ReportPersistence {
 
     fun toMetadata(persisted: PersistedReport): JSONObject =
         JSONObject()
-            .put("reportPath", persisted.path)
-            .put("reportSummary", persisted.summary)
+            .put("reportPath", File(persisted.path).name)
+            .put("reportSummary", VpsOutputRedactor.text(persisted.summary))
             .put("reportBytes", persisted.bytes)
 }

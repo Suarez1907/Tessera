@@ -4,6 +4,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.agent.ArchitectEditor
+import com.suarez.coder.ui.selectArchitect
 import com.suarez.coder.agent.PlanFile
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings

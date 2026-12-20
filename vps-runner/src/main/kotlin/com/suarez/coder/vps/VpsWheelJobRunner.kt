@@ -82,12 +82,15 @@ import com.suarez.coder.vps.routing.JobPinScope
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
+import com.suarez.coder.vps.routing.LlmRequestParams
+import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
 import com.suarez.coder.vps.verify.BlindEditPolicy
 import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
+import com.suarez.coder.vps.verify.GradleBaselineVerifier
 import com.suarez.coder.vps.verify.GradleTestTaskPolicy
 import com.suarez.coder.vps.verify.PromptTestTargets
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
@@ -196,6 +199,8 @@ class VpsWheelJobRunner(
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
     private val unsupportedParams = UnsupportedLlmParamCache()
+    private val baselineVerifier = GradleBaselineVerifier()
+    private val uncachedTurnCap = UncachedTurnCap()
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -840,6 +845,7 @@ class VpsWheelJobRunner(
         val workerSummaries = ArrayList<String>()
         val allTouchedFiles = LinkedHashSet<String>()
         var verified = false
+        var baseCommitSha = ""
         var turn = 0
         var toolStep = 0
         var selfReview = ""
@@ -1061,6 +1067,9 @@ class VpsWheelJobRunner(
                     githubToken = spec.githubToken,
                     targetBranch = spec.newBranch,
                 )
+                baseCommitSha =
+                    tools.runCommand(listOf("git", "rev-parse", "--verify", "refs/heads/${spec.baseBranch}^{commit}"))
+                        .takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
                 if (spec.resumeHeadSha.isNotBlank()) {
                     require(spec.resumeHeadSha.matches(Regex("[0-9a-fA-F]{7,64}"))) { "Resume checkpoint SHA geçersiz" }
                     val resumed = tools.runCommand(listOf("git", "checkout", "-B", spec.newBranch, spec.resumeHeadSha))
@@ -1080,6 +1089,7 @@ class VpsWheelJobRunner(
                     // The answer is a later commit of the same repository: cut the history before the agent starts.
                     val iso = tools.isolateHistoryForEval()
                     if (iso.exitCode != 0) throw IllegalStateException("Değerlendirme geçmişi ayrılamadı: ${iso.output.take(200)}")
+                    baseCommitSha = tools.runCommand(listOf("git", "rev-parse", "HEAD")).output.trim()
                 }
                 // Generate compact symbol map and inherit repository rules after the worktree exists (non-fatal, bounded).
                 // The ranked map goes into the static prefix (below); the legacy alphabetical dump is the fallback.
@@ -2230,6 +2240,12 @@ class VpsWheelJobRunner(
                             },
                         ),
                 )
+                if (rebase.kind == VpsLocalTools.RebaseResult.Kind.CLEAN ||
+                    rebase.kind == VpsLocalTools.RebaseResult.Kind.UP_TO_DATE
+                ) {
+                    baseCommitSha = tools.runCommand(listOf("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"))
+                        .takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
+                }
                 when (rebase.kind) {
                     VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> {
                         forceWithLeasePush = false
@@ -2257,7 +2273,11 @@ class VpsWheelJobRunner(
                                     .put("task", rebaseGradleTask)
                                     .put("message", "Rebase sonrası doğrulama · $rebaseGradleTask"),
                             )
-                            val gradle = tools.runGradle(rebaseGradleTask)
+                            val startedMs = System.currentTimeMillis()
+                            val rawGradle = tools.runGradle(rebaseGradleTask)
+                            val (baselinePassed, baselineNote) = checkGradleBaseline(rawGradle, startedMs, workerMessages)
+                            val gradle =
+                                if (baselinePassed) VpsLocalTools.GradleResult(0, rawGradle.output) else rawGradle
                             mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
                             watchdog.recordGradleCompletion(rebaseGradleTask, gradle.exitCode, gradle.output)
                             if (gradle.exitCode != 0) {
@@ -2282,7 +2302,12 @@ class VpsWheelJobRunner(
                                 deliveryPass = true
                                 return DeliveryStep.RETRY
                             }
-                            gradleSummary = "Gradle doğrulaması geçti · $rebaseGradleTask · exit=0"
+                            gradleSummary =
+                                if (baselinePassed) {
+                                    "BASELINE — $rebaseGradleTask: only tests already failing on base were excluded.\n$baselineNote"
+                                } else {
+                                    "Gradle doğrulaması geçti · $rebaseGradleTask · exit=0"
+                                }
                             val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
                             val gate =
                                 tools.runSecurityLintGate(
@@ -3108,7 +3133,8 @@ class VpsWheelJobRunner(
         }
 
         /** The job's own verification really ran and passed (not "skipped, CI verifies"). */
-        fun localVerificationCoversCi(): Boolean = verified && !gradleSummary.startsWith("SKIPPED")
+        fun localVerificationCoversCi(): Boolean =
+            verified && !gradleSummary.startsWith("SKIPPED") && !gradleSummary.startsWith("BASELINE")
 
         /**
          * A Godot repository (no Gradle wrapper, a `project.godot`) gets the engine version its CI downloads, installed
@@ -3382,6 +3408,52 @@ class VpsWheelJobRunner(
             return deferred.await()?.takeIf { it.verdict != VpsAdversarialReviewer.Verdict.UNAVAILABLE }
         }
 
+        private suspend fun checkGradleBaseline(
+            gradle: VpsLocalTools.GradleResult,
+            startedMs: Long,
+            workerMessages: AppendOnlyTail,
+        ): Pair<Boolean, String> {
+            if (gradle.exitCode == 0) return false to ""
+            val baseline =
+                try {
+                    baselineVerifier.check(
+                        spec.repo, baseCommitSha, workdir, gradle.output, startedMs, tools.gradleExecutable, tools::runCommandAt,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            val note =
+                baseline?.decision?.alreadyRed?.takeIf { it.isNotEmpty() }?.let { ids ->
+                    "Tests already failing on base $baseCommitSha (do not repair these as part of this job):\n" +
+                        ids.sortedWith(compareBy({ it.task }, { it.testClass }, { it.test }))
+                            .joinToString("\n") { "- ${it.task}: ${it.filter}" }
+                }.orEmpty()
+            if (note.isNotEmpty()) {
+                ctx.emit("verify", JSONObject().put("baselineFailures", note).put("message", note.take(1_200)))
+                handoffLedger.recordVerifiedFact(note)
+                workerMessages += JSONObject().put("role", "user").put("content", note)
+            }
+            val protectedRed =
+                baseline?.decision?.alreadyRed?.let { red ->
+                    val changed = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+                    com.suarez.coder.vps.verify.BaselineVerification.protectedTests(
+                        red, PromptTestTargets.extract(spec.prompt).classes, changed,
+                    )
+                }.orEmpty()
+            if (protectedRed.isNotEmpty()) {
+                val msg =
+                    "These failing tests are named in the task or were changed by this job, so they are not excused " +
+                        "as already failing on base:\n" + protectedRed.joinToString("\n") { "- ${it.task}: ${it.filter}" }
+                ctx.emit("verify", JSONObject().put("message", msg.take(1_200)))
+                return false to note
+            }
+            return (baseline?.passed == true) to note
+        }
+
         private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {
             // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
             // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
@@ -3449,6 +3521,7 @@ class VpsWheelJobRunner(
                     .put("message", "Doğrulama · $finalGradleTask (tur $turn)"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
+            val verifyStartedMs = System.currentTimeMillis()
             // The tests the prompt names run first, on their own: a failure there is the verdict, the module suite is skipped.
             val namedTests = PromptTestTargets.extract(spec.prompt)
             val namedTestsGradle =
@@ -3461,6 +3534,12 @@ class VpsWheelJobRunner(
                     namedTestsGradle != null && namedTestsGradle.exitCode != 0 -> namedTestsGradle
                     hasGradle -> tools.runGradle(finalGradleTask)
                     else -> VpsLocalTools.GradleResult(0, "")
+                }
+            val (baselinePassed, baselineNote) =
+                if (hasGradle && godot == null && rawGradle.exitCode != 0) {
+                    checkGradleBaseline(rawGradle, verifyStartedMs, workerMessages)
+                } else {
+                    false to ""
                 }
             if (godot != null || hasGradle) {
                 emitVerifierResult(
@@ -3481,12 +3560,18 @@ class VpsWheelJobRunner(
                     output = rawCargo.output,
                 )
             }
+            val effectiveGradle =
+                if (baselinePassed) {
+                    VpsLocalTools.GradleResult(0, rawGradle.output)
+                } else {
+                    rawGradle
+                }
             val combinedRaw =
                 if (rawCargo == null) {
-                    rawGradle
+                    effectiveGradle
                 } else {
                     VpsLocalTools.GradleResult(
-                        if (rawGradle.exitCode != 0) rawGradle.exitCode else rawCargo.exitCode,
+                        if (effectiveGradle.exitCode != 0) effectiveGradle.exitCode else rawCargo.exitCode,
                         listOf(rawGradle.output, rawCargo.output).filter { it.isNotBlank() }.joinToString("\n"),
                     )
                 }
@@ -3525,6 +3610,8 @@ class VpsWheelJobRunner(
                 val passedSummary =
                     if (godot != null && godotSkipped) {
                         "SKIPPED — Godot içe aktarması bu işte bitmedi; kontroller çalıştırılmadı, doğrulama CI'da."
+                    } else if (baselinePassed) {
+                        "BASELINE — $finalGradleTask: only tests already failing on base were excluded.\n$baselineNote"
                     } else {
                         "$verifierName doğrulaması geçti · $finalGradleTask · exit=0"
                     }
@@ -3581,7 +3668,10 @@ class VpsWheelJobRunner(
                 if (!requireVerificationEvidence(workerMessages)) return TurnResult.NEXT
                 verified = true
                 gradleSummary = passedSummary
-                handoffLedger.recordVerifiedFact("$verifierName geçti · $finalGradleTask · exit=0")
+                // Keep the handoff wording for a normal green run; only a baseline pass records the baseline note.
+                handoffLedger.recordVerifiedFact(
+                    if (baselinePassed) passedSummary else "$verifierName geçti · $finalGradleTask · exit=0",
+                )
                 handoffLedger.clearOpenFailures("gradle")
                 bus.markVerifierPassed()
                 bus.publishToHub(
@@ -3814,7 +3904,7 @@ class VpsWheelJobRunner(
                         .put("role", "user")
                         .put(
                             "content",
-                            "Doğrulama geri bildirimi (tur #$turn):\n${focusedFeedback.take(6_000)}" +
+                            "Doğrulama geri bildirimi (tur #$turn):\n$baselineNote\n${focusedFeedback.take(6_000)}" +
                                 (exemplarHint?.let { "\n\n$it" } ?: ""),
                         )
                 hasBackpressure = true
@@ -6004,6 +6094,27 @@ class VpsWheelJobRunner(
             if (overflowCandidates.isEmpty()) escalationCandidates else overflowCandidates + escalationCandidates
         val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens, scope = pinScope)
         var activeBinding = budgetSelection.binding
+        // B5: after two uncached turns in a row for this job, wait for the primary's cooldown (max 60 s) instead of another uncached turn.
+        if (rateBudgetScheduler.hasPromptCache(binding) &&
+            !rateBudgetScheduler.hasPromptCache(activeBinding) &&
+            uncachedTurnCap.isBlocked(pinScope)
+        ) {
+            val capWaitMs =
+                uncachedTurnCap.waitMs(rateBudgetScheduler.cooldownRemainingMs(binding.provider, binding.model))
+            sse?.invoke(
+                "model_budget_wait",
+                JSONObject()
+                    .put(
+                        "message",
+                        "${activeBinding.model} önbelleksiz üst üste ${uncachedTurnCap.streak(pinScope)} tur; " +
+                            "${binding.model} için ${(capWaitMs + 999L) / 1000L} sn bekleniyor",
+                    ).put("model", binding.model)
+                    .put("waitMs", capWaitMs),
+            )
+            if (capWaitMs > 0L) delay(capWaitMs)
+            activeBinding = binding
+        }
+        uncachedTurnCap.record(pinScope, rateBudgetScheduler.hasPromptCache(activeBinding))
         if (budgetSelection.routed) {
             sse?.invoke(
                 "model_budget_routed",
@@ -6067,21 +6178,24 @@ class VpsWheelJobRunner(
             if (includeTools) {
                 payload.put("tools", workerToolDefinitions(readOnly))
             }
+            // B7: output cap under the model's own key, never above the preset's maximum.
+            LlmRequestParams.putOutputCap(payload, binding.model, binding.role)
             // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
             // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
+            // B7: temperature only when the preset supports it (and the model is not a known reasoning family).
             if (decision.allowTemperature && !GeminiClient.isGemini4(binding.model)) {
-                payload.put("temperature", 0.2)
+                LlmRequestParams.temperatureFor(binding.role, binding.model)?.let { payload.put("temperature", it) }
             }
-            if (GeminiClient.isGemini4(binding.model)) {
-                payload.put(
-                    "reasoning_effort",
+            // B8a: effort mapped to the provider's valid set (xhigh -> high unless the model is known to accept it).
+            val wireEffort =
+                if (GeminiClient.isGemini4(binding.model)) {
                     GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let {
                         if (it == "minimal") "low" else it
-                    },
-                )
-            } else {
-                payload.put("reasoning_effort", decision.wireValue)
-            }
+                    }
+                } else {
+                    decision.wireValue
+                }
+            payload.put("reasoning_effort", LlmRequestParams.mapEffort(binding.model, wireEffort))
             unsupportedParams.stripKnownUnsupported(binding.baseUrl, binding.model, payload)
             return payload
         }
@@ -6165,6 +6279,8 @@ class VpsWheelJobRunner(
                 // so telemetry and cost count them once.
                 var emptyAttemptUsage = Usage()
                 val strippedParams = HashSet<String>(2)
+                // B8b: an invalid reasoning_effort value gets exactly one retry at the next lower effort.
+                var effortLoweredOnce = false
                 val failedFailoverKeys = HashSet<String>()
                 val allStallCandidates =
                     buildList {
@@ -6408,10 +6524,42 @@ class VpsWheelJobRunner(
                         }
 
                     if (res.code == 400) {
-                        val toStrip = detectUnsupportedLlmParams(res.body).filter { body.has(it) && strippedParams.add(it) }
+                        val diagnosis = LlmRequestParams.diagnose400(res.body)
+                        val currentEffort = body.optString("reasoning_effort", "")
+                        val loweredEffort =
+                            if (!effortLoweredOnce &&
+                                "reasoning_effort" in diagnosis.invalidValueParams &&
+                                body.has("reasoning_effort")
+                            ) {
+                                LlmRequestParams.lowerEffort(currentEffort)
+                            } else {
+                                null
+                            }
+                        if (loweredEffort != null) {
+                            // The VALUE was rejected, not the parameter: retry once at the next lower effort and cache nothing.
+                            effortLoweredOnce = true
+                            body.put("reasoning_effort", loweredEffort)
+                            currentRequest = buildRequest(body)
+                            sse?.invoke(
+                                "llm_retry",
+                                JSONObject()
+                                    .put("role", binding.role)
+                                    .put("code", 400)
+                                    .put("loweredParam", "reasoning_effort")
+                                    .put("message", "LLM HTTP 400 (${binding.role}): reasoning_effort $currentEffort geçersiz; $loweredEffort ile yeniden deneniyor..."),
+                            )
+                            continue
+                        }
+                        // Unknown parameters are cached per (endpoint, model). Rejected values are only dropped for this request.
+                        val candidates = diagnosis.unknownParams + diagnosis.invalidValueParams
+                        val toStrip = candidates.filter { body.has(it) && strippedParams.add(it) }
                         if (toStrip.isNotEmpty()) {
                             toStrip.forEach { body.remove(it) }
-                            unsupportedParams.record(activeBinding.baseUrl, activeBinding.model, toStrip)
+                            unsupportedParams.record(
+                                activeBinding.baseUrl,
+                                activeBinding.model,
+                                toStrip.filter { it in diagnosis.unknownParams },
+                            )
                             currentRequest = buildRequest(body)
                             sse?.invoke(
                                 "llm_retry",
@@ -6471,8 +6619,12 @@ class VpsWheelJobRunner(
                         // The wait sits outside runWithIdleBreaker, so the idle watchdog never counts it as a stall.
                         // Free Tier calls skip this and rotate to another endpoint at once.
                         if (res.code == 429 && rateLimitWaits == 0 && freeTier == null && freeRouter == null) {
-                            val waitMs = com.suarez.coder.llm.RetryPolicy.retryAfterMs(res.retryAfter, Long.MAX_VALUE)
-                            if (waitMs != null && waitMs <= LLM_RETRY_AFTER_CAP_MS) {
+                            // X5: without a Retry-After header the same model still gets one short wait, so a brief
+                            // quota blip does not move the job to another model and drop its warm prompt cache.
+                            val waitMs =
+                                com.suarez.coder.llm.RetryPolicy.retryAfterMs(res.retryAfter, Long.MAX_VALUE)
+                                    ?: NO_RETRY_AFTER_429_WAIT_MS
+                            if (waitMs <= LLM_RETRY_AFTER_CAP_MS) {
                                 rateLimitWaits++
                                 rateBudgetScheduler.recordFailure(
                                     activeBinding.provider,
@@ -7938,6 +8090,9 @@ class VpsWheelJobRunner(
         internal const val MAX_CHECKLIST_NUDGES = 2
         val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
         const val LLM_RETRY_AFTER_CAP_MS: Long = 90_000L
+
+        /** X5: the single wait on a 429 that carries no Retry-After header, before any failover. */
+        const val NO_RETRY_AFTER_429_WAIT_MS: Long = 5_000L
         private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
         /** Statuses that some providers use for an exhausted quota; they count as rate limits only with a quota body. */
@@ -8039,14 +8194,6 @@ class VpsWheelJobRunner(
                 cur = cur.cause
             }
             return false
-        }
-
-        internal fun detectUnsupportedLlmParams(http400Body: String): List<String> {
-            val lower = http400Body.lowercase(Locale.ROOT)
-            val unsupported = ArrayList<String>(2)
-            if (lower.contains("reasoning_effort")) unsupported += "reasoning_effort"
-            if (lower.contains("temperature")) unsupported += "temperature"
-            return unsupported
         }
 
         /**

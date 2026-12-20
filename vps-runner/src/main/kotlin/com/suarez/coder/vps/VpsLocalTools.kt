@@ -1719,6 +1719,8 @@ class VpsLocalTools(
 
     internal fun runCommand(args: List<String>): CommandResult = commandRunner.run(args, root)
 
+    internal fun runCommandAt(args: List<String>, directory: File): CommandResult = commandRunner.run(args, directory)
+
     /**
      * Resolves a usable git base ref for Critic diff and changed-path inspection.
      *

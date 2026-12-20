@@ -22,6 +22,7 @@ class VpsJobRegistry(
      * [notifyLifecycleChanged]. A failing listener is logged and never reaches the job.
      */
     private val onLifecycleChanged: ((Job) -> Unit)? = null,
+    private val serverSecrets: List<String> = emptyList(),
 ) {
     companion object {
         const val MAX_TERMINAL_JOBS = 50
@@ -39,6 +40,8 @@ class VpsJobRegistry(
 
         /** `promptPreview` en fazla bu kadar karakter; redaksiyondan SONRA kırpılır. */
         const val MAX_PROMPT_PREVIEW_CHARS = 160
+        const val MAX_IN_MEMORY_EVENTS = 2_000
+        const val MAX_IN_MEMORY_EVENT_CHARS = 2 * 1024 * 1024
     }
 
     data class StoredEvent(val id: Long, val type: String, val data: String, val terminal: Boolean)
@@ -47,10 +50,19 @@ class VpsJobRegistry(
         val id: String,
         val spec: VpsJobSpec,
         private val onEvent: ((StoredEvent) -> Unit)? = null,
+        private val serverSecrets: List<String> = emptyList(),
     ) {
         val monitor = Object()
         val events = ArrayList<StoredEvent>()
         private var nextId = 1L
+        private var eventChars = 0
+
+        private fun secrets(): List<String> =
+            serverSecrets + listOf(spec.githubToken, spec.apiKey) +
+                spec.bindings.map { it.apiKey } + spec.freeTierPool.map { it.apiKey }
+
+        val promptPreview: String = VpsOutputRedactor.text(spec.prompt, secrets())
+            .replace(Regex("\\s+"), " ").trim().take(MAX_PROMPT_PREVIEW_CHARS)
 
         /** İşin oluşturulma (kuyruğa giriş) anı; `GET /v2/jobs` listesini newest-first sıralar. */
         val createdAtMs: Long = System.currentTimeMillis()
@@ -108,8 +120,8 @@ class VpsJobRegistry(
         fun emit(type: String, payload: JSONObject = JSONObject(), isTerminal: Boolean = false): StoredEvent? {
             synchronized(monitor) {
                 if (terminal) return null
-                val body = JSONObject(payload.toString())
-                if (!body.has("type")) body.put("type", type)
+                var body = VpsOutputRedactor.json(payload, secrets())
+                body.put("type", type)
                 if (!body.has("status")) body.put("status", status)
                 if (!body.has("ts")) body.put("ts", System.currentTimeMillis())
                 if (isTerminal) body.put("terminal", true)
@@ -120,8 +132,17 @@ class VpsJobRegistry(
                             ?: type.ifBlank { "event" }
                     body.put("message", fallback)
                 }
+                if (body.toString().length > MAX_IN_MEMORY_EVENT_CHARS) {
+                    body = JSONObject().put("type", type).put("status", status)
+                        .put("ts", System.currentTimeMillis()).put("message", "Event payload omitted: too large")
+                    if (isTerminal) body.put("terminal", true)
+                }
                 val evt = StoredEvent(nextId++, type, body.toString(), isTerminal)
                 events += evt
+                eventChars += evt.data.length
+                while (events.size > MAX_IN_MEMORY_EVENTS || eventChars > MAX_IN_MEMORY_EVENT_CHARS) {
+                    eventChars -= events.removeAt(0).data.length
+                }
                 onEvent?.let { persistFn ->
                     runCatching { persistFn(evt) }.onFailure {
                         System.err.println("[vps-job-event-store] emit persist atlandı: ${it.javaClass.simpleName}")
@@ -195,6 +216,7 @@ class VpsJobRegistry(
                 id = jobId,
                 spec = spec,
                 onEvent = eventStore?.let { es -> { evt -> es.append(jobId, evt.id, evt.type, evt.data) } },
+                serverSecrets = serverSecrets,
             ).apply {
                 initializeNextEventId(eventStore?.nextEventId(jobId) ?: 1L)
             }
@@ -241,7 +263,12 @@ class VpsJobRegistry(
         }
         val persisted = eventStore?.read(jobId, afterEventId = afterEventId, limit = cappedLimit).orEmpty()
         if (persisted.isNotEmpty()) {
-            return persisted.map { it.toStoredEvent() }
+            return persisted.map {
+                val event = it.toStoredEvent()
+                val body = runCatching { JSONObject(event.data) }.getOrNull()
+                event.copy(data = body?.let { json -> VpsOutputRedactor.json(json, serverSecrets).toString() }
+                    ?: VpsOutputRedactor.text(event.data, serverSecrets))
+            }
         }
         if (eventStore?.hasEvents(jobId) == true) {
             return emptyList()
@@ -257,7 +284,7 @@ class VpsJobRegistry(
                         .put("type", evt.type)
                         .put("status", record.status)
                         .put("ts", evt.tsMs)
-                        .put("message", evt.message.ifBlank { evt.type })
+                        .put("message", VpsOutputRedactor.text(evt.message.ifBlank { evt.type }, serverSecrets))
                         .apply { if (isTerm) put("terminal", true) }
                         .toString()
                 StoredEvent(id = evt.id, type = evt.type, data = data, terminal = isTerm)
@@ -283,7 +310,7 @@ class VpsJobRegistry(
             val cachedTokens = payload?.optLong("cachedTokens", 0L) ?: 0L
             val cacheHitPct =
                 payload?.optInt("cacheHitPct", 0)?.takeIf { it > 0 }
-                    ?: if (inputTokens > 0L) ((cachedTokens * 100L) / inputTokens).toInt().coerceIn(0, 100) else 0
+                    ?: if (inputTokens > 0L) (cachedTokens.coerceAtLeast(0L).toDouble() * 100.0 / inputTokens).toInt().coerceIn(0, 100) else 0
             val changedFiles =
                 payload?.optJSONArray("changedFiles")?.let { arr ->
                     (0 until arr.length()).mapNotNull { i -> arr.optString(i)?.trim()?.takeIf { it.isNotBlank() } }
@@ -301,7 +328,7 @@ class VpsJobRegistry(
                     startedAtMs = started,
                     finishedAtMs = finished,
                     durationMs = duration,
-                    promptPreview = promptPreview(job.spec),
+                    promptPreview = job.promptPreview,
                     summary = payload?.optString("summary").orEmpty(),
                     whatWasDone = payload?.optString("whatWasDone").orEmpty(),
                     changedFiles = changedFiles,
@@ -359,10 +386,10 @@ class VpsJobRegistry(
                 .firstNotNullOfOrNull { key ->
                     payload?.optString(key)?.trim()?.takeIf { it.isNotBlank() && it != "null" }
                 }
-        if (!explicit.isNullOrBlank()) return explicit.take(MAX_LAST_ERROR_CHARS)
+        if (!explicit.isNullOrBlank()) return VpsOutputRedactor.text(explicit).take(MAX_LAST_ERROR_CHARS)
         if (status in setOf("error", "cancelled", "canceled", "hard_stop", "stopped", "interrupted")) {
             val msg = payload?.optString("message")?.trim()?.takeIf { it.isNotBlank() && it != "null" }
-            if (!msg.isNullOrBlank()) return msg.take(MAX_LAST_ERROR_CHARS)
+            if (!msg.isNullOrBlank()) return VpsOutputRedactor.text(msg).take(MAX_LAST_ERROR_CHARS)
             return "job_terminated_$status"
         }
         return ""
@@ -432,12 +459,12 @@ class VpsJobRegistry(
                         createdAtMs = rec.createdAtMs,
                         startedAtMs = rec.startedAtMs,
                         finishedAtMs = rec.finishedAtMs,
-                        promptPreview = rec.promptPreview,
+                        promptPreview = VpsOutputRedactor.text(rec.promptPreview, serverSecrets),
                         durationMs = rec.effectiveDurationMs,
                         costUsd = rec.costUsd,
                         cacheHitPct = rec.effectiveCacheHitPct,
                         model = rec.model,
-                        lastError = rec.lastError,
+                        lastError = VpsOutputRedactor.text(rec.lastError),
                     )
                 }.orEmpty()
         val all =
@@ -463,12 +490,13 @@ class VpsJobRegistry(
             createdAtMs = job.createdAtMs,
             startedAtMs = job.startedAtMs,
             finishedAtMs = job.finishedAtMs,
-            promptPreview = rec?.promptPreview ?: promptPreview(job.spec),
+            promptPreview = job.promptPreview,
             durationMs = duration,
             costUsd = rec?.costUsd ?: payload?.optDouble("estimatedUsd", 0.0) ?: 0.0,
             cacheHitPct = rec?.effectiveCacheHitPct ?: 0,
             model = rec?.model ?: payload?.optString("model").orEmpty(),
-            lastError = rec?.lastError?.takeIf { it.isNotBlank() } ?: extractLastError(job.status, payload),
+            lastError = rec?.lastError?.takeIf { it.isNotBlank() }?.let { VpsOutputRedactor.text(it) }
+                ?: extractLastError(job.status, payload),
         )
     }
 
@@ -549,7 +577,7 @@ class VpsJobRegistry(
             }
         }
         base.put("events", events)
-        return base
+        return VpsOutputRedactor.json(base, serverSecrets)
     }
 
     /** `diffStat` metninden değişen dosya yollarını çıkarır ("path | +-" satırları). */
@@ -567,26 +595,6 @@ class VpsJobRegistry(
             }.distinct()
     }
 
-    /**
-     * Prompt'un tek satıra indirgenmiş, mevcut sır redaksiyonundan (`VpsLocalTools.redactShellOutput` +
-     * spec'teki canlı token'lar) geçirilmiş en fazla [MAX_PROMPT_PREVIEW_CHARS] karakterlik önizlemesi.
-     * Önce redakte edilir, sonra kırpılır: kırpma bir token'ı asla yarım bırakıp sızdıramaz.
-     */
-    private fun promptPreview(spec: VpsJobSpec): String {
-        val secrets =
-            ArrayList<String>().apply {
-                if (spec.githubToken.isNotBlank()) add(spec.githubToken)
-                if (spec.apiKey.isNotBlank()) add(spec.apiKey)
-                spec.bindings.forEach { b -> if (b.apiKey.isNotBlank()) add(b.apiKey) }
-                spec.freeTierPool.forEach { ep -> if (ep.apiKey.isNotBlank()) add(ep.apiKey) }
-            }
-        return VpsLocalTools
-            .redactShellOutput(spec.prompt, secrets)
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(MAX_PROMPT_PREVIEW_CHARS)
-    }
-
     /** Terminal olayı bir kez yazar; `completed` / `error` / `cancelled` akışı kapatır. */
     fun finish(job: Job, type: String, payload: JSONObject = JSONObject()) {
         var becameTerminal = false
@@ -598,9 +606,9 @@ class VpsJobRegistry(
                 "interrupted" -> "interrupted"
                 else -> "error"
             }
-            job.emit(type, payload, isTerminal = true)
+            val terminalEvent = job.emit(type, payload, isTerminal = true)
             becameTerminal = job.terminal
-            if (becameTerminal) job.terminalPayload = JSONObject(payload.toString())
+            if (becameTerminal && terminalEvent != null) job.terminalPayload = JSONObject(terminalEvent.data)
         }
         if (becameTerminal) {
             persist(job)

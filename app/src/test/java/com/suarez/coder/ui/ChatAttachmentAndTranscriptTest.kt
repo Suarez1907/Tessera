@@ -124,9 +124,9 @@ class ChatAttachmentAndTranscriptTest {
         val vm = (java.io.File(File(root, "ChatViewModel.kt").path).parentFile.listFiles { f -> (f.name.startsWith("ChatViewModel") || f.name.endsWith("Controller.kt")) && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         assertTrue(vm.contains("val freeTierPoolStatus: StateFlow<FreeTierPoolStatus>"))
         assertTrue(vm.contains("\"free_tier\", \"free_tier_rotate\""))
-        assertTrue(vm.contains("fun applyFreeTierEvent("))
+        assertTrue(vm.contains("fun ChatViewModel.applyFreeTierEvent("))
         // Olay ayrıştırıcı anahtar alanını okumamalı.
-        val parser = vm.substringAfter("internal fun applyFreeTierEvent(").substringBefore("private fun recordBenchmarkSummary")
+        val parser = vm.substringAfter("internal fun ChatViewModel.applyFreeTierEvent(").substringBefore("private fun recordBenchmarkSummary")
         assertTrue(!parser.contains("optString(\"apiKey\")"))
         assertTrue(!parser.contains("optString(\"token\")"))
     }
