@@ -108,6 +108,16 @@ object Pricing {
         "mistralai/pixtral-large-2502" to Price(2.00, 6.00, 1.00),
         "nvidia/nemotron-nano-3-30b" to Price(0.06, 0.24, 0.03),
         "google/gemma-4-31b-it" to Price(0.14, 0.40, 0.07),
+        // B16: explicit rows for the Azure AI Foundry curated allowlist, so none of them falls back to the generic $2/$10.
+        // Rates for these rows are the published list prices as recorded in this table; re-check them before a release.
+        // Azure DeepSeek-R1 and DeepSeek-V3-0324 have no row on purpose: the old $0.14/$0.28 was wrong for Azure, and an
+        // unpriced model falls back to the generic rate (and to the chain's highest tier for capped jobs), which errs high.
+        "openai/o4-mini" to Price(1.10, 4.40, 0.275),
+        "meta-llama/llama-3.3-70b-instruct" to Price(0.71, 0.71, 0.71),
+        "x-ai/grok-3" to Price(3.00, 15.00, 0.75),
+        "x-ai/grok-3-mini" to Price(0.30, 0.50, 0.075),
+        "mistralai/mistral-large-2411" to Price(2.00, 6.00, 2.00),
+        "mistralai/mistral-large-2407" to Price(2.00, 6.00, 2.00),
     )
 
     private val REGIONAL_PREFIX_REGEX = Regex("^(?:global|us|eu|apac|ap)\\.")
@@ -170,8 +180,11 @@ object Pricing {
     }
 
     /** Thread-safe live catalog pricing layer (Settings overrides > Dynamic > Built-in). */
+    /**
+     * The OpenRouter catalog, keyed by OpenRouter `vendor/model` ids. It is consulted only for OpenRouter-style ids
+     * (see [usesDynamicCatalog]). Its vendor slugs never apply to Azure, Bedrock or NIM ids (B15).
+     */
     private val DYNAMIC_TABLE = ConcurrentHashMap<String, Price>()
-    private val DYNAMIC_BARE_TABLE = ConcurrentHashMap<String, Price>()
 
     fun registerDynamicPrices(prices: Map<String, Price>) {
         for ((rawKey, price) in prices) {
@@ -179,18 +192,11 @@ object Pricing {
             if (key.isBlank()) continue
             if (!isValidPrice(price)) continue
             DYNAMIC_TABLE[key] = price
-            if (key.contains('/') && !key.endsWith(":free") && !key.startsWith("openrouter/")) {
-                val bare = key.substringAfter('/')
-                if (bare.isNotBlank() && (price.input > 0.0 || price.output > 0.0)) {
-                    DYNAMIC_BARE_TABLE[bare] = price
-                }
-            }
         }
     }
 
     fun clearDynamicPrices() {
         DYNAMIC_TABLE.clear()
-        DYNAMIC_BARE_TABLE.clear()
     }
 
     fun dynamicPriceCount(): Int = DYNAMIC_TABLE.size
@@ -231,6 +237,45 @@ object Pricing {
 
     /** True when the price comes from the published table (not a guess). */
     fun isKnown(model: String) = lookupTable(model) != null
+
+    /**
+     * True for ids routed through a cloud or regional provider: Azure, Bedrock, NIM, AMD Token Lab, or a
+     * `region.` / `vendor.` dot prefix. Their prices come from the hand-entered [TABLE] only (B15).
+     */
+    internal fun isCloudRouted(model: String): Boolean {
+        val m = model.trim().lowercase().removePrefix("models/").removePrefix("~")
+        if (m.startsWith("openrouter/")) return false
+        return CLOUD_PROVIDER_PREFIXES.any { m.startsWith(it) } ||
+            REGIONAL_PREFIX_REGEX.containsMatchIn(m) ||
+            DOT_PROVIDER_SLASH_MAP.keys.any { m.startsWith(it) }
+    }
+
+    /** The dynamic OpenRouter catalog applies only to OpenRouter-style `vendor/model` ids that are not cloud-routed. */
+    private fun usesDynamicCatalog(model: String): Boolean = model.contains('/') && !isCloudRouted(model)
+
+    /**
+     * Effective input price per 1M tokens when [cacheHitRatio] of the input is served from the prompt cache.
+     * A non-finite ratio counts as 0 (no discount). The ratio is clamped to 0..1.
+     */
+    fun effectiveInputPrice(p: Price, cacheHitRatio: Double): Double {
+        val h = if (cacheHitRatio.isFinite()) cacheHitRatio.coerceIn(0.0, 1.0) else 0.0
+        return p.input * (1.0 - h) + p.cachedInput * h
+    }
+
+    /**
+     * The most expensive price across [models], component by component. Used to price a capped job's call when the
+     * model it will run is unpriced (B16). An empty list gives the generic fallback.
+     */
+    fun highestTier(models: List<String>): Price {
+        if (models.isEmpty()) return defaultFor("")
+        val prices = models.map { defaultFor(it) }
+        return Price(
+            input = prices.maxOf { it.input },
+            output = prices.maxOf { it.output },
+            cachedInput = prices.maxOf { it.cachedInput },
+            storagePerHour = prices.maxOf { it.storagePerHour },
+        )
+    }
 
     private fun startsWithAtBoundary(candidate: String, prefix: String): Boolean {
         if (!candidate.startsWith(prefix)) return false
@@ -346,20 +391,24 @@ object Pricing {
             sched.effectiveMs <= now && candidates.any { startsWithAtBoundary(it, sched.model) }
         }.maxByOrNull { it.effectiveMs }?.let { return it.price }
 
-        for (c in candidates) DYNAMIC_TABLE[c]?.let { return it }
-        for (c in candidates) DYNAMIC_BARE_TABLE[c]?.let { return it }
+        // B15: the hand-entered table is checked first for cloud-routed ids. The OpenRouter catalog only ever
+        // prices OpenRouter-style ids, so its vendor slugs cannot override an Azure or Bedrock rate.
+        val dynamic = usesDynamicCatalog(model)
+        if (dynamic) for (c in candidates) DYNAMIC_TABLE[c]?.let { return it }
         for (c in candidates) TABLE[c]?.let { return it }
         for (c in candidates) TABLE_BARE[c]?.let { return it }
 
-        var bestDynamicKeyLen = -1
-        var bestDynamicPrice: Price? = null
-        for ((k, v) in DYNAMIC_TABLE) {
-            if (k.length > bestDynamicKeyLen && candidates.any { startsWithAtBoundary(it, k) }) {
-                bestDynamicKeyLen = k.length
-                bestDynamicPrice = v
+        if (dynamic) {
+            var bestDynamicKeyLen = -1
+            var bestDynamicPrice: Price? = null
+            for ((k, v) in DYNAMIC_TABLE) {
+                if (k.length > bestDynamicKeyLen && candidates.any { startsWithAtBoundary(it, k) }) {
+                    bestDynamicKeyLen = k.length
+                    bestDynamicPrice = v
+                }
             }
+            if (bestDynamicPrice != null) return bestDynamicPrice
         }
-        if (bestDynamicPrice != null) return bestDynamicPrice
 
         var bestTableKeyLen = -1
         var bestTablePrice: Price? = null
