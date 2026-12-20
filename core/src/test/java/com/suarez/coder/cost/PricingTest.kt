@@ -297,9 +297,11 @@ class PricingTest {
                 "amazon/nova-pro" to Price(0.70, 2.80, 0.175),
             ),
         )
-        // Dynamic layer overrides built-in fallback (including Bedrock regional variant)
-        assertEquals(2.80, Pricing.defaultFor("us.anthropic.claude-sonnet-4-6-v1:0").input, 1e-9)
-        assertEquals(0.70, Pricing.defaultFor("us.amazon.nova-pro-v1:0").input, 1e-9)
+        // B15: the OpenRouter catalog never overrides a Bedrock regional variant; the hand-entered table wins.
+        assertEquals(3.00, Pricing.defaultFor("us.anthropic.claude-sonnet-4-6-v1:0").input, 1e-9)
+        assertEquals(0.80, Pricing.defaultFor("us.amazon.nova-pro-v1:0").input, 1e-9)
+        // An OpenRouter-style id still takes the dynamic catalog price.
+        assertEquals(2.80, Pricing.defaultFor("anthropic/claude-sonnet-4.6").input, 1e-9)
 
         // Settings overrides still take highest priority
         val overrides = Pricing.parseOverrides("claude-sonnet-4-6 = 9.0, 27.0, 0.9")
@@ -327,23 +329,28 @@ class PricingTest {
             assertEquals("Expected MAI-Thinking-1 fallback cachedInput for $maiSlug", 0.20, price.cachedInput, 1e-9)
         }
 
-        // 2) Dynamic OpenRouter catalog wins when present under OpenRouter vendor slugs
+        // 2) B15: a registered OpenRouter catalog price never reprices Azure ids; the hand-entered table is checked first.
         Pricing.registerDynamicPrices(
             mapOf(
                 "moonshotai/kimi-k3.1-pro" to Price(2.00, 8.00, 0.50),
                 "microsoft/mai-1-thinking" to Price(3.20, 12.80, 0.80),
             ),
         )
-        val dynKimi = Pricing.defaultFor("azure_ai/Kimi-K3.1-Pro")
-        assertEquals(2.00, dynKimi.input, 1e-9)
-        assertEquals(8.00, dynKimi.output, 1e-9)
+        val azureKimi = Pricing.defaultFor("azure_ai/Kimi-K3.1-Pro")
+        assertEquals(2.00, azureKimi.input, 1e-9)
+        assertEquals(10.00, azureKimi.output, 1e-9)
 
-        val dynMai = Pricing.defaultFor("MAI-Thinking-1")
-        assertEquals(3.20, dynMai.input, 1e-9)
-        assertEquals(12.80, dynMai.output, 1e-9)
+        val azureMai = Pricing.defaultFor("MAI-Thinking-1")
+        assertEquals(2.00, azureMai.input, 1e-9)
+        assertEquals(8.00, azureMai.output, 1e-9)
 
-        val sessionCost = Pricing.cost(Usage(input = 100_000L, output = 20_000L, cached = 0L), dynKimi)
-        assertEquals(0.36, sessionCost, 1e-9)
+        // The OpenRouter-style id itself still uses the catalog.
+        val orKimi = Pricing.defaultFor("moonshotai/kimi-k3.1-pro")
+        assertEquals(2.00, orKimi.input, 1e-9)
+        assertEquals(8.00, orKimi.output, 1e-9)
+
+        val sessionCost = Pricing.cost(Usage(input = 100_000L, output = 20_000L, cached = 0L), azureKimi)
+        assertEquals(0.40, sessionCost, 1e-9)
     }
 
     @Test
@@ -392,6 +399,74 @@ class PricingTest {
         assertEquals(2.00, stillPaid.input, 1e-9)
         assertEquals(10.00, stillPaid.output, 1e-9)
         assertEquals(0.20, stillPaid.cachedInput, 1e-9)
+    }
+
+    @Test
+    fun b15_cloudRoutedIdsNeverPickUpOpenRouterCatalogPrices() {
+        // An OpenRouter catalog entry that shares a vendor slug with an Azure/Bedrock id must not reprice it.
+        Pricing.registerDynamicPrices(
+            mapOf(
+                "deepseek/deepseek-v4-pro" to Price(9.99, 9.99, 9.99),
+                "openai/o4-mini" to Price(9.00, 9.00, 9.00),
+                "x-ai/grok-3" to Price(9.00, 9.00, 9.00),
+            ),
+        )
+        val dsPro = Pricing.defaultFor("azure_ai/DeepSeek-V4-Pro")
+        assertEquals(0.60, dsPro.input, 1e-9)
+        assertEquals(2.40, dsPro.output, 1e-9)
+
+        val o4 = Pricing.defaultFor("azure/o4-mini")
+        assertEquals(1.10, o4.input, 1e-9)
+        assertEquals(4.40, o4.output, 1e-9)
+
+        val bedrockGrok = Pricing.defaultFor("aws_bedrock/grok-3")
+        assertEquals(3.00, bedrockGrok.input, 1e-9)
+
+        assertTrue(Pricing.isCloudRouted("azure_ai/DeepSeek-V4-Pro"))
+        assertTrue(Pricing.isCloudRouted("us.anthropic.claude-sonnet-4-6-v1:0"))
+        assertFalse(Pricing.isCloudRouted("openrouter/deepseek/deepseek-v4-pro"))
+        assertFalse(Pricing.isCloudRouted("deepseek/deepseek-v4-pro"))
+    }
+
+    @Test
+    fun b16_every_allowlisted_model_has_an_explicit_price_row() {
+        // Each row: allowlisted id, input, output, cachedInput (USD per 1M tokens).
+        val rows = listOf(
+            Triple("o4-mini", 1.10, 4.40),
+            Triple("azure_ai/o4-mini", 1.10, 4.40),
+            Triple("DeepSeek-R1", 0.14, 0.28),
+            Triple("azure_ai/DeepSeek-V3-0324", 0.14, 0.28),
+            Triple("Llama-3.3-70B-Instruct", 0.71, 0.71),
+            Triple("grok-3", 3.00, 15.00),
+            Triple("x-ai/grok-3-mini", 0.30, 0.50),
+            Triple("Mistral-Large-2411", 2.00, 6.00),
+            Triple("mistral.mistral-large-2407-v1:0", 2.00, 6.00),
+        )
+        for ((model, input, output) in rows) {
+            assertTrue("$model must have an explicit row", Pricing.isKnown(model))
+            val p = Pricing.defaultFor(model)
+            assertEquals(model, input, p.input, 1e-9)
+            assertEquals(model, output, p.output, 1e-9)
+        }
+    }
+
+    @Test
+    fun b16_unpriced_model_is_reported_as_unknown_and_highest_tier_covers_the_chain() {
+        assertFalse(Pricing.isKnown("some-unlisted-model-x"))
+        // The highest tier across a chain is component-wise, so an unpriced model never gets a cheaper rate than the chain.
+        val tier = Pricing.highestTier(listOf("grok-3", "DeepSeek-R1", "Mistral-Large-2411"))
+        assertEquals(3.00, tier.input, 1e-9)
+        assertEquals(15.00, tier.output, 1e-9)
+    }
+
+    @Test
+    fun effectiveInputPriceAppliesCacheHitRatioAndClampsIt() {
+        val p = Price(1.00, 4.00, 0.10)
+        assertEquals(1.00, Pricing.effectiveInputPrice(p, 0.0), 1e-9)
+        assertEquals(0.10, Pricing.effectiveInputPrice(p, 1.0), 1e-9)
+        assertEquals(0.55, Pricing.effectiveInputPrice(p, 0.5), 1e-9)
+        assertEquals(1.00, Pricing.effectiveInputPrice(p, Double.NaN), 1e-9)
+        assertEquals(0.10, Pricing.effectiveInputPrice(p, 7.0), 1e-9)
     }
 
     @Test

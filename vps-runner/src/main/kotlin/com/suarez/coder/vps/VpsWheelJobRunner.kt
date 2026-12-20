@@ -48,6 +48,8 @@ import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
+import com.suarez.coder.vps.budget.PromptTokenAnchor
+import com.suarez.coder.vps.budget.TokenEstimator
 import com.suarez.coder.vps.checklist.ChecklistCoverage
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
@@ -2350,7 +2352,7 @@ class VpsWheelJobRunner(
                             tools = tools,
                         )
                     handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
-                    workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
+                    workerMessages.appendStrippingOlderReasoning(JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice"))
                     hasBackpressure = true
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
                 }
@@ -2458,18 +2460,38 @@ class VpsWheelJobRunner(
             // P30a: behind TESSERA_PRE_CALL_BUDGET_GUARD (default OFF). Blocks the call before it is sent when its projected
             // cost would pass the cap. Same exemptions as the post-call shouldStopForBudget: uncapped and zero-cost jobs skip it.
             // Messages plus the serialized tool schema, because the runner sends tools on every outer call.
+            // B13: the shared estimator. It is anchored to the previous call's real usage.input, and it counts decoded text.
             fun estimateCallInputTokens(): Int =
-                PreCallBudgetGuard.estimateInputTokens(
-                    messageChars = callMessages.sumOf { it.toString().length.toLong() },
-                    toolSchemaChars = workerToolDefinitions(spec.readOnly, envProvider).toString().length.toLong(),
+                TokenEstimator.estimateInputTokens(
+                    messageChars = TokenEstimator.messagesChars(callMessages),
+                    toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(spec.readOnly, envProvider)),
+                    anchor = promptAnchor.current(),
                 )
+            // B14: price the model the scheduler will pick for this call, not always callWorker. The chain mirrors the
+            // inner-model escalation that callLlmMessages uses for this call.
+            val guardChain = if (freeTierCtx != null || routedWorker != null) emptyList() else listOf(roles.inner)
             val preCallDecision =
                 if (spec.maxBudgetUsd > 0.0 && !isZeroMarginalCostEndpoint(callWorker.baseUrl, callWorker.model, callWorker.provider)) {
+                    val pickedModel =
+                        rateBudgetScheduler
+                            .previewCandidate(
+                                callWorker,
+                                guardChain,
+                                estimateCallInputTokens() + PreCallBudgetGuard.DEFAULT_OUTPUT_TOKEN_ESTIMATE,
+                            ).model
                     harness.preCallBudgetDecision(
                         spentUsd = telemetry.estimatedUsd,
                         maxBudgetUsd = spec.maxBudgetUsd,
-                        model = callWorker.model,
+                        model = pickedModel,
                         estimateInputTokens = { estimateCallInputTokens() },
+                        cacheHitRatio = promptAnchor.cacheHitRatio(),
+                        // B16: an unpriced model in a capped job is priced at the highest tier of its chain.
+                        pricedModels =
+                            if (Pricing.isKnown(pickedModel)) {
+                                listOf(pickedModel)
+                            } else {
+                                listOf(pickedModel) + guardChain.map { it.model }
+                            },
                     )
                 } else {
                     null
@@ -2513,6 +2535,19 @@ class VpsWheelJobRunner(
                 }
             // 200 kaydı callLlmMessages içinde header snapshot ile yapıldı; burada tekrar yok.
             val servedBinding = llmResp.servedBy ?: usedBinding
+            promptAnchor.record(llmResp.usage.input, llmResp.usage.cached, TokenEstimator.messagesChars(callMessages))
+            // B16: an unpriced model is reported once per job, so the cost figure is not silently a guess.
+            if (!Pricing.isKnown(servedBinding.model) && priceFallbackSeen.add(servedBinding.model.lowercase())) {
+                val fallback = Pricing.defaultFor(servedBinding.model)
+                ctx.emit(
+                    "price_fallback",
+                    JSONObject()
+                        .put("model", servedBinding.model)
+                        .put("inputUsdPer1M", fallback.input)
+                        .put("outputUsdPer1M", fallback.output)
+                        .put("message", "Fiyat tablosunda yok: ${servedBinding.model}; genel yedek fiyat kullanıldı"),
+                )
+            }
             if (spec.complexityRouting) lastWorkerProvider = servedBinding.provider
             val usedRoute = stickyRouteKey(servedBinding)
             stickyCacheTracker.recordTurn(
@@ -2631,7 +2666,7 @@ class VpsWheelJobRunner(
                 val msg =
                     "Yanıtında geçerli araç çağrısı yok. Yalnızca araç çağrısı veya JSON protokolüyle yanıtla.\n" +
                         reply.summary.take(800)
-                workerMessages += JSONObject().put("role", "user").put("content", msg)
+                workerMessages.appendStrippingOlderReasoning(JSONObject().put("role", "user").put("content", msg))
                 hasBackpressure = true
                 return TurnResult.NEXT
             }
@@ -2697,7 +2732,7 @@ class VpsWheelJobRunner(
                             .put("missingNumbers", JSONArray(check.missingItems.map { it.number }))
                             .put("message", nudge),
                     )
-                    workerMessages += JSONObject().put("role", "user").put("content", nudge)
+                    workerMessages.appendStrippingOlderReasoning(JSONObject().put("role", "user").put("content", nudge))
                     hasBackpressure = true
                     return TurnResult.NEXT
                 }
@@ -2717,6 +2752,12 @@ class VpsWheelJobRunner(
 
         /** P33b: view that shortens older tool results. Per job. */
         private val toolResultHistory = ToolResultHistoryCompactor()
+
+        /** B13/B14: the last call's real usage, used to anchor the next pre-call estimate and cache discount. Per job. */
+        private val promptAnchor = PromptTokenAnchor()
+
+        /** B16: models already reported with a `price_fallback` event in this job. Each model is reported once. */
+        private val priceFallbackSeen = HashSet<String>()
         private var lastCompactedTurn: Int = -1
         private var cachedCompactionDigest: JSONObject? = null
         private var cachedCompactedTailCount: Int = 0
@@ -5162,8 +5203,11 @@ class VpsWheelJobRunner(
                         maxBudgetUsd = spec.maxBudgetUsd,
                         model = binding.model,
                         estimateInputTokens = {
-                            val chars = messages.sumOf { it.toString().length.toLong() }
-                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                            TokenEstimator.estimateInputTokens(
+                                messageChars = TokenEstimator.messagesChars(messages),
+                                toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(spec.readOnly)),
+                                anchor = null,
+                            )
                         },
                     )?.takeIf { !it.allow }
                     ?.reason
@@ -5256,8 +5300,11 @@ class VpsWheelJobRunner(
                         maxBudgetUsd = subCtx.spec.maxBudgetUsd,
                         model = target.model,
                         estimateInputTokens = {
-                            val chars = messages.sumOf { it.toString().length.toLong() }
-                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                            TokenEstimator.estimateInputTokens(
+                                messageChars = TokenEstimator.messagesChars(messages),
+                                toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(subCtx.spec.readOnly)),
+                                anchor = null,
+                            )
                         },
                     )
                 budgetDecision?.takeIf { !it.allow }?.let { d ->
@@ -5275,8 +5322,11 @@ class VpsWheelJobRunner(
                                         maxBudgetUsd = subCtx.spec.maxBudgetUsd,
                                         model = overflowModel,
                                         estimateInputTokens = {
-                                            val chars = messages.sumOf { it.toString().length.toLong() }
-                                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                                            TokenEstimator.estimateInputTokens(
+                                                messageChars = TokenEstimator.messagesChars(messages),
+                                                toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(subCtx.spec.readOnly)),
+                                                anchor = null,
+                                            )
                                         },
                                     )?.allow != false
                         )
@@ -5642,15 +5692,12 @@ class VpsWheelJobRunner(
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
         }
-        val systemPrompt =
-            messages
-                .filter { it.optString("role") == "system" }
-                .joinToString("\n") { it.optString("content") }
-        val userPrompt =
-            messages
-                .filter { it.optString("role") != "system" }
-                .joinToString("\n") { it.optString("content") }
-        val estimatedTokens = rateBudgetScheduler.estimateTokens(systemPrompt, userPrompt)
+        // B13: the same estimator as the pre-call guard. It counts message text and tool_calls arguments, plus the tool schema when sent.
+        val estimatedTokens =
+            rateBudgetScheduler.estimateTokens(
+                messages = messages,
+                toolSchemaChars = if (includeTools) TokenEstimator.schemaChars(workerToolDefinitions(readOnly)) else 0L,
+            )
         // P32a: flag OFF (default) leaves the chain untouched. Overflow candidates go first, the existing chain follows.
         val overflowJob = currentCoroutineContext()[OverflowJobContext]
         val overflowCandidates =

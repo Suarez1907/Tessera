@@ -29,6 +29,21 @@ class AppendOnlyTail private constructor(
     }
 
     /**
+     * B17: appends [message]. Appending a `user` message starts a new turn, so every assistant message before it is
+     * now an older turn, and its `reasoning_content` is removed right here, once. Assistant messages in the current
+     * turn keep theirs, because the tool-call round trip needs them. An older message is therefore changed only at
+     * the append that ends its turn. After that its bytes never change, so the cached prefix stays stable.
+     */
+    fun appendStrippingOlderReasoning(message: JSONObject) {
+        if (message.optString("role") == "user") {
+            for (earlier in items) {
+                if (earlier.optString("role") == "assistant") earlier.remove(REASONING_KEY)
+            }
+        }
+        items.add(JSONObject(message.toString()))
+    }
+
+    /**
      * Tur numarası / canlı hata / yeni tool sonuçları gibi dinamik veriyi sona ekler.
      * Öneke değil kuyruğa yazılır; önceki mesajlar değişmez.
      */
@@ -42,6 +57,8 @@ class AppendOnlyTail private constructor(
     fun verify(): PrefixInvariants.Report = PrefixInvariants.verify(prefixBytes, items)
 
     companion object {
+        private const val REASONING_KEY = "reasoning_content"
+
         /** [prefix] mesajlarını dondurarak boş bir kuyruk oluşturur. */
         fun of(prefix: List<JSONObject>): AppendOnlyTail {
             val copies = ArrayList(prefix.map { JSONObject(it.toString()) })

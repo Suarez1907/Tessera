@@ -1,9 +1,10 @@
 package com.suarez.coder.vps.routing
 
 import com.suarez.coder.vps.VpsModelBinding
+import com.suarez.coder.vps.budget.TokenEstimator
+import org.json.JSONObject
 import java.util.ArrayDeque
 import java.util.Locale
-import kotlin.math.ceil
 import kotlin.random.Random
 
 /** Result of model-aware pre-call routing. */
@@ -154,14 +155,48 @@ class ModelRateBudgetScheduler(
             pin.turnsLeft > 0 || clockMs() < pin.untilMs
         }
 
+    /**
+     * B13: the same estimator as the pre-call guard ([TokenEstimator]). Counts decoded message text, including
+     * `tool_calls` arguments, plus the serialized tool schema when [toolSchemaChars] is given.
+     */
     fun estimateTokens(
-        systemPrompt: String,
-        userPrompt: String,
+        messages: List<JSONObject>,
+        toolSchemaChars: Long = 0L,
         maxOutputTokens: Int = 2048,
-    ): Int {
-        val input = ceil((systemPrompt.length + userPrompt.length) / 3.5).toLong()
-        return (input + maxOutputTokens.coerceAtLeast(0)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    }
+    ): Int = TokenEstimator.estimateCallTokens(
+        messageChars = TokenEstimator.messagesChars(messages),
+        toolSchemaChars = toolSchemaChars,
+        anchor = null,
+        maxOutputTokens = maxOutputTokens,
+    )
+
+    /**
+     * B14: the binding that [selectCandidate] would pick for this call. It does not change pins or turn counters, so
+     * the pre-call guard can price the model that will really be sent.
+     */
+    fun previewCandidate(
+        primary: VpsModelBinding,
+        candidates: List<VpsModelBinding>,
+        estimatedTokens: Int,
+    ): VpsModelBinding =
+        synchronized(lock) {
+            val now = clockMs()
+            val estimate = estimatedTokens.coerceAtLeast(0).toLong()
+            val primaryKey = key(primary.provider, primary.model)
+            pins[primaryKey]?.let { pin ->
+                val targetKey = key(pin.target.provider, pin.target.model)
+                val active = pin.turnsLeft > 0 || now < pin.untilMs
+                val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
+                if (active && inCandidates && !isSustainedlyDown(states[targetKey], now)) return pin.target
+            }
+            if (unavailableReason(primary, states[primaryKey], estimate, now) == null) return primary
+            for (candidate in candidates) {
+                if (key(candidate.provider, candidate.model) == primaryKey) continue
+                val state = states[key(candidate.provider, candidate.model)]
+                if (unavailableReason(candidate, state, estimate, now) == null) return candidate
+            }
+            primary
+        }
 
     fun recordUsage(
         provider: String,
