@@ -304,4 +304,15 @@ class VpsEnvTokenAndWarmGradleTest {
         assertTrue(runCatching { VpsLocalTools.buildGradleCommand("--no-daemon") }.isFailure)
         assertTrue(runCatching { VpsLocalTools.buildGradleCommand("test; rm -rf /") }.isFailure)
     }
+
+    @Test
+    fun test_filter_accepts_gradle_wildcards_and_nested_classes_but_not_shell_characters() {
+        val cmd = VpsLocalTools.buildGradleCommand(":core:test", tests = "*.HandoffBudgetTest")
+        assertTrue(cmd.containsAll(listOf("--tests", "*.HandoffBudgetTest")))
+        assertTrue(VpsLocalTools.buildGradleCommand(":core:test", tests = "com.x.Outer\$Inner.method").contains("com.x.Outer\$Inner.method"))
+        // The wildcard is allowed only as a test filter, never in a task or option.
+        assertTrue(runCatching { VpsLocalTools.buildGradleCommand(":core:*") }.isFailure)
+        assertTrue(runCatching { VpsLocalTools.buildGradleCommand(":core:test", tests = "Foo;rm") }.isFailure)
+        assertTrue(runCatching { VpsLocalTools.buildGradleCommand(":core:test", tests = "Foo`id`") }.isFailure)
+    }
 }

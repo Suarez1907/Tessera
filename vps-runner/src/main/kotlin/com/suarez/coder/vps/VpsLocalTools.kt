@@ -1146,7 +1146,14 @@ class VpsLocalTools(
             }
         val allExtraArgs = extraArgs + cacheArgs
         val buildRoot = BuildRootDetector.gradleRoot(root) ?: root
-        val cmd = buildGradleCommand(effTask, allExtraArgs, effTests).let { c ->
+        // A rejected argument is a result the model can fix, never a crash that ends the job.
+        val built =
+            try {
+                buildGradleCommand(effTask, allExtraArgs, effTests)
+            } catch (e: IllegalArgumentException) {
+                return GradleResult(2, "Gradle not run: ${e.message}. Use a task like :core:test and a --tests filter of class or method names (letters, digits, . _ - * $).")
+            }
+        val cmd = built.let { c ->
             val exe = gradleExecutable
             if (exe != null && buildRoot == root && !File(root, "gradlew").isFile) listOf(exe) + c.drop(1) else c
         }
@@ -3440,6 +3447,7 @@ class VpsLocalTools(
                 """(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PASSWD|AUTH)[A-Z0-9_]*)=([^\s"'`]+|"[^"]*"|'[^']*')""",
             )
         private val GRADLE_ARG_REGEX = Regex("[A-Za-z0-9:._=-]+")
+        private val GRADLE_TEST_FILTER_REGEX = Regex("[A-Za-z0-9:._=*$-]+")
         private const val REDACTED = "***REDACTED***"
         const val WIP_CHECKPOINT_COMMIT_MESSAGE = "wip(vps): checkpoint before stop"
         const val DEFAULT_SHELL_TIMEOUT_SEC = 60
@@ -4656,8 +4664,11 @@ class VpsLocalTools(
             require(filtered.isNotEmpty() && filtered.any { !it.startsWith("-") }) {
                 "Geçersiz Gradle görevi: $task"
             }
-            for (tok in filtered) {
-                require(tok.matches(GRADLE_ARG_REGEX)) { "Geçersiz Gradle argümanı: $tok" }
+            for ((i, tok) in filtered.withIndex()) {
+                // A `--tests` filter may use Gradle's `*` wildcard and `$` for nested classes. The command runs without
+                // a shell (ProcessBuilder), so neither is expanded.
+                val pattern = if (i > 0 && filtered[i - 1] == "--tests") GRADLE_TEST_FILTER_REGEX else GRADLE_ARG_REGEX
+                require(tok.matches(pattern)) { "Geçersiz Gradle argümanı: $tok" }
             }
             return buildList {
                 add("./gradlew")
