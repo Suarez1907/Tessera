@@ -10,6 +10,8 @@ class WorkerCompletionTest {
         val decision = workerCompletionDecision(false, true, false, false)
         assertFalse(decision.done)
         assertFalse(decision.canVerify)
+        assertFalse(workerCompletionDecision(false, true, false, true).done)
+        assertFalse(workerCompletionDecision(false, false, true, false).done)
         assertTrue(workerCompletionDecision(false, true, true, false).done)
     }
 
@@ -46,6 +48,9 @@ class WorkerCompletionTest {
         evidence.record(":vps-runner:test", 0, "BUILD SUCCESSFUL", "tree")
         assertTrue(evidence.passed("tree"))
         assertFalse(NamedTestEvidence("No test named").passed("tree"))
+        val android = NamedTestEvidence("Run :app:testDebugUnitTest")
+        android.record(":app:testDebugUnitTest", 0, "BUILD SUCCESSFUL", "tree")
+        assertTrue(android.passed("tree"))
     }
 
     @Test

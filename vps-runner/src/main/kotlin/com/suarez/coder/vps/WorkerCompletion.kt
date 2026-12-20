@@ -18,7 +18,7 @@ internal fun workerCompletionDecision(
 
 internal class NamedTestEvidence(private val prompt: String) {
     private val namedTests =
-        Regex("""(?<![\w.:])(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Test(?!\w)|(?<![\w:]):[\w:-]+:test(?![\w:])""")
+        Regex("""(?<![\w.:])(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Test(?!\w)|(?<![\w:]):[\w:-]+:(?:test\w*|\w*Test)(?![\w:])""")
             .findAll(prompt)
             .filterNot {
                 it.value.startsWith(":") &&
