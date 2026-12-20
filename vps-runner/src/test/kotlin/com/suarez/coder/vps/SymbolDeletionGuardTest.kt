@@ -69,6 +69,14 @@ class SymbolDeletionGuardTest {
     }
 
     @Test
+    fun `renaming a nested Kotlin class does not count as a top-level deletion`() {
+        val before = "class Outer {\n    class Inner {}\n    object Helper {}\n}\n"
+        val after = "class Outer {\n    class Renamed {}\n    object Helper {}\n}\n"
+        assertFalse(SymbolDeletionGuard.check("src/main/kotlin/Outer.kt", before, after).blocked)
+        assertNull(SymbolDeletionGuard.rejectionReason("src/main/kotlin/Outer.kt", before, after))
+    }
+
+    @Test
     fun `skips test files and new files`() {
         val res =
             SymbolDeletionGuard.check(
