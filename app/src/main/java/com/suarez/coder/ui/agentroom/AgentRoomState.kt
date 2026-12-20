@@ -31,3 +31,24 @@ fun mergeAgentRoomMessages(
     }
     return byId.values.sortedWith(compareBy<AgentRoomMessage> { it.createdAtMs }.thenBy { it.id })
 }
+
+/** Merge default channels with any dynamic channels returned by `/v2/rooms/status`. */
+fun mergeAgentRoomChannels(
+    current: List<AgentRoomChannelStatus>,
+    incoming: Collection<AgentRoomChannelStatus>,
+): List<AgentRoomChannelStatus> {
+    val incomingByRoom = incoming.associateBy { it.room.trim().removePrefix("#") }
+    val currentByRoom = current.associateBy { it.room.trim().removePrefix("#") }
+    val defaults =
+        AGENT_ROOM_CHANNELS.map { name ->
+            incomingByRoom[name] ?: currentByRoom[name] ?: AgentRoomChannelStatus(name)
+        }
+    val defaultSet = AGENT_ROOM_CHANNELS.toSet()
+    val extras =
+        (currentByRoom.keys + incomingByRoom.keys)
+            .filter { it.isNotBlank() && it !in defaultSet }
+            .distinct()
+            .sorted()
+            .map { name -> incomingByRoom[name] ?: currentByRoom[name] ?: AgentRoomChannelStatus(name) }
+    return defaults + extras
+}

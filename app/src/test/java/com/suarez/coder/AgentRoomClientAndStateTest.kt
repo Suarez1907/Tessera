@@ -2,6 +2,7 @@ package com.suarez.coder
 
 import com.suarez.coder.ui.agentroom.AGENT_ROOM_CHANNELS
 import com.suarez.coder.ui.agentroom.AgentRoomUiState
+import com.suarez.coder.ui.agentroom.mergeAgentRoomChannels
 import com.suarez.coder.ui.agentroom.mergeAgentRoomMessages
 import com.suarez.coder.vps.AgentRoomActiveLock
 import com.suarez.coder.vps.AgentRoomJson
@@ -205,5 +206,34 @@ class AgentRoomClientAndStateTest {
         val state = AgentRoomUiState()
         assertEquals("genel", state.selectedRoom)
         assertEquals(4, state.channels.size)
+    }
+
+    @Test
+    fun mergeChannels_includes_dynamic_server_channels() {
+        val current = AGENT_ROOM_CHANNELS.map { com.suarez.coder.vps.AgentRoomChannelStatus(it) }
+        val incoming =
+            listOf(
+                com.suarez.coder.vps.AgentRoomChannelStatus(room = "yonetim-kurulu", messageCount = 8),
+                com.suarez.coder.vps.AgentRoomChannelStatus(room = "tessera", messageCount = 334),
+                com.suarez.coder.vps.AgentRoomChannelStatus(room = "is-emirleri", messageCount = 3),
+                com.suarez.coder.vps.AgentRoomChannelStatus(room = "arge-onerileri", messageCount = 1),
+                com.suarez.coder.vps.AgentRoomChannelStatus(room = "denetim-raporlari", messageCount = 1),
+            )
+        val merged = mergeAgentRoomChannels(current, incoming)
+        assertEquals(
+            listOf(
+                "genel",
+                "tessera",
+                "taktikx",
+                "deploy-kilidi",
+                "arge-onerileri",
+                "denetim-raporlari",
+                "is-emirleri",
+                "yonetim-kurulu",
+            ),
+            merged.map { it.room },
+        )
+        assertEquals(334, merged.first { it.room == "tessera" }.messageCount)
+        assertEquals(8, merged.first { it.room == "yonetim-kurulu" }.messageCount)
     }
 }
