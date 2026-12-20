@@ -1720,10 +1720,20 @@ private fun ArchitectPage(
             s.freeTierModeEnabled = it
             vm.refreshSettings()
         }
+        var geminiFree by remember(s.freeTierGeminiKeyIsFree) { mutableStateOf(s.freeTierGeminiKeyIsFree) }
+        SwitchSetting(
+            "Gemini anahtarı ücretsiz katmanda",
+            "Yalnızca ücretsiz AI Studio anahtarıysa aç; ücretli anahtar Free Tier Modu'nda kullanılmaz",
+            geminiFree,
+        ) {
+            geminiFree = it
+            s.freeTierGeminiKeyIsFree = it
+            vm.refreshSettings()
+        }
         var includeQwen by remember(s.freeTierIncludeQwenFlatRate) { mutableStateOf(s.freeTierIncludeQwenFlatRate) }
         SwitchSetting(
             "Qwen flat-rate dahil",
-            "Qwen anahtarı varsa havuza ekle",
+            "Qwen Token Plan ücretli bir abonelik; açarsan Free Tier Modu bu planı da kullanır",
             includeQwen,
         ) {
             includeQwen = it
@@ -1747,7 +1757,12 @@ private fun ArchitectPage(
             vm.refreshSettings()
         }
         val poolSize =
-            remember(s.freeTierModeEnabled, s.freeTierIncludeQwenFlatRate, s.freeTierCustomEndpointsJson) {
+            remember(
+                s.freeTierModeEnabled,
+                s.freeTierIncludeQwenFlatRate,
+                s.freeTierGeminiKeyIsFree,
+                s.freeTierCustomEndpointsJson,
+            ) {
                 s.buildFreeTierPool().size
             }
         Text(

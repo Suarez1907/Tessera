@@ -1077,10 +1077,21 @@ class Settings(
         get() = bool("free_tier_mode_enabled", false)
         set(v) = putBool("free_tier_mode_enabled", v)
 
-    /** Include Qwen flat-rate endpoint in the free pool when a Qwen key is configured. Default on. */
+    /**
+     * Include the Qwen flat-rate endpoint in the free pool when a Qwen key is configured. Default off (P2-5): the Qwen
+     * Token Plan is a paid subscription, so it joins Free Tier Mode only when the user turns this on.
+     */
     var freeTierIncludeQwenFlatRate: Boolean
-        get() = bool("free_tier_include_qwen", true)
-        set(v) = putBool("free_tier_include_qwen", v)
+        get() = bool("free_tier_include_qwen_v2", false)
+        set(v) = putBool("free_tier_include_qwen_v2", v)
+
+    /**
+     * P2-5: the user says the Gemini key is a free AI Studio key. Default off, so a paid Gemini key is never used by
+     * Free Tier Mode on the provider name alone.
+     */
+    var freeTierGeminiKeyIsFree: Boolean
+        get() = bool("free_tier_gemini_key_is_free", false)
+        set(v) = putBool("free_tier_gemini_key_is_free", v)
 
     /**
      * User-added OpenAI-compatible custom free endpoints as JSON array
@@ -1144,6 +1155,7 @@ class Settings(
                     rpmLimit = 15,
                     tpmLimit = 250_000,
                     priority = 1,
+                    verifiedFreeTier = freeTierGeminiKeyIsFree,
                 )
         }
         if (openrouterKey.isNotBlank() && openrouterModel.endsWith(":free", ignoreCase = true)) {
@@ -1172,6 +1184,8 @@ class Settings(
                     rpmLimit = 60,
                     tpmLimit = 100_000,
                     priority = 3,
+                    // The user opted this flat-rate plan in explicitly with freeTierIncludeQwenFlatRate.
+                    verifiedFreeTier = true,
                 )
         }
         out += freeTierCustomEndpoints()
