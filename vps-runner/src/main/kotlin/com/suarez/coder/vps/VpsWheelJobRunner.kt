@@ -6361,7 +6361,7 @@ class VpsWheelJobRunner(
                         explicitTests = testsFilter,
                         changedPaths = runCatching { tools.changedPaths() }.getOrDefault(emptyList()),
                         isFinalGate = false,
-                        resolveFinalTask = ::resolveFinalGradleTask,
+                        resolveFinalTask = { task, paths -> resolveFinalGradleTask(task, paths) },
                         repoRoot = tools.root,
                     )
                 if (fastRes.narrowed) emitEvent?.invoke("fast_verify", fastRes.toSsePayload())
