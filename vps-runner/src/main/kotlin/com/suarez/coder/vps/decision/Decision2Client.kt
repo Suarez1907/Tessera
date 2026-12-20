@@ -290,6 +290,8 @@ class Decision2Client(
                 parseAnswers(response.body, questions)
             } catch (e: Decision2FormatException) {
                 return fallback(e.reason)
+            } catch (_: JSONException) {
+                return fallback("parse_error")
             }
         val latencyMs = (System.nanoTime() - started) / 1_000_000
         // Without a usage field the input size estimate is roughly 4 characters per token.
@@ -359,7 +361,12 @@ class Decision2Client(
             q: Decision2Question,
             a: JSONObject,
         ): Decision2Answer {
-            val reported = if (a.has("confidence") && !a.isNull("confidence")) a.getDouble("confidence").coerceIn(0.0, 1.0) else null
+            val reported =
+                if (a.has("confidence") && !a.isNull("confidence")) {
+                    a.getDouble("confidence").takeIf { it in 0.0..1.0 } ?: throw Decision2FormatException("parse_error")
+                } else {
+                    null
+                }
             return when (q) {
                 is BooleanQuestion -> {
                     val p = a.getDouble("noul").takeIf { it in 0.0..1.0 } ?: throw Decision2FormatException("parse_error")
@@ -372,8 +379,8 @@ class Decision2Client(
                 }
                 is ScoreQuestion -> {
                     val maxLevel = q.levels.size - 1
-                    val score = a.getDouble("score").takeIf { it.isFinite() } ?: throw Decision2FormatException("parse_error")
-                    ScoreAnswer(expectedLevel = score.coerceIn(0.0, maxLevel.toDouble()), maxLevel = maxLevel, confidence = reported ?: 0.0)
+                    val score = a.getDouble("score").takeIf { it in 0.0..maxLevel.toDouble() } ?: throw Decision2FormatException("parse_error")
+                    ScoreAnswer(expectedLevel = score, maxLevel = maxLevel, confidence = reported ?: 0.0)
                 }
             }
         }
