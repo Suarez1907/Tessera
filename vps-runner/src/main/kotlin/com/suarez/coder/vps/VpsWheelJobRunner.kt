@@ -5253,10 +5253,6 @@ class VpsWheelJobRunner(
     ): Pair<String, Boolean> {
         val norm = toolName.trim()
         ToolArgsRepair.unrepairableHint(args)?.let { return "ARAÇ HATASI ($norm): $it" to false }
-        watchdog?.recordProgress(
-            ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
-            "swarm_${subCtx.subtask.id}_t${System.nanoTime()}",
-        )
         if (norm in BatchReadTools.NAMES) {
             // Swarm subtasks already run in parallel, so this batch runs its targets one after another.
             val plan = BatchReadTools.plan(norm, args)
@@ -5293,7 +5289,7 @@ class VpsWheelJobRunner(
                     watchdog?.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, targetPath)
                 }
             }
-            out to (norm in FILE_EDIT_TOOLS)
+            out to didEdit
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

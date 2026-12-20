@@ -69,7 +69,7 @@ object ToolOutputBudget {
         emit: (String, JSONObject) -> Unit,
     ): String {
         if (toolName == "read_file") {
-            val startLine = args?.optInt("start_line", 0) ?: 0
+            val startLine = args?.let { it.optInt("start_line", it.optInt("startLine", 0)) } ?: 0
             val lines = output.split('\n')
             val numberedCount = lines.count { NUMBERED_LINE.containsMatchIn(it) }
             if (startLine <= 0) {
@@ -128,18 +128,23 @@ object ToolOutputBudget {
         output: String,
         emit: (String, JSONObject) -> Unit,
     ): String {
-        val headCut = output.indexOf('\n', GENERIC_HEAD_CHARS).let { if (it < 0) output.length else it }
-        val head = output.substring(0, headCut)
         val tailStart = (output.length - GENERIC_TAIL_CHARS).coerceAtLeast(0)
+        // No newline after the head budget (long/minified line): cut at the budget itself, never past tailStart.
+        val headCut =
+            output
+                .indexOf('\n', GENERIC_HEAD_CHARS)
+                .let { if (it < 0) GENERIC_HEAD_CHARS else it }
+                .coerceAtMost(tailStart)
+        val head = output.substring(0, headCut)
         val nextNl = output.indexOf('\n', tailStart)
         val tail = if (nextNl < 0) output.substring(tailStart) else output.substring(nextNl + 1)
-        val middle = output.substring(headCut + 1, tailStart)
+        val middle = if (headCut + 1 < tailStart) output.substring(headCut + 1, tailStart) else ""
         val errorLines =
             middle
                 .split('\n')
                 .filter { line -> ERROR_LINE_PATTERNS.any { line.contains(it, ignoreCase = true) } }
                 .take(GENERIC_MID_ERROR_LINES)
-        val omitted = output.length - head.length - tail.length
+        val omitted = (output.length - head.length - tail.length).coerceAtLeast(0)
         val marker =
             "[TRUNCATED $toolName: $omitted characters omitted from the middle; " +
                 "error lines kept. Narrow the command or range to see the rest.]"
