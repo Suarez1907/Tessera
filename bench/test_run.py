@@ -232,3 +232,24 @@ class SetAndRepeatTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ParseCodexJsonlTest(unittest.TestCase):
+    """P2-9: per-turn usage is summed; a running total counts once."""
+
+    def test_per_turn_usage_is_summed(self):
+        stream = "\n".join([
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 10, "cached_input_tokens": 40}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 150, "output_tokens": 20, "cached_input_tokens": 90}}),
+        ])
+        got = rb.parse_codex_jsonl(stream)
+        self.assertEqual((got['input_tokens'], got['output_tokens'], got['cached_tokens']), (250, 30, 130))
+
+    def test_running_total_counts_its_largest_value_once(self):
+        stream = "\n".join([
+            json.dumps({"msg": {"info": {"total_token_usage": {"input_tokens": 100, "output_tokens": 10}}}}),
+            json.dumps({"msg": {"info": {"total_token_usage": {"input_tokens": 250, "output_tokens": 30}}}}),
+            "not json",
+        ])
+        got = rb.parse_codex_jsonl(stream)
+        self.assertEqual((got['input_tokens'], got['output_tokens'], got['cached_tokens']), (250, 30, None))
