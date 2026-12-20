@@ -87,6 +87,8 @@ class VpsFreeTierPlannerFailoverTest {
             model = model,
             baseUrl = endpointUrl(),
             apiKey = testApiKey,
+            // P2-5: Gemini and Qwen endpoints are used in free mode only after the user verifies the key is free-tier.
+            verifiedFreeTier = true,
         )
 
     private fun chatJson(content: String): String =
@@ -297,8 +299,8 @@ class VpsFreeTierPlannerFailoverTest {
                 FreeTierPoolRouter(
                     listOf(
                         FreePoolEndpoint("nim-gemma", "Gemma", "NVIDIA_NIM", gemma, "https://nim.example/v1", apiKey = testApiKey),
-                        FreePoolEndpoint("qwen", "Qwen", "QWEN", qwen, "https://qwen.example/v1", apiKey = testApiKey),
-                        FreePoolEndpoint("gemini", "Gemini", "GEMINI", "gemini-2.5-flash", "https://gem.example/v1", apiKey = testApiKey),
+                        FreePoolEndpoint("qwen", "Qwen", "QWEN", qwen, "https://qwen.example/v1", apiKey = testApiKey, verifiedFreeTier = true),
+                        FreePoolEndpoint("gemini", "Gemini", "GEMINI", "gemini-2.5-flash", "https://gem.example/v1", apiKey = testApiKey, verifiedFreeTier = true),
                     ),
                 )
             val (inner, worker) =

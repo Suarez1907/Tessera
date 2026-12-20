@@ -18,7 +18,8 @@ class FreeTierSettingsTest {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         return Settings(ctx).apply {
             freeTierModeEnabled = false
-            freeTierIncludeQwenFlatRate = true
+            freeTierIncludeQwenFlatRate = false
+            freeTierGeminiKeyIsFree = false
             freeTierCustomEndpointsJson = "[]"
             nvidiaNimKey = ""
             amdTokenLabKey = ""
@@ -44,6 +45,10 @@ class FreeTierSettingsTest {
         s.amdTokenLabKey = "amd-fake"
         s.geminiKey = "gem-fake"
         s.qwenKey = "qwen-fake"
+        // P2-5: Gemini and Qwen keys stay out until the user marks them as free.
+        assertEquals(listOf("NVIDIA_NIM", "AMD_TOKENLAB"), s.buildFreeTierPool().map { it.provider })
+        s.freeTierGeminiKeyIsFree = true
+        s.freeTierIncludeQwenFlatRate = true
         val pool = s.buildFreeTierPool()
         assertEquals(listOf("NVIDIA_NIM", "AMD_TOKENLAB", "GEMINI", "QWEN"), pool.map { it.provider })
     }

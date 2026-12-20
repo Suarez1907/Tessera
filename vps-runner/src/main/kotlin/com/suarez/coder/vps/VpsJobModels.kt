@@ -32,6 +32,8 @@ data class VpsFreePoolEndpoint(
     val tpmLimit: Int = 60_000,
     val priority: Int = 0,
     val enabled: Boolean = true,
+    /** P2-5: the user confirmed this key is free-tier. Gemini and Qwen endpoints are dropped without it. */
+    val verifiedFreeTier: Boolean = false,
 ) {
     fun wipeSecret() {
         apiKey = ""
@@ -54,6 +56,7 @@ data class VpsFreePoolEndpoint(
                 tpmLimit = o.optInt("tpmLimit", 60_000).coerceAtLeast(0),
                 priority = o.optInt("priority", 0),
                 enabled = o.optBoolean("enabled", true),
+                verifiedFreeTier = o.optBoolean("verifiedFreeTier", false),
             )
         }
     }

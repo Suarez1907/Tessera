@@ -50,6 +50,7 @@ import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
+import com.suarez.coder.vps.routing.ProviderSwitchPolicy
 import com.suarez.coder.vps.budget.PromptTokenAnchor
 import com.suarez.coder.vps.budget.TokenEstimator
 import com.suarez.coder.vps.checklist.ChecklistCoverage
@@ -828,6 +829,9 @@ class VpsWheelJobRunner(
 
         /** Provider of the worker call that last succeeded; used only when complexity routing is on. */
         var lastWorkerProvider: String? = null
+        /** P2-2: binding that served the last routed turn, and whether that turn had to fail over. */
+        var lastServedWorker: VpsModelBinding? = null
+        var lastTurnFailedOver: Boolean = false
         var ktlintRepairTurns = 0
         var verifierRepairAttempts = 0
         var checklistNudges = 0
@@ -2458,7 +2462,32 @@ class VpsWheelJobRunner(
                 freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
             val routeDecision = if (spec.complexityRouting) routeWorkerTurn(turn, freeTierCtx != null) else null
-            val routedWorker = routeDecision?.takeIf { it.routed }?.selected
+            val routedCandidate = routeDecision?.takeIf { it.routed }?.selected
+            // P2-2: while the cache is warm, a routed provider switch waits. Stay on the last provider unless it is failing.
+            val keepWarm =
+                routedCandidate != null &&
+                    ProviderSwitchPolicy.keepWarmProvider(
+                        routedProvider = routedCandidate.provider,
+                        lastProvider = lastWorkerProvider,
+                        cacheWarm = affinityDecision.isWarm,
+                        lastTurnFailedOver = lastTurnFailedOver,
+                    )
+            if (keepWarm) {
+                ctx.emit(
+                    "provider_switch_deferred",
+                    JSONObject()
+                        .put("round", turn)
+                        .put("fromProvider", lastWorkerProvider.orEmpty())
+                        .put("toProvider", routedCandidate?.provider.orEmpty())
+                        .put("message", "KV-cache sıcak: sağlayıcı değişimi ertelendi · tur $turn"),
+                )
+            }
+            val routedWorker =
+                when {
+                    routedCandidate == null -> null
+                    keepWarm -> lastServedWorker
+                    else -> routedCandidate
+                }
             val callWorker = routedWorker ?: roles.outer
             val promptMessages =
                 toolResultHistory.view(
@@ -2589,7 +2618,11 @@ class VpsWheelJobRunner(
                         .put("message", "Fiyat tablosunda yok: ${servedBinding.model}; genel yedek fiyat kullanıldı"),
                 )
             }
-            if (spec.complexityRouting) lastWorkerProvider = servedBinding.provider
+            if (spec.complexityRouting) {
+                lastWorkerProvider = servedBinding.provider
+                lastServedWorker = servedBinding
+                lastTurnFailedOver = !servedBinding.provider.equals(callWorker.provider, ignoreCase = true)
+            }
             val usedRoute = stickyRouteKey(servedBinding)
             stickyCacheTracker.recordTurn(
                 sessionKey = affinityKey,
@@ -7618,6 +7651,7 @@ class VpsWheelJobRunner(
                 tpmLimit = tpmLimit,
                 priority = priority,
                 enabled = enabled,
+                verifiedFreeTier = verifiedFreeTier,
             )
 
         /** `:core` ücretsiz uç noktası → çağrı bağlaması. Kilitli: ücretli uca asla düşülmez. */
