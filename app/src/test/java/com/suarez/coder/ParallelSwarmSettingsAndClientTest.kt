@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.data.Settings
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.ui.ChatViewModel
+import com.suarez.coder.ui.applySwarmEvent
 import com.suarez.coder.ui.SwarmPhase
 import org.json.JSONArray
 import org.json.JSONObject

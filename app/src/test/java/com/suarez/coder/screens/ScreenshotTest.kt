@@ -11,6 +11,7 @@ import com.suarez.coder.llm.ToolCall
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.ui.ChatScreen
 import com.suarez.coder.ui.ChatViewModel
+import com.suarez.coder.ui.saveProfile
 import com.suarez.coder.ui.CoderTheme
 import com.suarez.coder.ui.SettingsScreen
 import org.json.JSONObject
