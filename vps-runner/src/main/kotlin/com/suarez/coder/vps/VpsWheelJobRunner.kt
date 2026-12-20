@@ -2294,6 +2294,7 @@ class VpsWheelJobRunner(
                             handoff = watchdogHandoff,
                             sse = { type, payload -> ctx.emit(type, payload) },
                             freeRouter = freeRouter,
+                            tools = tools,
                         )
                     handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
                     workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
@@ -3177,6 +3178,7 @@ class VpsWheelJobRunner(
                     gradle.output.take(1_500),
                 )
                 if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
+                gradleStreak = 0
             } else {
                 heldGradleExit = gradle.exitCode
                 val currentFailures = parseErrorCount(gradle.output)
@@ -3290,6 +3292,8 @@ class VpsWheelJobRunner(
                                 handoff = spinHandoff,
                                 sse = { type, payload -> ctx.emit(type, payload) },
                                 freeRouter = freeRouter,
+                                tools = tools,
+                                sourceErrorText = gradle.output,
                             )
                         handoffLedger.recordVerifiedFact("SpinBreaker mimar kararı: ${spinAdvice.take(160)}")
                         workerMessages +=
@@ -3341,6 +3345,8 @@ class VpsWheelJobRunner(
 
                         is SemanticWheelBus.VerifierFailureResolution.ArchitecturalChord -> {
                             // Ardışık 2 Gradle hatası: ROUTER atlanır, VERIFIER ⇢ PLANNER Hata Kirişi.
+                            // gradleStreak is not reset here: the tier escalation counts consecutive failures, and a
+                            // handoff to the architect must not hide them from it.
                             ctx.emit(
                                 "failure_chord",
                                 JSONObject()
@@ -3367,6 +3373,8 @@ class VpsWheelJobRunner(
                                     handoff = architectHandoff,
                                     sse = { type, payload -> ctx.emit(type, payload) },
                                     freeRouter = freeRouter,
+                                    tools = tools,
+                                    sourceErrorText = gradle.output,
                                 )
                             handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
                             bus.publishToHub(
@@ -3375,7 +3383,6 @@ class VpsWheelJobRunner(
                                 "FailureChord cerrahi planı",
                                 advice,
                             )
-                            gradleStreak = 0
                             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "failure_chord_handoff")
                             advice + "\n" + rec.feedback
                         }
@@ -4723,6 +4730,8 @@ class VpsWheelJobRunner(
         handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
         freeRouter: FreeTierPoolRouter? = null,
+        tools: VpsLocalTools,
+        sourceErrorText: String = errorContext,
     ): String {
         gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
         val decision =
@@ -4736,6 +4745,7 @@ class VpsWheelJobRunner(
                 recordTelemetry = true,
             )
         val freeTierChain = freeRouter?.let { freeTierFailoverCandidates(it, roles, roles.architect) }.orEmpty()
+        val repoContext = architectRepoContext(tools, spec.prompt, sourceErrorText)
         return try {
             val resp =
                 callLlm(
@@ -4750,8 +4760,10 @@ class VpsWheelJobRunner(
                         append(
                             "Görev: ${spec.prompt.take(
                                 1_200,
-                            )}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
+                            )}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\n",
                         )
+                        if (repoContext.isNotBlank()) append(repoContext).append("\n\n")
+                        append("Cerrahi düzeltme planı ver.")
                     },
                     decision,
                     sse,
@@ -4765,9 +4777,52 @@ class VpsWheelJobRunner(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            "Mimar yanıtsız (${t.message?.take(120)}); en küçük cerrahi düzeltmeyi uygula ve tekrar dene."
+            val secrets = listOf(spec.apiKey, spec.githubToken) + spec.bindings.map { it.apiKey }
+            val safeMessage = tools.redactSensitiveText(t.message.orEmpty(), secrets).take(300)
+            sse?.invoke(
+                "architect_error",
+                JSONObject()
+                    .put("exceptionClass", t.javaClass.name)
+                    .put("errorMessage", safeMessage)
+                    .put(
+                        "message",
+                        "Mimar çağrısı başarısız (${t.javaClass.simpleName}); işçi cerrahi düzeltmeyle devam ediyor.",
+                    ),
+            )
+            "Mimar yanıtsız (${safeMessage.take(120)}); en küçük cerrahi düzeltmeyi uygula ve tekrar dene."
         }
     }
+
+    /**
+     * The worktree diff (against HEAD), source windows around the error locations, and the test files the task names,
+     * for the architect. Secrets are masked. Blank when nothing can be read.
+     */
+    private fun architectRepoContext(
+        tools: VpsLocalTools,
+        prompt: String,
+        errorText: String,
+    ): String {
+        val diff = runCatching { tools.runCommand(listOf("git", "diff", "HEAD")).output }.getOrDefault("")
+        val root = runCatching { tools.root.canonicalFile }.getOrNull() ?: return ""
+        val context =
+            ArchitectRepoContext.build(
+                diff = diff,
+                errorText = errorText,
+                readFile = { ref -> readWorktreeLines(root, ref) },
+                testPaths = ArchitectRepoContext.testPathsFromPrompt(prompt),
+            )
+        return SecretScanner.mask(context)
+    }
+
+    /** Lines of a file named in an error, only when it lies inside the worktree [root]; null otherwise. */
+    private fun readWorktreeLines(
+        root: File,
+        ref: String,
+    ): List<String>? =
+        runCatching {
+            val file = File(ref).let { if (it.isAbsolute) it else File(root, ref) }.canonicalFile
+            if (file.isFile && file.toPath().startsWith(root.toPath())) file.readLines() else null
+        }.getOrNull()
 
     /**
      * Paralel Swarm DAG köprüsü (yalnızca `parallelSwarmEnabled == true`).
