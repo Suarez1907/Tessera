@@ -26,7 +26,7 @@ class VpsWorkerToolDescriptionsTest {
         // 5,299 characters before E7, 5,081 after. find_definition adds about 240 and find_references about 330, so the
         // schema is 5,813 characters without CodeGraph. The three codegraph_* tools are listed only when the codegraph
         // binary is installed and add about 775 more.
-        assertTrue("worker tool schema is $chars chars", chars <= 5_820)
+        assertTrue("worker tool schema is $chars chars", chars <= 6_100) // A4 adds the finish tool (~240 chars)
     }
 
     @Test

@@ -20,7 +20,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 /** B6: the runner streams OpenAI-compatible answers, and a 400 that names `stream` is retried once without it. */
 class VpsStreamingLlmRunnerTest {
     /** The worker ends its turn with a structured `done` reply, as in the other runner tests. */
-    private val DONE_JSON = """{"summary":"tamam","done":true,"actions":[]}"""
+    // A4: the fake worker really writes a file, so the job has a diff to verify.
+    private val DONE_JSON =
+        """{"summary":"tamam","done":true,"actions":[{"tool":"write_file","path":"Hello.kt","content":"fun hello() = 1\\n"}]}"""
 
     private lateinit var llm: MockWebServer
     private lateinit var github: MockWebServer
@@ -101,7 +103,8 @@ class VpsStreamingLlmRunnerTest {
                     root = dir,
                     commandRunner = VpsLocalTools.CommandRunner { args, _ ->
                         gitLog += args
-                        VpsLocalTools.CommandResult(0, "")
+                        // Report the written file, as a real checkout would.
+                        FakeWorkerChanges.commandResult(args, listOf("Hello.kt").filter { File(dir, it).exists() })
                     },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),

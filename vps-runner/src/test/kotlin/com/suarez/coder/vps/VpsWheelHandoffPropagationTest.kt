@@ -32,6 +32,7 @@ class VpsWheelHandoffPropagationTest {
     private lateinit var tempRoot: File
     private val llmQueue = ConcurrentLinkedQueue<String>()
     private val gitLog = CopyOnWriteArrayList<List<String>>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
     private val gradleCalls = AtomicInteger(0)
 
     private val fakePromptToken = "ghp_" + "PropagationFakeToken1234567890"
@@ -44,7 +45,9 @@ class VpsWheelHandoffPropagationTest {
         llm.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    val body = chatCompletion(llmQueue.poll() ?: """{"summary":"beklenmeyen","done":true,"actions":[]}""")
+                    val content = llmQueue.poll() ?: """{"summary":"beklenmeyen","done":true,"actions":[]}"""
+                    writtenPaths += FakeWorkerChanges.writtenPaths(content)
+                    val body = chatCompletion(content)
                     return MockResponse().setResponseCode(200).setBody(body)
                 }
             }
@@ -101,10 +104,10 @@ class VpsWheelHandoffPropagationTest {
             VpsLocalTools.CommandRunner { args, _ ->
                 gitLog += args
                 // `git diff` returns a real change so the pre-Critic guard does not short-circuit an empty diff.
-                if (args.getOrNull(1) == "diff") {
+                if (args.getOrNull(1) == "diff" && !args.contains("--name-only")) {
                     VpsLocalTools.CommandResult(0, "diff --git a/A.kt b/A.kt\n--- a/A.kt\n+++ b/A.kt\n@@ -1 +1 @@\n-a\n+b\n")
                 } else {
-                    VpsLocalTools.CommandResult(0, "")
+                    FakeWorkerChanges.commandResult(args, writtenPaths)
                 }
             }
         val gradle = { _: String ->

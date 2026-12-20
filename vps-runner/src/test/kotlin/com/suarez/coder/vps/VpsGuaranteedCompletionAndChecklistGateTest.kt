@@ -43,6 +43,7 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
     private lateinit var tempRoot: File
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
     private val capturedLlmBodies = CopyOnWriteArrayList<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -55,6 +56,7 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
                     val body =
                         rawLlmQueue.poll()
                             ?: textResponse("""{"summary":"done","done":true,"actions":[]}""")
+                    writtenPaths += FakeWorkerChanges.writtenPathsInReply(body)
                     return MockResponse().setResponseCode(200).setBody(body)
                 }
             }
@@ -171,7 +173,7 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
             val tools =
                 VpsLocalTools(
                     root = workdir,
-                    commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),
                     envProvider = { null },
@@ -226,11 +228,12 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
             // Now verify MAX_CHECKLIST_NUDGES = 2 prevents infinite loops even if worker stubbornly never addresses #2/#3
             rawLlmQueue.clear()
             capturedLlmBodies.clear()
+            writtenPaths.clear() // a new job starts on a fresh worktree with no earlier changes
             val workdirCap = File(tempRoot, "job-fix1-cap").apply { mkdirs() }
             val toolsCap =
                 VpsLocalTools(
                     root = workdirCap,
-                    commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),
                     envProvider = { null },
@@ -270,7 +273,7 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
             val tools =
                 VpsLocalTools(
                     root = workdir,
-                    commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = {
                         // Even a 6-minute final ./gradlew run passes without false Watchdog HARD_STOP
                         fakeClock.addAndGet(6 * 60_000L)
@@ -321,7 +324,7 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
             val stuckTools =
                 VpsLocalTools(
                     root = workdirStuck,
-                    commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     shellRunner = { _, _, _ ->
                         stuckClock.addAndGet(18 * 60_000L)
@@ -379,9 +382,7 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
                                 VpsLocalTools.CommandResult(0, "deadbeef1234567\n")
                             }
 
-                            else -> {
-                                VpsLocalTools.CommandResult(0, "")
-                            }
+                            else -> FakeWorkerChanges.commandResult(args, writtenPaths)
                         }
                     },
                     gradleRunner = {

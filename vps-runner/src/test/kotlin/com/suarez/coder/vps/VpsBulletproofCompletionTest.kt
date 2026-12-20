@@ -40,6 +40,7 @@ class VpsBulletproofCompletionTest {
     private val llmQueue = ConcurrentLinkedQueue<MockResponse>()
     private val recordedLlmRequests = CopyOnWriteArrayList<RecordedRequest>()
     private val githubRequests = CopyOnWriteArrayList<RecordedRequest>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -49,8 +50,12 @@ class VpsBulletproofCompletionTest {
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     recordedLlmRequests += request
-                    return llmQueue.poll()
-                        ?: MockResponse().setResponseCode(200).setBody(textChatJson("Done."))
+                    val response =
+                        llmQueue.poll()
+                            ?: MockResponse().setResponseCode(200).setBody(textChatJson("Done."))
+                    // Socket-policy responses (e.g. DISCONNECT_AT_START) have no body.
+                    writtenPaths += FakeWorkerChanges.writtenPathsInReply(response.getBody()?.clone()?.readUtf8().orEmpty())
+                    return response
                 }
             }
         llm.start()
@@ -311,9 +316,7 @@ class VpsBulletproofCompletionTest {
                                 VpsLocalTools.CommandResult(1, "src/Dirty.kt:1:1: Wildcard import / style warning")
                             }
 
-                            else -> {
-                                VpsLocalTools.CommandResult(0, "")
-                            }
+                            else -> FakeWorkerChanges.commandResult(args, writtenPaths)
                         }
                     },
                 )
@@ -551,7 +554,7 @@ class VpsBulletproofCompletionTest {
                     enableCriticReview = false,
                     gitRunnerOverride = { args, _ ->
                         if (args.contains("worktree")) recordedMirrorCmds += args
-                        VpsLocalTools.CommandResult(0, "")
+                        FakeWorkerChanges.commandResult(args, writtenPaths)
                     },
                 )
             assertEquals("completed", job.status)
@@ -569,6 +572,7 @@ class VpsBulletproofCompletionTest {
 
             // 2) Failed job retains its worktree for recovery
             llmQueue.clear()
+            writtenPaths.clear() // the failing job runs on a fresh worktree with no earlier changes
             llmQueue += MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}""")
             val failedJobId = "job-retain-on-fail"
             val failedErr =
@@ -758,6 +762,7 @@ class VpsBulletproofCompletionTest {
             sleepDelays.clear()
             recordedLlmRequests.clear()
             llmQueue.clear()
+            writtenPaths.clear() // fresh worktree for the next job
             llmQueue += MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
             llmQueue += MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
             llmQueue += MockResponse().setResponseCode(200).setBody(textChatJson("Plan: write NetRecover.kt"))
@@ -1038,7 +1043,7 @@ class VpsBulletproofCompletionTest {
     private fun defaultMockGit(args: List<String>): VpsLocalTools.CommandResult =
         when {
             args.getOrNull(1) == "rev-parse" -> VpsLocalTools.CommandResult(0, "0123456789abcdef0123456789abcdef01234567\n")
-            args.getOrNull(1) == "diff" && args.contains("--name-only") -> VpsLocalTools.CommandResult(0, "")
+            args.getOrNull(1) == "diff" && args.contains("--name-only") -> FakeWorkerChanges.commandResult(args, writtenPaths)
             // A real change, so the pre-Critic guard sees a non-empty diff and the Critic runs as the test expects.
             args.getOrNull(1) == "diff" ->
                 VpsLocalTools.CommandResult(

@@ -33,6 +33,7 @@ class NpuSemanticHintsBridgeTest {
     private lateinit var tempRoot: File
     private val llmQueue = ConcurrentLinkedQueue<String>()
     private val gitLog = CopyOnWriteArrayList<List<String>>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -41,6 +42,7 @@ class NpuSemanticHintsBridgeTest {
         llm.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val content = llmQueue.poll() ?: """{"summary":"beklenmeyen çağrı","done":true,"actions":[]}"""
+                writtenPaths += FakeWorkerChanges.writtenPaths(content)
                 val body = JSONObject()
                     .put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
                     .toString()
@@ -223,7 +225,7 @@ class NpuSemanticHintsBridgeTest {
             root = workdir,
             commandRunner = { args, _ ->
                 gitLog += args
-                VpsLocalTools.CommandResult(0, "")
+                FakeWorkerChanges.commandResult(args, writtenPaths)
             },
             gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL in 2s") },
             githubApiBase = github.url("/").toString().trimEnd('/'),
@@ -307,7 +309,7 @@ class NpuSemanticHintsBridgeTest {
         )
         val tools = VpsLocalTools(
             root = workdir,
-            commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+            commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
             gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
             githubApiBase = github.url("/").toString().trimEnd('/'),
             envProvider = { null },

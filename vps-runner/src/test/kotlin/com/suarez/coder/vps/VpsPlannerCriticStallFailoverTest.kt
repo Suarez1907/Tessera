@@ -142,10 +142,12 @@ class VpsPlannerCriticStallFailoverTest {
             root = dir,
             commandRunner =
                 VpsLocalTools.CommandRunner { args, _ ->
+                    // Report the change only once the fake worker has really written the file.
+                    val written = File(dir, changedPath).exists()
                     val out =
                         when {
                             args.contains("--porcelain") -> ""
-                            args.getOrNull(1) == "diff" && args.contains("--name-only") -> "$changedPath\u0000"
+                            args.getOrNull(1) == "diff" && args.contains("--name-only") -> if (written) "$changedPath\u0000" else ""
                             args.contains("--count") -> "0\n"
                             args.contains("rev-parse") -> "0123456789abcdef\n"
                             args.contains("diff") -> "diff --git a/$changedPath b/$changedPath\n+fun hello() = \"ok\"\n"

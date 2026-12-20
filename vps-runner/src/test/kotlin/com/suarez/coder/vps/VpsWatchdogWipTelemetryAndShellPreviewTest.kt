@@ -30,6 +30,7 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
+    private val writtenPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -38,6 +39,7 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
         llm.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = rawLlmQueue.poll() ?: textResponse("done", 1_000L, 100L, 0L)
+                writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
                 return MockResponse().setResponseCode(200).setBody(body)
             }
         }
@@ -284,7 +286,7 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
             toolsFactory = { _, dir ->
                 VpsLocalTools(
                     root = dir,
-                    commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     shellRunner = { _, _, _ -> VpsLocalTools.CommandResult(0, "clean") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),

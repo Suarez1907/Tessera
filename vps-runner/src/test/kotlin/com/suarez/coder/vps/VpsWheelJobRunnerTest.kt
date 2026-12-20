@@ -40,6 +40,7 @@ class VpsWheelJobRunnerTest {
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
     private val gitLog = CopyOnWriteArrayList<List<String>>()
     private val statusCountsAtLlm = CopyOnWriteArrayList<Int>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
     private val gradleCalls = AtomicInteger(0)
     private val llmBodyDelayMs = AtomicLong(0)
 
@@ -53,6 +54,7 @@ class VpsWheelJobRunnerTest {
                     statusCountsAtLlm += gitLog.count { it == listOf("git", "status", "--porcelain") }
                     val raw = rawLlmQueue.poll()
                     val body = raw ?: chatCompletion(llmQueue.poll() ?: """{"summary":"beklenmeyen çağrı","done":true,"actions":[]}""")
+                    writtenPaths += FakeWorkerChanges.writtenPathsInReply(body)
                     return MockResponse()
                         .setResponseCode(200)
                         .setBody(body)
@@ -112,7 +114,7 @@ class VpsWheelJobRunnerTest {
         val runner =
             VpsLocalTools.CommandRunner { args, _ ->
                 gitLog += args
-                VpsLocalTools.CommandResult(0, "")
+                FakeWorkerChanges.commandResult(args, writtenPaths)
             }
         val gradle = { _: String ->
             val idx = gradleCalls.getAndIncrement()
@@ -630,7 +632,11 @@ class VpsWheelJobRunnerTest {
 
             // Gerçek MockWebServer üzerinde Azure sağlayıcısı için api-key + Authorization başlığı gönderilir.
             llmQueue += "Plan: tek turda bitir."
-            llmQueue += workerJson(done = true)
+            llmQueue +=
+                workerJson(
+                    JSONObject().put("tool", "write_file").put("path", "Azure.kt").put("content", "fun azure() = 1\n"),
+                    done = true,
+                )
             val azureSpec =
                 VpsJobSpec(
                     repo = "Suarez1907/coder",
@@ -1507,7 +1513,7 @@ class VpsWheelJobRunnerTest {
                                 if (args.getOrNull(0) == "git" && args.getOrNull(1) == "rev-parse") {
                                     VpsLocalTools.CommandResult(0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
                                 } else {
-                                    VpsLocalTools.CommandResult(0, "")
+                                    FakeWorkerChanges.commandResult(args, writtenPaths)
                                 }
                             },
                             gradleRunner = {

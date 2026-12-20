@@ -27,6 +27,8 @@ class VpsSecurityLintGateTest {
 
     @get:Rule val tmp = TemporaryFolder()
 
+    private val writtenPaths = CopyOnWriteArrayList<String>()
+
     private fun fixtureSecret(): String = "ghp_" + "ZZ99aa" + "LeakGate" + "0123456789"
 
     private fun leakJson(secret: String, file: String = "src/Cfg.kt"): String =
@@ -490,6 +492,8 @@ class VpsSecurityLintGateTest {
         llm.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = queue.poll() ?: chatCompletion("""{"summary":"empty","done":true,"actions":[]}""")
+                val content = JSONObject(body).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                writtenPaths += FakeWorkerChanges.writtenPaths(content)
                 return MockResponse().setResponseCode(200).setBody(body)
             }
         }
@@ -545,7 +549,7 @@ class VpsSecurityLintGateTest {
                                     VpsLocalTools.CommandResult(0, "[]")
                                 }
                             } else {
-                                VpsLocalTools.CommandResult(0, "")
+                                FakeWorkerChanges.commandResult(args, writtenPaths)
                             }
                         },
                         gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },

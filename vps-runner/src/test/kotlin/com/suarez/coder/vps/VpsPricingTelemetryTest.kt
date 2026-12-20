@@ -17,6 +17,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 class VpsPricingTelemetryTest {
@@ -24,6 +25,7 @@ class VpsPricingTelemetryTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val rawQueue = ConcurrentLinkedQueue<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -34,6 +36,7 @@ class VpsPricingTelemetryTest {
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val body = rawQueue.poll() ?: responseJson("done", 100L, 20L, 0L)
+                    writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
                     return MockResponse().setResponseCode(200).setBody(body)
                 }
             }
@@ -176,7 +179,7 @@ class VpsPricingTelemetryTest {
                 dir.mkdirs()
                 VpsLocalTools(
                     root = dir,
-                    commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),
                     envProvider = { null },
