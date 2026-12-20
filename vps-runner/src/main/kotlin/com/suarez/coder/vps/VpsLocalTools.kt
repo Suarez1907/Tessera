@@ -4783,15 +4783,25 @@ class VpsLocalTools(
             return masked
         }
 
-        /** Kills [proc] and its descendants. Safe to call on a process that already exited. */
+        /**
+         * Kills [proc] and its descendants. Safe to call on a process that already exited.
+         *
+         * SIGKILL is delivered asynchronously. The children are waited for briefly (at most [TREE_KILL_WAIT_MS] in total),
+         * so a caller that checks right after this returns does not see a child that is still dying.
+         */
         internal fun destroyProcessTree(proc: Process) {
-            runCatching {
-                proc.toHandle().descendants().use { stream ->
-                    stream.forEach { child -> runCatching { child.destroyForcibly() } }
+            val children = runCatching { proc.toHandle().descendants().toList() }.getOrElse { emptyList() }
+            children.forEach { child -> runCatching { child.destroyForcibly() } }
+            runCatching { proc.destroyForcibly() }
+            val deadline = System.nanoTime() + TREE_KILL_WAIT_MS * 1_000_000L
+            for (child in children) {
+                while (runCatching { child.isAlive }.getOrDefault(false) && System.nanoTime() < deadline) {
+                    Thread.sleep(10)
                 }
             }
-            runCatching { proc.destroyForcibly() }
         }
+
+        private const val TREE_KILL_WAIT_MS = 2_000L
 
         private fun runProcessWithTimeout(
             args: List<String>,
