@@ -245,6 +245,29 @@ class VpsLocalTools(
         }
     }
 
+    /**
+     * Usages of the symbol at [path] `line` (1-based) and [character] (0-based column), declaration excluded, capped at 200.
+     * Same input handling as [findDefinition]. Never throws: failures are one-line messages.
+     */
+    fun findReferences(
+        path: String,
+        line: Int,
+        character: Int,
+    ): String {
+        val client = lspClient ?: return "LSP unavailable: HOT_SANDBOX_URL is not set; use rg_search instead."
+        val f = runCatching { resolve(path) }.getOrNull()
+        if (f == null || !f.isFile) return "LSP: no such file $path; use rg_search instead."
+        val text = runCatching { f.readText() }.getOrNull() ?: return "LSP: $path is not readable; use rg_search instead."
+        val content = text.takeIf { it.length <= LSP_MAX_CONTENT_CHARS }
+        return when (
+            val outcome =
+                client.references(relative(f), (line - 1).coerceAtLeast(0), character.coerceAtLeast(0), content)
+        ) {
+            is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Found -> outcome.text.take(LSP_OUTPUT_MAX_CHARS)
+            is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Failed -> outcome.message
+        }
+    }
+
     /** Records that the model already has the whole of [path] in context (e.g. a swarm prefetch), so write_file may replace it. */
     fun markFullyKnown(path: String) {
         runCatching { relative(resolve(path)) }.getOrNull()?.let { fullyKnownPaths += it }

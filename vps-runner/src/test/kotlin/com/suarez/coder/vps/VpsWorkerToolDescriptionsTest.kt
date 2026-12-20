@@ -19,8 +19,9 @@ class VpsWorkerToolDescriptionsTest {
     @Test
     fun schemaStaysUnderTheTokenBudget() {
         val chars = VpsWheelJobRunner.workerToolDefinitions(readOnly = false) { null }.toString().length
-        // 5,299 characters before E7, 5,081 after. find_definition adds about 240, so the schema is about 5,440.
-        assertTrue("worker tool schema is $chars chars", chars <= 5_500)
+        // 5,299 characters before E7, 5,081 after. find_definition adds about 240; find_references adds about 330 more,
+        // so the schema is 5,813 characters. The budget went from 5,500 to 5,820 for that one tool.
+        assertTrue("worker tool schema is $chars chars", chars <= 5_820)
     }
 
     @Test

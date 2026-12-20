@@ -42,13 +42,34 @@ class HotSandboxLspClient(
         line0: Int,
         character: Int,
         content: String?,
+    ): Outcome = query("definition", "definition", DEFINITION_MAX, path, line0, character, content)
+
+    /**
+     * Usages of the symbol at [line0]/[character], declaration excluded (the sandbox sends includeDeclaration=false).
+     * Capped at [REFERENCES_MAX] locations; the rest is reported as a truncation marker line.
+     */
+    fun references(
+        path: String,
+        line0: Int,
+        character: Int,
+        content: String?,
+    ): Outcome = query("references", "reference", REFERENCES_MAX, path, line0, character, content)
+
+    private fun query(
+        action: String,
+        label: String,
+        maxLocations: Int,
+        path: String,
+        line0: Int,
+        character: Int,
+        content: String?,
     ): Outcome {
         val body =
             JSONObject()
                 .put("repo", repo)
                 .put("branch", branch)
                 .put("path", path)
-                .put("action", "definition")
+                .put("action", action)
                 .put("line", line0)
                 .put("character", character)
         if (content != null) body.put("content", content)
@@ -60,7 +81,7 @@ class HotSandboxLspClient(
                 .post(body.toString().toRequestBody(JSON_TYPE))
                 .build()
         return try {
-            client.newCall(req).execute().use { res -> parse(res.code, res.body?.string().orEmpty(), path) }
+            client.newCall(req).execute().use { res -> parse(res.code, res.body?.string().orEmpty(), path, label, maxLocations) }
         } catch (_: InterruptedIOException) {
             Outcome.Failed("LSP timed out after ${TIMEOUT_MS / 1000} s; use rg_search instead.")
         } catch (_: ConnectException) {
@@ -74,9 +95,11 @@ class HotSandboxLspClient(
         code: Int,
         raw: String,
         path: String,
+        label: String,
+        maxLocations: Int,
     ): Outcome =
         when (code) {
-            200 -> parseOk(raw, path)
+            200 -> parseOk(raw, path, label, maxLocations)
             400 -> Outcome.Failed("LSP rejected the position for $path (400); use rg_search instead.")
             401 -> Outcome.Failed("LSP auth failed (401); check HOT_SANDBOX_TOKEN.")
             404 -> Outcome.Failed("LSP: $path or repo not found on the sandbox (404); use rg_search instead.")
@@ -86,6 +109,8 @@ class HotSandboxLspClient(
     private fun parseOk(
         raw: String,
         path: String,
+        label: String,
+        maxLocations: Int,
     ): Outcome {
         val json = runCatching { JSONObject(raw) }.getOrNull()
             ?: return Outcome.Failed("LSP returned an invalid response; use rg_search instead.")
@@ -94,8 +119,10 @@ class HotSandboxLspClient(
             return Outcome.Failed("LSP unavailable: $note; use rg_search instead.")
         }
         val locations = locations(json.opt("result"))
-        if (locations.isEmpty()) return Outcome.Failed("LSP found no definition for $path at that position; use rg_search instead.")
-        return Outcome.Found(locations.take(MAX_LOCATIONS).joinToString("\n") { "definition: $it" })
+        if (locations.isEmpty()) return Outcome.Failed("LSP found no $label for $path at that position; use rg_search instead.")
+        val lines = locations.take(maxLocations).map { "$label: $it" }.toMutableList()
+        if (locations.size > maxLocations) lines += "REFERENCES_TRUNCATED: more than $maxLocations $label locations; narrow with rg_search."
+        return Outcome.Found(lines.joinToString("\n"))
     }
 
     /** Location, LocationLink, or a list of either, as `path:line:character` (1-based line). */
@@ -124,7 +151,8 @@ class HotSandboxLspClient(
 
     companion object {
         const val TIMEOUT_MS = 10_000L
-        private const val MAX_LOCATIONS = 10
+        private const val DEFINITION_MAX = 10
+        const val REFERENCES_MAX = 200
         private val JSON_TYPE = "application/json".toMediaType()
 
         /** Null unless HOT_SANDBOX_URL and HOT_SANDBOX_TOKEN are both set, so the tools report "unavailable" instead of guessing. */
