@@ -7351,18 +7351,20 @@ class VpsWheelJobRunner(
             if (allLines.isEmpty()) return emptyList()
             val lines = allLines.filterNot { GRADLE_TASK_NOISE_REGEX.containsMatchIn(it) }.ifEmpty { allLines }
 
+            // Compiler diagnostics (`e: file:///...`) are the root cause, so they rank above test and exception lines.
+            val compiler = lines.filter { ToolOutputBudget.isCompilerDiagnostic(it) }
             fun priority(line: String): Boolean =
                 line.contains("AssertionError") ||
                     line.contains("FAILED") ||
                     line.contains("Exception") ||
                     line.contains("e: ") ||
                     line.trimStart().startsWith("e:")
-            val ranked = lines.filter { priority(it) }
+            val ranked = lines.filter { it !in compiler && priority(it) }
             val secondary =
                 lines.filter { line ->
-                    line !in ranked && (line.contains("error:", ignoreCase = true) || line.contains("FAILURE"))
+                    line !in compiler && line !in ranked && (line.contains("error:", ignoreCase = true) || line.contains("FAILURE"))
                 }
-            val picked = (ranked + secondary).distinct()
+            val picked = (compiler + ranked + secondary).distinct()
             val chosen = (if (picked.isNotEmpty()) picked else lines).take(cap)
             val bounded = ArrayList<String>(chosen.size)
             var used = 0

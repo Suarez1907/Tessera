@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -19,8 +20,10 @@ class VpsAgentRoomStore(
     dataDir: File,
     private val envProvider: (String) -> String? = System::getenv,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Used only when the rooms directory derived from [dataDir] cannot be created or written. */
+    fallbackRoomsDir: File = File(System.getProperty("java.io.tmpdir"), "tessera-rooms"),
 ) : Closeable {
-    private val roomsDir = File(dataDir, "rooms")
+    private val roomsDir: File = resolveRoomsDir(dataDir, envProvider, fallbackRoomsDir)
     private val monitor = Any()
     private val messagesByRoom = mutableMapOf<String, MutableList<RoomMessage>>()
     private val subscribers = mutableMapOf<String, MutableSet<Subscription>>()
@@ -31,7 +34,6 @@ class VpsAgentRoomStore(
         }
 
     init {
-        require(roomsDir.isDirectory || roomsDir.mkdirs()) { "Oda veri dizini oluşturulamadı" }
         loadFromDisk()
     }
 
@@ -293,6 +295,8 @@ class VpsAgentRoomStore(
     }
 
     companion object {
+        /** Explicit rooms directory. When set, it is used as-is and failures are not masked by a fallback. */
+        const val ROOMS_DIR_ENV = "TESSERA_ROOMS_DIR"
         val DEFAULT_CHANNELS = linkedSetOf("genel", "tessera", "taktikx", "deploy-kilidi")
         private val ROOM_NAME = Regex("[a-z0-9_-]+")
         private val RESOURCE_NAME = Regex("[a-z0-9_-]+")
@@ -302,6 +306,37 @@ class VpsAgentRoomStore(
         private const val MAX_BODY_CHARS = 8_000
         private const val MAX_LIMIT = 200
         private const val SUBSCRIBER_QUEUE_SIZE = 256
+
+        /**
+         * Picks the rooms directory. Order: [ROOMS_DIR_ENV] when set (no fallback), then `dataDir/rooms`,
+         * then [fallbackDir] when the derived directory cannot be created or written (sandboxes, dev machines).
+         */
+        internal fun resolveRoomsDir(
+            dataDir: File,
+            envProvider: (String) -> String?,
+            fallbackDir: File,
+        ): File {
+            val explicit = envProvider(ROOMS_DIR_ENV)?.trim()?.takeIf { it.isNotEmpty() }
+            if (explicit != null) {
+                val dir = File(explicit)
+                require(ensureWritableDir(dir)) { "Oda veri dizini oluşturulamadı" }
+                return dir
+            }
+            val derived = File(dataDir, "rooms")
+            if (ensureWritableDir(derived)) return derived
+            require(ensureWritableDir(fallbackDir)) { "Oda veri dizini oluşturulamadı" }
+            return fallbackDir
+        }
+
+        private fun ensureWritableDir(dir: File): Boolean =
+            try {
+                Files.createDirectories(dir.toPath())
+                dir.isDirectory && Files.isWritable(dir.toPath())
+            } catch (_: IOException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
 
         fun validateRoom(room: String): String {
             require(ROOM_NAME.matches(room)) { "Geçersiz oda adı; yalnızca [a-z0-9_-]+ kullanılabilir" }
