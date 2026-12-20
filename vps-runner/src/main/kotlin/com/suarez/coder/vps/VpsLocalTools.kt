@@ -4220,6 +4220,7 @@ class VpsLocalTools(
         fun resolveAffectedGradleTask(
             changedPaths: List<String>,
             defaultTask: String = "testDebugUnitTest",
+            evalOnly: Boolean = false,
         ): String {
             val normalized =
                 changedPaths
@@ -4246,7 +4247,7 @@ class VpsLocalTools(
                 }.joinToString(" ")
             }
             if (touchesCore && touchesVpsRunner) return ":core:test :vps-runner:test"
-            if (touchesCore) return ":core:test :vps-runner:test"
+            if (touchesCore) return if (evalOnly) ":core:test" else ":core:test :vps-runner:test"
             if (touchesVpsRunner) return ":vps-runner:test"
             return defaultTask
         }

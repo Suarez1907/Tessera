@@ -53,4 +53,40 @@ class VpsEvalIsolationTest {
         val parsed = VpsJobSpec.parseEvalFiles(o)
         assertEquals(setOf("core/src/test/X.kt"), parsed.keys)
     }
+
+    @Test
+    fun hiddenFilesBypassWriteGuardsAndFailuresFailTheOutcome() {
+        val root = Files.createTempDirectory("eval-hidden").toFile()
+        try {
+            val tools = VpsLocalTools(root)
+            val runner = VpsWheelJobRunner()
+            val test = File(root, "core/src/test/HiddenTest.kt")
+            test.parentFile.mkdirs()
+            test.writeText("class AgentTest {\n" + "    fun test() = 1\n".repeat(100) + "}\n")
+            assertTrue(runCatching { tools.writeFile("core/src/test/HiddenTest.kt", "hidden") }.isFailure)
+
+            val errors = runner.writeHiddenEvalFiles(
+                tools,
+                linkedMapOf(
+                    "core/src/test/HiddenTest.kt" to "hidden",
+                    "new/tests/OtherTest.kt" to "other",
+                    "../outside" to "unsafe",
+                    ".git/config" to "unsafe",
+                    "core/src/test/HiddenTest.kt/child" to "unwritable",
+                ),
+            )
+            assertEquals("hidden", test.readText())
+            assertEquals("other", File(root, "new/tests/OtherTest.kt").readText())
+            assertEquals(3, errors.size)
+            assertTrue(errors.any { it.startsWith("../outside:") })
+            assertTrue(errors.any { it.startsWith(".git/config:") })
+            val failed = runner.hiddenEvalOutcome(0, errors)
+            assertFalse(failed.getBoolean("passed"))
+            assertEquals(3, failed.getJSONArray("hiddenWriteErrors").length())
+            assertTrue(runner.hiddenEvalOutcome(0, emptyList()).getBoolean("passed"))
+            assertFalse(runner.hiddenEvalOutcome(1, emptyList()).getBoolean("passed"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
