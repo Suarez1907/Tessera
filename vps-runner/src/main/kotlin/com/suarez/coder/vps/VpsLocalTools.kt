@@ -4221,6 +4221,7 @@ class VpsLocalTools(
             return masked
         }
 
+        /** Kills [proc] and its descendants. Safe to call on a process that already exited. */
         internal fun destroyProcessTree(proc: Process) {
             runCatching {
                 proc.toHandle().descendants().use { stream ->
@@ -4269,7 +4270,16 @@ class VpsLocalTools(
                     isDaemon = true
                     start()
                 }
-            val finished = proc.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            val finished =
+                try {
+                    proc.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                } catch (e: InterruptedException) {
+                    // The job was cancelled and its thread interrupted. Kill the tree now rather than waiting out the timeout.
+                    destroyProcessTree(proc)
+                    runCatching { proc.inputStream.close() }
+                    Thread.currentThread().interrupt()
+                    throw e
+                }
             return if (!finished) {
                 destroyProcessTree(proc)
                 proc.waitFor(2, TimeUnit.SECONDS)

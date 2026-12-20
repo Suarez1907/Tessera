@@ -4,6 +4,7 @@ import com.suarez.coder.vps.VpsModelBinding
 import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.math.ceil
+import kotlin.random.Random
 
 /** Result of model-aware pre-call routing. */
 data class SelectionResult(
@@ -27,6 +28,8 @@ class ModelRateBudgetScheduler(
      * available again, so the job goes back to the primary's warm cache instead of paying full price per turn.
      */
     private val cacheAwarePin: () -> Boolean = { false },
+    /** Source of jitter in [0, 1) for backoff after consecutive 429/5xx failures. Tests inject a fixed value. */
+    private val jitter: () -> Double = { Random.nextDouble() },
 ) {
     private data class UsageEvent(
         val atMs: Long,
@@ -37,6 +40,8 @@ class ModelRateBudgetScheduler(
         val usage = ArrayDeque<UsageEvent>()
         var tokens: Long = 0L
         var cooldownUntilMs: Long = 0L
+        /** Consecutive 429/5xx failures since the last successful call. Drives the exponential backoff. */
+        var consecutiveFailures: Int = 0
     }
 
     private data class Limits(
@@ -102,6 +107,7 @@ class ModelRateBudgetScheduler(
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.consecutiveFailures = 0
             evict(state, now)
             state.usage.addLast(UsageEvent(now, total))
             state.tokens = state.tokens.saturatingAdd(total)
@@ -114,7 +120,7 @@ class ModelRateBudgetScheduler(
         httpStatus: Int,
         retryAfterSec: Long? = null,
     ) {
-        val cooldownSec =
+        val baseSec =
             when (httpStatus) {
                 408 -> retryAfterSec?.coerceIn(5L, 180L) ?: DEFAULT_TIMEOUT_COOLDOWN_SEC
                 429 -> retryAfterSec?.coerceIn(5L, 180L) ?: 45L
@@ -122,9 +128,19 @@ class ModelRateBudgetScheduler(
                 404 -> MODEL_UNAVAILABLE_COOLDOWN_SEC
                 else -> return
             }
+        val retriable = httpStatus == 429 || httpStatus in RETRIABLE_BACKOFF_STATUSES
+        // A Retry-After from the server is authoritative, so it is used as sent. Backoff grows only the default wait.
+        val serverGaveRetryAfter = httpStatus == 429 && retryAfterSec != null
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
+            val cooldownSec =
+                if (retriable) {
+                    state.consecutiveFailures = (state.consecutiveFailures + 1).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
+                    if (serverGaveRetryAfter) baseSec else backoffSec(baseSec, state.consecutiveFailures, jitter())
+                } else {
+                    baseSec
+                }
             state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(cooldownSec * 1_000L))
         }
     }
@@ -275,10 +291,10 @@ class ModelRateBudgetScheduler(
     }
 
     /**
-     * False for Bedrock's OpenAI-compatible runtime models that serve no prompt cache on repeated prefixes (for example
-     * `qwen.qwen3-coder-next` and `openai.gpt-oss-120b-1:0`). The exception is `deepseek.v3*` on Bedrock, which gets
-     * implicit KV-cache hits (live-verified 99.5% cached input). True for every non-Bedrock endpoint, so unknown
-     * providers keep today's sticky behavior.
+     * P34 rule: returns false for every binding served through Bedrock (provider `aws_bedrock` or `bedrock`, or a base
+     * URL containing `bedrock-runtime.`), whatever the model. Returns true for every other endpoint, so unknown providers
+     * keep the sticky behavior. The rule is provider-level, so `deepseek.v3*` on Bedrock is also false here, even though
+     * it gets implicit KV-cache hits.
      */
     fun hasPromptCache(binding: VpsModelBinding): Boolean {
         val provider = binding.provider.trim().lowercase(Locale.ROOT)
@@ -347,11 +363,45 @@ class ModelRateBudgetScheduler(
                     Limits(tpm = DEFAULT_UNKNOWN_TPM, rpm = 20L)
                 }
 
+                // Assumed defaults for the active worker and overflow models. Not verified against provider quotas.
+                normalized.contains("deepseek-v4.1-flash") -> {
+                    Limits(tpm = 1_000_000L, rpm = 600L)
+                }
+
+                normalized.contains("deepseek.v3.2") -> {
+                    Limits(tpm = 500_000L, rpm = 300L)
+                }
+
+                normalized.contains("qwen3-coder-next") -> {
+                    Limits(tpm = 300_000L, rpm = 300L)
+                }
+
+                normalized.contains("gpt-oss-120b") -> {
+                    Limits(tpm = 300_000L, rpm = 300L)
+                }
+
                 else -> {
                     null
                 }
             }
         return known ?: Limits(tpm = DEFAULT_UNKNOWN_TPM, rpm = DEFAULT_RPM)
+    }
+
+    /**
+     * Cooldown seconds after [consecutive] 429/5xx failures in a row. The first failure keeps [baseSec]. Later failures
+     * double it per step, capped at [MAX_BACKOFF_SEC]. Jitter then trims up to [BACKOFF_JITTER_FRACTION] of the value, so
+     * several jobs that failed together do not retry in lockstep. [jitterSample] is in [0, 1).
+     */
+    internal fun backoffSec(
+        baseSec: Long,
+        consecutive: Int,
+        jitterSample: Double,
+    ): Long {
+        if (consecutive <= 1) return baseSec
+        val doublings = minOf(consecutive - 1, MAX_BACKOFF_DOUBLINGS)
+        val raw = minOf(baseSec.coerceAtLeast(1L) shl doublings, MAX_BACKOFF_SEC)
+        val trim = (raw * BACKOFF_JITTER_FRACTION * jitterSample.coerceIn(0.0, 1.0)).toLong()
+        return raw - trim
     }
 
     private fun tpmCeiling(limit: Long): Long = if (limit >= Long.MAX_VALUE / 10L) Long.MAX_VALUE else limit * 9L / 10L
@@ -367,5 +417,10 @@ class ModelRateBudgetScheduler(
         const val MAX_PACING_WAIT_MS = 60_000L
         const val DEFAULT_TIMEOUT_COOLDOWN_SEC = 30L
         const val MODEL_UNAVAILABLE_COOLDOWN_SEC = 15L * 60L
+        const val MAX_BACKOFF_SEC = 300L
+        const val MAX_BACKOFF_DOUBLINGS = 8
+        const val MAX_CONSECUTIVE_FAILURES = 64
+        const val BACKOFF_JITTER_FRACTION = 0.2
+        val RETRIABLE_BACKOFF_STATUSES = setOf(500, 502, 503, 504)
     }
 }

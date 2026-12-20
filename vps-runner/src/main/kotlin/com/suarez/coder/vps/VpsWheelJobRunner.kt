@@ -88,6 +88,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -2402,15 +2403,22 @@ class VpsWheelJobRunner(
                     }
                     ctx.emit(type, payload)
                 }
-            // P20b telemetry only: pin the Turn-1 static prefix and report when a later turn changes it.
-            harness.observePrefix(turn, promptMessages.firstOrNull()?.toString().orEmpty())
-                ?.takeIf { it.drifted || turn == 1 }
+            // P20b telemetry only: pin the Turn-1 static prefix (canonical JSON + canonical tool definitions) and report
+            // when a later turn changes it, or when a volatile timestamp/turn value sits inside the static prefix.
+            val promptTools = workerToolDefinitions(readOnly = spec.readOnly)
+            harness
+                .observePrefix(
+                    turn = turn,
+                    staticPrefix = promptMessages.firstOrNull(),
+                    toolDefinitions = (0 until promptTools.length()).mapNotNull { promptTools.optJSONObject(it) },
+                )?.takeIf { it.drifted || it.volatileLeakDetected || turn == 1 }
                 ?.let { report ->
                     ctx.emit(
                         "prefix_pinning",
                         JSONObject()
                             .put("turn", report.turn)
                             .put("drifted", report.drifted)
+                            .put("volatileLeakDetected", report.volatileLeakDetected)
                             .put("expectedHash", report.expectedHash.orEmpty())
                             .put("actualHash", report.actualHash.orEmpty())
                             .put("cause", report.suspectedCause.orEmpty()),
@@ -6342,11 +6350,14 @@ class VpsWheelJobRunner(
                 if (fastRes.narrowed) emitEvent?.invoke("fast_verify", fastRes.toSsePayload())
                 var effectiveTask = fastRes.task
                 var effectiveTests = fastRes.testsFilter.orEmpty()
+                // runInterruptible: a job cancel interrupts the thread, so the Gradle child is killed instead of running on.
                 var g =
-                    if (effectiveTests.isBlank()) {
-                        tools.runGradle(effectiveTask)
-                    } else {
-                        tools.runGradle(effectiveTask, tests = effectiveTests)
+                    runInterruptible(Dispatchers.IO) {
+                        if (effectiveTests.isBlank()) {
+                            tools.runGradle(effectiveTask)
+                        } else {
+                            tools.runGradle(effectiveTask, tests = effectiveTests)
+                        }
                     }
                 if (fastRes.narrowed && g.exitCode != 0 && g.output.contains("No tests found for given includes", ignoreCase = true)) {
                     effectiveTask = taskName
@@ -6400,7 +6411,8 @@ class VpsWheelJobRunner(
                     if (normTool == "apply_patch" && path.isNotBlank()) {
                         mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
                     } else {
-                        executeTool(tools, normTool, args)
+                        // runInterruptible: a job cancel interrupts the thread, so the shell child is killed promptly.
+                        runInterruptible(Dispatchers.IO) { executeTool(tools, normTool, args) }
                     }
                 val mutated = toolMayHaveModifiedFiles(normTool, out)
                 if (mutated) {

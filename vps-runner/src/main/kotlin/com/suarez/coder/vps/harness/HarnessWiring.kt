@@ -1,12 +1,14 @@
 package com.suarez.coder.vps.harness
 
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.prompt.CanonicalJson
 import com.suarez.coder.vps.PrefixPinningSession
 import com.suarez.coder.vps.PromptPrefixPinningGuard
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.resilience.HypothesisResetTracker
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
 
 /**
  * Per-job glue between `VpsWheelJobRunner` and the four fail-open harness helpers:
@@ -124,17 +126,21 @@ class HarnessWiring(
 
     /**
      * Records the Turn-1 static prefix and reports later drift. Returns null when the flag is off or on any error.
-     * [staticPrefix] is the first worker message of the turn.
+     * [staticPrefix] is the first worker message of the turn. It and [toolDefinitions] are serialized with
+     * [CanonicalJson], so the same content always produces the same bytes and the same fingerprint.
      */
     fun observePrefix(
         turn: Int,
-        staticPrefix: String,
+        staticPrefix: JSONObject?,
+        toolDefinitions: List<JSONObject> = emptyList(),
     ): PromptPrefixPinningGuard.PrefixDriftReport? =
         try {
             if (!prefixSession.enabled) {
                 null
             } else {
-                prefixSession.observe(turn, staticPrefix, emptyList())
+                val serializedPrefix = staticPrefix?.let { CanonicalJson.write(it) }.orEmpty()
+                val canonicalTools = toolDefinitions.map { CanonicalJson.write(it) }
+                prefixSession.observe(turn, serializedPrefix, canonicalTools)
             }
         } catch (e: Exception) {
             null
