@@ -34,7 +34,9 @@ object TolerantBlockMatcher {
         val exact = countOccurrences(content, oldBlock)
         if (exact == 1) {
             val at = content.indexOf(oldBlock)
-            return Result.Applied(content.substring(0, at) + newBlock + content.substring(at + oldBlock.length), Strategy.EXACT)
+            // A single-line old_block can match inside a CRLF line, so the replacement must follow the file's line endings too.
+            val replacement = withFileLineEndings(newBlock, content)
+            return Result.Applied(content.substring(0, at) + replacement + content.substring(at + oldBlock.length), Strategy.EXACT)
         }
         if (exact > 1) return Result.Ambiguous(exact, Strategy.EXACT)
 
@@ -152,12 +154,22 @@ object TolerantBlockMatcher {
         val lastTerminator = lastLine.substring(bare(lastLine).length)
         // Keep the matched region's final line break only when the model's old_block ended with one.
         val regionLength = matched.sumOf { it.length } - if (block.endsWithNewline) 0 else lastTerminator.length
-        val eol = if (content.contains("\r\n")) "\r\n" else "\n"
-
         var replacement = newBlock.replace("\r\n", "\n")
         if (strategy == Strategy.INDENTATION) replacement = reindent(replacement, indentShift(matched, block.lines)!!)
-        if (eol == "\r\n") replacement = replacement.replace("\n", "\r\n")
+        replacement = withFileLineEndings(replacement, content)
         return content.substring(0, offset) + replacement + content.substring(offset + regionLength)
+    }
+
+    /**
+     * Rewrites the line breaks of [text] to the file's convention. A file counts as CRLF when it contains any CRLF,
+     * so a model's LF-only replacement does not leave mixed endings behind.
+     */
+    private fun withFileLineEndings(
+        text: String,
+        content: String,
+    ): String {
+        val normalized = text.replace("\r\n", "\n")
+        return if (content.contains("\r\n")) normalized.replace("\n", "\r\n") else normalized
     }
 
     private fun reindent(

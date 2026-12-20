@@ -19,6 +19,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.util.Base64
@@ -856,17 +859,22 @@ class VpsLocalTools(
             if (base.isFile) {
                 listOf(base)
             } else {
+                // Like list_files, build outputs and dependency folders are pruned. The searched folder itself is kept.
                 base
                     .walkTopDown()
+                    .onEnter { dir -> dir == base || !isSkippedDir(dir) }
                     .filter { it.isFile && !it.path.contains("${File.separator}.git${File.separator}") && it.length() <= 512_000 }
                     .toList()
             }
         for (f in files.sortedBy { it.path }) {
             val text =
                 try {
+                    // Binary files have no searchable lines, and their NUL-heavy bytes would only add noise hits.
+                    if (isBinaryFile(f)) continue
                     f.readText()
-                } catch (t: Throwable) {
-                    throw IOException("rg_search could not read ${relative(f)}", t)
+                } catch (_: IOException) {
+                    // One unreadable file (a dangling link, no permission) must not fail the whole search.
+                    continue
                 }
             for ((idx, line) in text.lineSequence().withIndex()) {
                 if (!regex.containsMatchIn(line)) continue
@@ -889,6 +897,8 @@ class VpsLocalTools(
     ): String {
         val f = resolve(path)
         if (!f.isFile) throw IOException("Dosya bulunamadı: $path")
+        // A binary file has no lines to show; returning the placeholder keeps the model from reading NUL-filled garbage.
+        if (isBinaryFile(f)) return "Binary dosya metin olarak gösterilmez: $path (${f.length()} bayt)"
         val lines = f.readText().split('\n')
         val from = ((startLine ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
         val to = ((endLine ?: lines.size) - 1).coerceIn(from, (lines.size - 1).coerceAtLeast(0))
@@ -950,6 +960,7 @@ class VpsLocalTools(
         allowDestructiveShrink: Boolean = false,
     ): String {
         val f = resolve(path)
+        if (f.isDirectory) throw IOException("write_file: hedef bir dizin, dosya değil: $path")
         val before = if (f.isFile) f.readText() else null
         WriteFileShrinkGuard.rejectionReason(before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
         SymbolDeletionGuard.rejectionReason(path, before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
@@ -968,6 +979,8 @@ class VpsLocalTools(
         require(oldBlock.isNotEmpty()) { "old_block boş olamaz" }
         val f = resolve(path)
         if (!f.isFile) throw IOException("Dosya bulunamadı: $path")
+        // Reading and writing back a binary or non-UTF-8 file would silently rewrite its bytes.
+        if (isBinaryOrNonUtf8(f)) throw IOException("patch_file: dosya ikili veya UTF-8 olmayan; metin olarak düzenlenmez ($path)")
         val before = f.readText()
         val after =
             when (val m = TolerantBlockMatcher.replaceOnce(before, oldBlock, newBlock)) {
@@ -1230,6 +1243,7 @@ class VpsLocalTools(
         require(patches.isNotEmpty()) { "patches boş olamaz" }
         val f = resolve(path)
         if (!f.isFile) return "apply_patch ROLLBACK: dosya bulunamadı ($path)"
+        if (isBinaryOrNonUtf8(f)) return "apply_patch ROLLBACK: dosya ikili veya UTF-8 olmayan; dosya değişmedi ($path)"
         val original = f.readText()
         var current = original
         val tolerated = mutableListOf<String>()
@@ -3316,6 +3330,28 @@ class VpsLocalTools(
         const val MAX_VERIFY_WAIT_MS = 30_000
         private const val MAX_SCAN_CHARS = 500_000
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
+
+        /** Leading bytes checked for a NUL. Git uses the same heuristic to call a file binary. */
+        private const val BINARY_SNIFF_BYTES = 8_000
+
+        /** True when the first [BINARY_SNIFF_BYTES] bytes of [file] contain a NUL byte. */
+        internal fun isBinaryFile(file: File): Boolean =
+            file.inputStream().use { it.readNBytes(BINARY_SNIFF_BYTES) }.any { it == 0.toByte() }
+
+        /** True for binary files and for text that is not valid UTF-8, because a read/write round trip would corrupt it. */
+        internal fun isBinaryOrNonUtf8(file: File): Boolean {
+            if (isBinaryFile(file)) return true
+            return try {
+                Charsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(file.readBytes()))
+                false
+            } catch (_: CharacterCodingException) {
+                true
+            }
+        }
         val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git", ".kotlin")
         internal val MIRROR_FETCH_REFSPECS: List<String> = listOf("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 
