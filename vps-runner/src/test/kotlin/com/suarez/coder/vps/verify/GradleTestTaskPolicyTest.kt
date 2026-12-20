@@ -98,4 +98,13 @@ class GradleTestTaskPolicyTest {
         assertEquals(listOf(":core:test --tests FooTest", ":core:compileKotlin"), seen)
         assertTrue(seen.none { it.contains("compileKotlin --tests") })
     }
+
+    @Test
+    fun testTaskOfMapsCompileTasksToTheirModuleTestTask() {
+        assertEquals(":core:test", GradleTestTaskPolicy.testTaskOf(":core:compileKotlin"))
+        assertEquals(":app:testDebugUnitTest", GradleTestTaskPolicy.testTaskOf(":app:compileDebugKotlin"))
+        assertEquals(":core:test", GradleTestTaskPolicy.testTaskOf(":core:test"))
+        assertEquals("testDebugUnitTest", GradleTestTaskPolicy.testTaskOf("testDebugUnitTest"))
+        assertEquals(null, GradleTestTaskPolicy.testTaskOf("compileKotlin"))
+    }
 }

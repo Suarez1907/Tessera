@@ -48,6 +48,7 @@ import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
+import com.suarez.coder.vps.checklist.ChecklistCoverage
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.context.ToolResultHistoryCompactor
@@ -58,6 +59,7 @@ import com.suarez.coder.vps.harness.HarnessWiring
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resilience.RunShellLoopNudgeInjector
+import com.suarez.coder.vps.resilience.RunShellLoopNudgePolicy
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.BedrockOverflowPlanner
 import com.suarez.coder.vps.routing.ComplexityRouteDecision
@@ -71,6 +73,8 @@ import com.suarez.coder.vps.tools.OptInWorkerTools
 import com.suarez.coder.vps.verify.BlindEditPolicy
 import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
+import com.suarez.coder.vps.verify.GradleTestTaskPolicy
+import com.suarez.coder.vps.verify.PromptTestTargets
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.TestFailureClassifier
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
@@ -286,14 +290,13 @@ class VpsWheelJobRunner(
      * olmadan art arda [threshold] (varsayılan 12) `run_shell` çağrısı yapılırsa işçiye sistem yönlendirmesi
      * verir; [hardStopThreshold] (varsayılan 24) aşılırsa döngüyü durdurur.
      *
-     * Yalnızca keşif sayılır: derleme/test/lint komutları (her düzenlemesiz seride en fazla
-     * [maxFreeVerifyCalls] kez) sayacı artırmaz; kabuktan yapılan değişiklikler (`git commit`, `git apply`,
+     * Yalnızca keşif sayılır: derleme/test/lint komutları (./gradlew, gradle, cargo test, pytest…) hiçbir zaman
+     * sayacı artırmaz; kabuktan yapılan değişiklikler (`git commit`, `git apply`,
      * `sed -i`, dosyaya yönlendirme…) ve aynı komutun exit kodunun değişmesi ilerleme sayılıp sayacı sıfırlar.
      */
     class RunShellLoopGuard(
-        private val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
-        private val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
-        private val maxFreeVerifyCalls: Int = MAX_FREE_VERIFY_SHELL_CALLS,
+        val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
+        val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
     ) {
         enum class Action(
             val severity: Int,
@@ -312,12 +315,10 @@ class VpsWheelJobRunner(
         var consecutiveShellCalls: Int = 0
             private set
 
-        private var freeVerifyCalls = 0
         private val lastExitByCommand = HashMap<String, Int>()
 
         private fun resetProgress(): Decision {
             consecutiveShellCalls = 0
-            freeVerifyCalls = 0
             return Decision(Action.NONE, 0)
         }
 
@@ -343,8 +344,8 @@ class VpsWheelJobRunner(
                 if (cmd.isNotEmpty() && mutationSucceeded && SHELL_MUTATION_REGEX.containsMatchIn(cmd)) {
                     return resetProgress()
                 }
-                if (cmd.isNotEmpty() && SHELL_VERIFY_REGEX.containsMatchIn(cmd) && freeVerifyCalls < maxFreeVerifyCalls) {
-                    freeVerifyCalls++
+                // Build, test and lint runs are verification, not exploration: they never move the counter.
+                if (cmd.isNotEmpty() && SHELL_VERIFY_REGEX.containsMatchIn(cmd)) {
                     return Decision(Action.NONE, consecutiveShellCalls)
                 }
                 consecutiveShellCalls++
@@ -717,8 +718,14 @@ class VpsWheelJobRunner(
         val readSearchLock = Any()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
-        // P27c: null when TESSERA_RUN_SHELL_LOOP_NUDGE is off, so the tool paths below run unchanged.
-        val runShellNudge = RunShellLoopNudgeInjector.createIfEnabled(envProvider = envProvider)
+        // P27c: soft and urgent run_shell nudges, counted by shellLoopGuard with the guard's own thresholds.
+        val runShellNudge =
+            RunShellLoopNudgeInjector(
+                RunShellLoopNudgePolicy(
+                    softNudgeThreshold = shellLoopGuard.threshold,
+                    hardStopThreshold = shellLoopGuard.hardStopThreshold,
+                ),
+            )
         val gitErrorLoopDetector = GitErrorLoopDetector()
 
         // SpinBreaker: iş-ömürlü, epoch/handoff ile sıfırlanmaz. Varsayılan Shadow (enforce=false).
@@ -2628,9 +2635,10 @@ class VpsWheelJobRunner(
 
             if (checklistGate.isActive && checklistNudges < MAX_CHECKLIST_NUDGES && turn < turnBudget) {
                 val check =
-                    checklistGate.evaluate(
-                        summaryText = (workerSummaries + reply.summary + llmResp.text).joinToString("\n"),
-                        touchedFiles = (allTouchedFiles + tools.changedPaths()).distinct(),
+                    ChecklistCoverage.evaluate(
+                        items = checklistGate.items,
+                        changedPaths = (allTouchedFiles + tools.changedPaths()).distinct(),
+                        diff = jobDiffText(),
                     )
                 if (!check.allAddressed) {
                     checklistNudges++
@@ -2714,6 +2722,19 @@ class VpsWheelJobRunner(
             return prefix + digest + result.keptTurns.mapNotNull { it.rawMessage }
         }
 
+        /**
+         * Diff of this job against its base branch, committed and uncommitted, for the requirement coverage check.
+         * Empty when git cannot produce it; the coverage check then relies on the changed paths alone.
+         */
+        private fun jobDiffText(): String {
+            val base = spec.baseBranch.trim()
+            for (ref in listOf(base, "origin/$base")) {
+                val result = runCatching { tools.runCommand(listOf("git", "diff", "--no-color", "--unified=0", ref)) }.getOrNull() ?: continue
+                if (result.exitCode == 0) return result.output.take(2_000_000)
+            }
+            return ""
+        }
+
         /** P27c: telemetry/SSE note for an injected soft or urgent `run_shell` nudge. It never aborts the job. */
         private fun emitRunShellNudge(
             tool: String,
@@ -2775,9 +2796,11 @@ class VpsWheelJobRunner(
                 toolStep = nextToolStep
                 telemetry.recordStep()
                 val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                val nudge = runShellNudge?.onToolResult(normName, isFileEdit, safeOut)
-                val modelOut = nudge?.modelOutput ?: safeOut
-                nudge?.nudge?.let { emitRunShellNudge(normName, it) }
+                val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
+                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
+                val nudge = runShellNudge.onToolResult(shellLoopGuard.consecutiveShellCalls, safeOut)
+                val modelOut = nudge.modelOutput
+                nudge.nudge?.let { emitRunShellNudge(normName, it) }
                 outputs += "[$tool] $modelOut"
                 if (isFileEdit) {
                     gitErrorLoopDetector.reset()
@@ -2802,9 +2825,7 @@ class VpsWheelJobRunner(
                         }
                     }
                 }
-                val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
                 noteRecentToolCall(normName, displayArg, shellExit)
-                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
                 if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                     legacyShellDecision = shellDecision
                 }
@@ -3055,9 +3076,16 @@ class VpsWheelJobRunner(
                     .put("message", "Doğrulama · $finalGradleTask (tur $turn)"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
+            // The tests the prompt names run first, on their own: a failure there is the verdict, the module suite is skipped.
+            val namedTests = PromptTestTargets.extract(spec.prompt)
+            val namedTestsGradle =
+                GradleTestTaskPolicy.testTaskOf(finalGradleTask)
+                    ?.takeIf { hasGradle && godot == null && namedTests.classes.isNotEmpty() }
+                    ?.let { tools.runGradle(it, extraArgs = namedTests.gradleTestArgs()) }
             val rawGradle =
                 when {
                     godot != null -> runGodotChecks(godot)
+                    namedTestsGradle != null && namedTestsGradle.exitCode != 0 -> namedTestsGradle
                     hasGradle -> tools.runGradle(finalGradleTask)
                     else -> VpsLocalTools.GradleResult(0, "")
                 }
@@ -3510,9 +3538,11 @@ class VpsWheelJobRunner(
                     toolStep = batchStartStep + offset + 1
                     telemetry.recordStep()
                     val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                    val nudge = runShellNudge?.onToolResult(normName, isFileEdit, safeOut)
-                    val modelOut = nudge?.modelOutput ?: safeOut
-                    nudge?.nudge?.let { emitRunShellNudge(normName, it) }
+                    val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
+                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
+                    val nudge = runShellNudge.onToolResult(shellLoopGuard.consecutiveShellCalls, safeOut)
+                    val modelOut = nudge.modelOutput
+                    nudge.nudge?.let { emitRunShellNudge(normName, it) }
                     outputs += "[${tc.name}] $modelOut"
                     if (isFileEdit) {
                         gitErrorLoopDetector.reset()
@@ -3537,9 +3567,7 @@ class VpsWheelJobRunner(
                             }
                         }
                     }
-                    val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
                     noteRecentToolCall(normName, displayArg, shellExit)
-                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
                     if (shellDecision.action.severity > batchShellDecision.action.severity) {
                         batchShellDecision = shellDecision
                     }
@@ -7098,7 +7126,9 @@ class VpsWheelJobRunner(
             if (starterPack.isNotBlank()) appendLine(starterPack)
             if (autoPrefetchBlock.isNotBlank()) appendLine(autoPrefetchBlock)
             if (atomicPlanBlock.isNotBlank()) appendLine(atomicPlanBlock.take(3_000))
-            if (!spec.readOnly && isBugFixTask(spec.prompt)) appendLine(TEST_FIRST_DIRECTIVE)
+            val namedTests = PromptTestTargets.extract(spec.prompt)
+            if (!namedTests.isEmpty) appendLine(namedTestsDirective(namedTests))
+            else if (testFirstApplies(spec.prompt, spec.readOnly)) appendLine(TEST_FIRST_DIRECTIVE)
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
             if (repoRulesBlock.isNotBlank()) appendLine(repoRulesBlock)
@@ -7206,14 +7236,29 @@ class VpsWheelJobRunner(
          */
         const val MIN_READ_WINDOW_LINES = 120
 
+        // Verb forms only: the bare noun "hata" ("error") appears in most Turkish task texts and is not a fix request.
         private val BUG_FIX_WORDS =
             Regex(
-                "(?U)\\b(hata(yı|ları|sı)?|bug|fix|düzelt\\w*|çök\\w*|crash\\w*|regresyon|regression|yanlış|bozul\\w*)\\b",
+                "(?U)\\b(hata\\w*\\s+gider\\w*|düzelt\\w*|fix(es|ed|ing)?|bugs?|buglar\\w*|çök\\w*|crash\\w*|regresyon|regression|yanlış|bozul\\w*)\\b",
                 setOf(RegexOption.IGNORE_CASE),
             )
 
         /** A task that asks to fix behaviour (not to add a feature or a release). */
         internal fun isBugFixTask(prompt: String): Boolean = BUG_FIX_WORDS.containsMatchIn(prompt.take(4_000))
+
+        /**
+         * TEST_FIRST asks the worker to invent a test for a fix. When the prompt already names the tests, the worker is
+         * told to write exactly those instead (see [namedTestsDirective]), so TEST_FIRST does not apply.
+         */
+        internal fun testFirstApplies(
+            prompt: String,
+            readOnly: Boolean,
+        ): Boolean = !readOnly && PromptTestTargets.extract(prompt).isEmpty && isBugFixTask(prompt)
+
+        internal fun namedTestsDirective(targets: PromptTestTargets.Targets): String {
+            val names = (targets.classes + targets.methods + targets.files).joinToString(", ")
+            return "Bu testlerle puanlanacaksın: $names. Aynı ad ve yolla oluştur, beklenen genel API'ye uy."
+        }
 
         /**
          * A fix is only proven by a test that failed before it. It also lets the local test run catch a wrong fix, so the
