@@ -4986,7 +4986,21 @@ class VpsWheelJobRunner(
                     )
                 }
             }
-        val swarmResult = runner.runSwarm(ctx, spec, dagJson, tools, planContext = plan)
+        val swarmResult =
+            try {
+                runner.runSwarm(ctx, spec, dagJson, tools, planContext = plan)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                ctx.emit(
+                    "swarm_fallback",
+                    JSONObject()
+                        .put("fallbackToSingleBranch", true)
+                        .put("reason", "Swarm başarısız; tek-dal akışına geri dönülüyor.")
+                        .put("message", "swarm_fallback · Swarm başarısız"),
+                )
+                return null
+            }
         val mergedBranches =
             (swarmResult.mergeResult?.mergedBranches.orEmpty() + swarmResult.rescuedBranches).distinct()
         val handoffWorthy =

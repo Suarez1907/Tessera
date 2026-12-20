@@ -4,9 +4,7 @@ package com.suarez.coder.vps
  * Swarm alt işçisinin ortam kurulum komutlarını engeller.
  * Projenin kendi derleme/test komutları (./gradlew, npm test, npm run, pytest, godot --headless) serbesttir.
  *
- * Açık izin yalnızca tek bir basit komut için geçerlidir. Komut zincirleme (`;`, `&&`, `||`, `|`, `&`),
- * yeni satır, komut yerine koyma (`$(...)`, backtick, `<(...)`, `>(...)`) içeriyorsa izin uygulanmaz ve
- * kurulum kalıbı engellenir.
+ * Zincirlerde her basit komut ayrı denetlenir. Ayrıştırılamayan shell sözdizimi engellenir.
  */
 object SwarmCommandGuard {
     const val BLOCKED_MESSAGE =
@@ -47,7 +45,10 @@ object SwarmCommandGuard {
         ) return BLOCKED_MESSAGE
         for (part in parts) {
             val matchable = quoteNoise.replace(part, "")
-            if (Regex("""(?:^|\s)(?:sh|bash|zsh|dash|eval|source)(?:\s|$)""").containsMatchIn(matchable)) {
+            if (Regex("""(?:^|[\s/])(?:sh|bash|zsh|dash|eval|source)(?:\s|$)""").containsMatchIn(matchable) ||
+                Regex("""^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|function|\.|!)\s""").containsMatchIn(matchable) ||
+                Regex("""^[A-Za-z_][A-Za-z0-9_]*=""").containsMatchIn(matchable)
+            ) {
                 return BLOCKED_MESSAGE
             }
             if (blockedPatterns.none { it.containsMatchIn(matchable) }) continue
@@ -80,7 +81,7 @@ object SwarmCommandGuard {
                     quote = c
                     current.append(c)
                 }
-                '(', ')', '<', '>', '#' -> return null
+                '(', ')', '{', '}', '<', '>', '#', '*', '?', '[', ']', '~' -> return null
                 ';', '&', '|', '\n' -> {
                     val part = current.toString().trim()
                     if (part.isEmpty()) return null

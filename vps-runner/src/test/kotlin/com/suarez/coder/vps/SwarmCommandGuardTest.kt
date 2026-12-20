@@ -113,5 +113,9 @@ class SwarmCommandGuardTest {
         assertTrue(SwarmCommandGuard.isBlocked("echo 'unterminated"))
         assertTrue(SwarmCommandGuard.isBlocked("git status > output"))
         assertTrue(SwarmCommandGuard.isBlocked("git status && # comment"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status && { echo ok; }"))
+        assertTrue(SwarmCommandGuard.isBlocked("p?p install x"))
+        assertTrue(SwarmCommandGuard.isBlocked("PATH=/tmp git status"))
+        assertTrue(SwarmCommandGuard.isBlocked("/bin/bash -c 'echo ok'"))
     }
 }
