@@ -130,6 +130,12 @@ class SessionReadDeduplicator(
         }
     }
 
+    /**
+     * Forgets every recorded read, for example after context compaction removed the content those reads
+     * pointed to. The next read of any file returns full output. Telemetry totals are kept.
+     */
+    fun reset() = invalidateAll()
+
     /** Convenience hook to invalidate read cache on any successful mutation tool call. */
     fun onMutationTool(
         toolName: String,

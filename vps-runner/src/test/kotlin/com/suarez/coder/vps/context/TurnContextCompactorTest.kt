@@ -86,4 +86,48 @@ class TurnContextCompactorTest {
         assertEquals(result.compactedTurns, json.getInt("compactedTurns"))
         assertEquals(result.estimatedTokensSaved, json.getInt("estimatedTokensSaved"))
     }
+
+    @Test
+    fun keptTailNeverStartsWithToolResultAndKeepsItsToolCallMessage() {
+        val turns =
+            listOf(
+                TurnEntry(role = "user", content = "u".repeat(20_000)),
+                TurnEntry(role = "user", content = "plan"),
+                TurnEntry(role = "assistant", content = "", toolName = "read_file,run_shell"),
+                TurnEntry(role = "tool", content = "read ok"),
+                TurnEntry(role = "tool", content = "shell ok"),
+                TurnEntry(role = "user", content = "next"),
+                TurnEntry(role = "assistant", content = "reply"),
+                TurnEntry(role = "user", content = "last"),
+            )
+
+        // Index size - keep = 4 is the second tool result, so the cut moves back to the assistant tool_calls message.
+        val result = TurnContextCompactor.compact(turns, keepRecentTurns = 4, targetTokenBudget = 1_000)
+
+        assertTrue(result.compacted)
+        assertEquals(2, result.compactedTurns)
+        assertEquals(turns.drop(2), result.keptTurns)
+        assertEquals("assistant", result.keptTurns.first().role)
+    }
+
+    @Test
+    fun lastVerificationRunStaysVerbatimInKeptTail() {
+        val turns =
+            listOf(
+                TurnEntry(role = "user", content = "u".repeat(20_000)),
+                TurnEntry(role = "assistant", content = "", toolName = "run_gradle"),
+                TurnEntry(role = "tool", content = "e: AppTest.kt:42: error: expected true"),
+                TurnEntry(role = "assistant", content = "", toolName = "read_file"),
+                TurnEntry(role = "tool", content = "file body"),
+                TurnEntry(role = "user", content = "next"),
+                TurnEntry(role = "assistant", content = "reply"),
+                TurnEntry(role = "user", content = "last"),
+            )
+
+        val result = TurnContextCompactor.compact(turns, keepRecentTurns = 4, targetTokenBudget = 1_000)
+
+        assertTrue(result.compacted)
+        assertEquals(1, result.compactedTurns)
+        assertEquals(turns.drop(1), result.keptTurns)
+    }
 }

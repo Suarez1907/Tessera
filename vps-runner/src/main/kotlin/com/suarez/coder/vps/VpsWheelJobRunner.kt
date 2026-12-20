@@ -2399,7 +2399,7 @@ class VpsWheelJobRunner(
                     cacheWarm = affinityDecision.isWarm,
                 ) { type, payload ->
                     if (type == "tool_result_compaction" && payload.optInt("compactedCount", 0) > 0) {
-                        explorationBudgetGuard.clearReadHistory()
+                        resetReadStateAfterCompaction()
                     }
                     ctx.emit(type, payload)
                 }
@@ -2699,6 +2699,17 @@ class VpsWheelJobRunner(
         private var cachedCompactedTailCount: Int = 0
 
         /**
+         * Compaction removes turns that earlier reads and searches point to. Their state would then answer
+         * "already read" for content the model no longer has, so every compaction starts that state over.
+         */
+        private fun resetReadStateAfterCompaction() {
+            explorationBudgetGuard.clearReadHistory()
+            synchronized(readSearchLock) { readSearchCounts.clear() }
+            readDeduplicator.reset()
+            toolCallLoopGuard.reset()
+        }
+
+        /**
          * Keeps the append-only ledger intact; applies hysteresis (32K high-watermark, 18K target,
          * 3-turn cooldown, 60K emergency ceiling) and reuses the exact cached digest between compactions
          * so KV-cache stays warm across turns.
@@ -2722,7 +2733,7 @@ class VpsWheelJobRunner(
             val entries = workerMessages.drop(prefixCount).map(TurnEntry::fromChatMessage)
             val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = remainingBudget)
             if (!result.compacted) return activePrompt
-            explorationBudgetGuard.clearReadHistory()
+            resetReadStateAfterCompaction()
             ctx.emit("context_compacted", result.toEventJson().put("round", turn))
             val digest =
                 JSONObject()
