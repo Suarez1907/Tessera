@@ -3021,7 +3021,7 @@ class VpsWheelJobRunner(
                         changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
-                            resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, spec.evalFiles.keys)
+                            resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
                         },
                         repoRoot = workdir,
                     ).task
@@ -6936,15 +6936,15 @@ class VpsWheelJobRunner(
         "${binding.provider.ifBlank { "default" }}|${binding.baseUrl}|${binding.model}"
 
     /**
-     * Final pre-PR Gradle kapsamı: yalnızca varsayılan görev dinamik çözülür; özel
-     * görevler aynen korunur. Boş değişen listesi varsayılan göreve düşer.
+     * Final pre-PR Gradle kapsamı: varsayılan görev etkilenen modüllerden çözülür.
+     * Eval işlerinde mevcut, istemde adı geçen test sınıflarıyla da sınırlandırılır.
      */
     internal fun resolveFinalGradleTask(
         configuredTask: String,
         changedPaths: List<String>,
         evalOnly: Boolean = false,
         prompt: String = "",
-        hiddenPaths: Set<String> = emptySet(),
+        repoRoot: File? = null,
     ): String {
         val tasks = if (configuredTask.trim() == DEFAULT_GRADLE_TASK) {
             VpsLocalTools.resolveAffectedGradleTask(changedPaths, DEFAULT_GRADLE_TASK, evalOnly)
@@ -6955,14 +6955,36 @@ class VpsWheelJobRunner(
         if (!tasks.trim().split(Regex("\\s+")).all { it.matches(Regex("[:A-Za-z0-9_.-]+")) } ||
             !com.suarez.coder.vps.verify.GradleTestTaskPolicy.isTestTask(tasks)
         ) return tasks
-        val tests = Regex("""(?<![A-Za-z0-9_])((?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Z][A-Za-z0-9_]*(?:Test|Tests)|Test[A-Z][A-Za-z0-9_]*))(?:\.(?:kt|java))?\b""")
+        val requestedTests = Regex("""(?<![A-Za-z0-9_])((?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Z][A-Za-z0-9_]*(?:Test|Tests)|Test[A-Z][A-Za-z0-9_]*))(?:\.(?:kt|java))?\b""")
             .findAll(prompt)
             .map { it.groupValues[1] }
             .distinct()
             .toList()
-        if (tests.isEmpty()) return tasks
+        if (requestedTests.isEmpty()) return tasks
         val taskList = tasks.trim().split(Regex("\\s+"))
-        val testPaths = hiddenPaths + changedPaths
+        val testPaths = if (repoRoot == null) {
+            changedPaths
+        } else {
+            val names = requestedTests.map { it.substringAfterLast('.') }.toSet()
+            taskList.flatMap { task ->
+                val module = task.substringBeforeLast(':', "").removePrefix(":")
+                val src = File(File(repoRoot, module), "src")
+                if (!src.canonicalFile.toPath().startsWith(repoRoot.canonicalFile.toPath())) return@flatMap emptyList()
+                src.walkTopDown()
+                    .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                    .filter {
+                        !java.nio.file.Files.isSymbolicLink(it.toPath()) &&
+                            it.isFile && it.extension in setOf("kt", "java") && it.nameWithoutExtension in names
+                    }
+                    .map { it.relativeTo(repoRoot).invariantSeparatorsPath }
+                    .filter { Regex("""(?:^|/)src/test[^/]*/""").containsMatchIn(it) }
+                    .toList()
+            }
+        }
+        val tests = if (repoRoot == null) requestedTests else requestedTests.filter { test ->
+            testPaths.any { it.substringAfterLast('/').substringBeforeLast('.') == test.substringAfterLast('.') }
+        }
+        if (tests.isEmpty()) return tasks
         return taskList.joinToString(" ") { task ->
             val module = task.substringBeforeLast(':').removePrefix(":")
             val selected = if (taskList.size == 1) {
