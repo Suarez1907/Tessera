@@ -218,7 +218,8 @@ class VpsWheelJobRunner(
      * (write_file/patch_file/delete_file çağrılmadı) Gradle'ı yeniden çalıştırmaz; modele son
      * hata çıktısını hatırlatıp önce kodu düzeltmesini söyler. Saf/deterministik — birim testlenebilir.
      */
-    class GradleLoopGuard {
+    class GradleLoopGuard(prompt: String = "") {
+        internal val namedTestEvidence = NamedTestEvidence(prompt)
         /** A finished Gradle run for one task, with the workspace state it ran against. */
         private class Run(
             val exitCode: Int,
@@ -715,7 +716,7 @@ class VpsWheelJobRunner(
 
         // Paralel salt-okunur araç çağrıları dedup/okuma sayaçlarını eşzamanlı günceller; tek kilit.
         val readSearchLock = Any()
-        val gradleGuard = GradleLoopGuard()
+        val gradleGuard = GradleLoopGuard(spec.prompt)
         val shellLoopGuard = RunShellLoopGuard()
         // P27c: null when TESSERA_RUN_SHELL_LOOP_NUDGE is off, so the tool paths below run unchanged.
         val runShellNudge = RunShellLoopNudgeInjector.createIfEnabled(envProvider = envProvider)
@@ -779,7 +780,6 @@ class VpsWheelJobRunner(
         var verified = false
         var turn = 0
         var toolStep = 0
-        var usedNativeToolCalls = false
         var selfReview = ""
         var gradleSummary = ""
         var gateBlockFeedback: String? = null
@@ -1460,6 +1460,9 @@ class VpsWheelJobRunner(
             workerMessages: AppendOnlyTail,
             workerPrefix: ImmutablePrefix,
         ): DeliveryStep {
+            if (verified && !spec.readOnly && !completionDecision(explicitDone = true, textOnly = false).canVerify) {
+                verified = false
+            }
             if (!verified) {
                 val blocked = gateBlockFeedback
                 // P22b: PR zaten açık ve CI kırmızı değilse tur bütçesinin dolması işi ERROR yapmaz.
@@ -1485,6 +1488,12 @@ class VpsWheelJobRunner(
                 heldDiff = tools.lastDiffStat.ifBlank { "(read-only inspection; no commit diff)" }
             } else {
                 autoRebase(gear, snapshot, workerMessages, workerPrefix)?.let { return it }
+                if (!completionDecision(explicitDone = true, textOnly = false).canVerify) {
+                    verified = false
+                    workerMessages += JSONObject().put("role", "user").put("content", "Rebase sonrası diff boş; görevde adı geçen testleri yeniden çalıştır.")
+                    deliveryPass = true
+                    return DeliveryStep.RETRY
+                }
 
                 // Teslimat kapılarına (Proof/SecurityGate/Critic) girildiğinde bloklama olursa WIP push yapılmasın.
                 allowWipCheckpointOnStop = false
@@ -2516,14 +2525,17 @@ class VpsWheelJobRunner(
             val outputs = ArrayList<String>()
             val touched = ArrayList<String>()
 
+            val reply: WorkerReply
             if (llmResp.toolCalls.isNotEmpty()) {
                 postPrNoToolStreak = 0
                 handleNativeToolCalls(llmResp, workerMessages, outputs, touched)
-                return TurnResult.NEXT
+                val finish = llmResp.toolCalls.lastOrNull { it.name.trim() == "finish" && validFinish(it.args) }
+                if (finish == null) return TurnResult.NEXT
+                touched.clear()
+                reply = WorkerReply(emptyList(), done = true, summary = finish.args.optString("summary").take(1_200))
+            } else {
+                reply = parseWorkerReply(llmResp.text)
             }
-
-            // Legacy JSON-protokol yanıtı (tool_calls olmadan content içinde actions/done)
-            val reply = parseWorkerReply(llmResp.text)
             // P22b: PR açıkken araç çağrısı ya da bitiş işareti olmayan metin turları "durma" sinyali sayılır.
             if (reply.actions.isNotEmpty() || reply.done) {
                 postPrNoToolStreak = 0
@@ -2537,7 +2549,12 @@ class VpsWheelJobRunner(
                     selfReview = it.take(2_000)
                     workerSummaries += it
                 }
-            val (legacyShellDecision, legacyGitHint) = runLegacyActions(reply, workerMessages, outputs, touched)
+            val (legacyShellDecision, legacyGitHint) =
+                if (llmResp.toolCalls.isEmpty()) {
+                    runLegacyActions(reply, workerMessages, outputs, touched)
+                } else {
+                    RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0) to null
+                }
             if (touched.isNotEmpty()) {
                 allTouchedFiles.addAll(touched)
                 mmu.ledger.recordModifiedFiles(touched)
@@ -2566,12 +2583,17 @@ class VpsWheelJobRunner(
             }
 
             val isJsonObj = looksLikeJsonObject(llmResp.text)
-            val effectiveDone =
-                reply.done ||
-                    (
-                        !isJsonObj && reply.actions.isEmpty() &&
-                            (usedNativeToolCalls || tools.changedPaths().isNotEmpty() || tools.hasCommitsAheadOf(spec.baseBranch))
-                    )
+            val finishAction = reply.actions.lastOrNull { it.optString("tool").trim() == "finish" && validFinish(it) }
+            if (finishAction != null) {
+                selfReview = finishAction.optString("summary").take(2_000)
+                workerSummaries += selfReview
+            }
+            val decision =
+                completionDecision(
+                    explicitDone = reply.done || finishAction != null,
+                    textOnly = llmResp.toolCalls.isEmpty() && !isJsonObj && reply.actions.isEmpty(),
+                )
+            val effectiveDone = decision.done
 
             if (reply.actions.isEmpty() && !effectiveDone) {
                 val msg =
@@ -2625,6 +2647,8 @@ class VpsWheelJobRunner(
                 return TurnResult.NEXT
             }
 
+            if (!spec.readOnly && !requireVerificationEvidence(workerMessages, decision)) return TurnResult.NEXT
+
             if (checklistGate.isActive && checklistNudges < MAX_CHECKLIST_NUDGES && turn < turnBudget) {
                 val check =
                     checklistGate.evaluate(
@@ -2649,7 +2673,6 @@ class VpsWheelJobRunner(
             }
 
             if (spec.readOnly) {
-                verified = true
                 gradleSummary = "SKIPPED — readOnly=true; Gradle/project writes are disabled."
                 heldStopNote = "readOnly=true — inspection completed without commit, push, or Draft PR."
                 criticReviewSummary = "SKIPPED — readOnly=true; Critic/push flow was not run."
@@ -2658,6 +2681,47 @@ class VpsWheelJobRunner(
             }
 
             return finalVerify(workerMessages)
+        }
+
+        private fun completionDecision(explicitDone: Boolean, textOnly: Boolean): WorkerCompletionDecision {
+            val hasDiff =
+                runCatching {
+                    val base = spec.baseBranch.trim()
+                    val ref =
+                        if (VpsLocalTools.isSafeBranch(base)) {
+                            listOf(base, "origin/$base").firstNotNullOfOrNull { candidate ->
+                                val result = tools.runCommand(listOf("git", "merge-base", candidate, "HEAD"))
+                                result.output.trim().takeIf { result.exitCode == 0 && it.matches(Regex("[0-9a-fA-F]{40,64}")) }
+                            } ?: "HEAD"
+                        } else {
+                            "HEAD"
+                        }
+                    val diff = tools.runCommand(listOf("git", "diff", "--name-only", "-z", ref, "--"))
+                    val untracked = tools.runCommand(listOf("git", "ls-files", "--others", "--exclude-standard", "-z"))
+                    diff.exitCode == 0 && untracked.exitCode == 0 &&
+                        (diff.output + "\u0000" + untracked.output).split('\u0000').any {
+                            it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it)
+                        }
+                }.getOrDefault(false)
+            return workerCompletionDecision(
+                explicitDone = explicitDone,
+                textOnly = textOnly,
+                hasDiff = hasDiff,
+                namedTestsPassed = gradleGuard.namedTestEvidence.passed(workspaceFingerprint(tools)),
+            )
+        }
+
+        private fun requireVerificationEvidence(
+            workerMessages: AppendOnlyTail,
+            decision: WorkerCompletionDecision = completionDecision(explicitDone = true, textOnly = false),
+        ): Boolean {
+            if (decision.canVerify) return true
+            workerMessages +=
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", "Diff boş. İşi tamamlamadan önce değişiklik yap veya görevde adı geçen testleri çalıştırıp geçmesini sağla.")
+            hasBackpressure = true
+            return false
         }
 
         /** P33b: opt-in (`TESSERA_TOOL_RESULT_COMPACTION=on`) view that shortens older tool results. Per job. */
@@ -3008,6 +3072,7 @@ class VpsWheelJobRunner(
             val godot = if (hasGradle) null else godotPlan
             val cargoRoot = BuildRootDetector.cargoRoot(workdir)
             if (!hasGradle && godot == null && cargoRoot == null) {
+                if (!requireVerificationEvidence(workerMessages)) return TurnResult.NEXT
                 ctx.emit(
                     "verify",
                     JSONObject()
@@ -3176,6 +3241,7 @@ class VpsWheelJobRunner(
                     )
                 }
                 gateBlockFeedback = null
+                if (!requireVerificationEvidence(workerMessages)) return TurnResult.NEXT
                 verified = true
                 gradleSummary = passedSummary
                 handoffLedger.recordVerifiedFact("$verifierName geçti · $finalGradleTask · exit=0")
@@ -3417,7 +3483,6 @@ class VpsWheelJobRunner(
             outputs: ArrayList<String>,
             touched: ArrayList<String>,
         ) {
-            usedNativeToolCalls = true
             var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
             var batchGitHint: GitErrorLoopDetector.RecoveryHint? = null
             // Ardışık saf salt-okunur bloklar sınırlı paralel koşar; mutating/shell/Gradle çağrıları
@@ -6153,8 +6218,13 @@ class VpsWheelJobRunner(
      */
     private fun workspaceFingerprint(tools: VpsLocalTools): String =
         runCatching {
-            val status = tools.runCommand(listOf("git", "status", "--porcelain", "-uall")).output
-            val diff = tools.runCommand(listOf("git", "diff", "HEAD")).output
+            val statusResult = tools.runCommand(listOf("git", "status", "--porcelain", "-uall"))
+            val diffResult = tools.runCommand(listOf("git", "diff", "HEAD"))
+            val headResult = tools.runCommand(listOf("git", "rev-parse", "HEAD"))
+            if (statusResult.exitCode != 0 || diffResult.exitCode != 0 || headResult.exitCode != 0 || headResult.output.isBlank()) return@runCatching ""
+            val status = statusResult.output
+            val diff = diffResult.output
+            val head = headResult.output
             val untracked =
                 status
                     .lineSequence()
@@ -6164,7 +6234,7 @@ class VpsWheelJobRunner(
                         val file = File(tools.root, line.substring(3).trim().removeSurrounding("\""))
                         "$line|${file.length()}|${file.lastModified()}"
                     }
-            SpinBreakerDetector.sha256Hex16(status + "\u0000" + diff + "\u0000" + untracked)
+            SpinBreakerDetector.sha256Hex16(head + "\u0000" + status + "\u0000" + diff + "\u0000" + untracked)
         }.getOrDefault("")
 
     /** Dışsal tree hash'i: `git status --porcelain` + diff çıktısının SHA-256'sı (model öz-bildirimi değil). */
@@ -6275,6 +6345,7 @@ class VpsWheelJobRunner(
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
             return "ARAÇ ENGELLENDİ (readOnly=true): '$normTool' Salt-okunur işlerde yalnızca inceleme araçları kullanılabilir." to false
         }
+        if (normTool == "finish") return executeTool(tools, normTool, args) to false
         // run_shell already has command-aware Git/Shell loop guards which must see every failing outcome.
         if (normTool != "run_shell") toolCallLoopGuard.check(normTool, args)?.let { return it to false }
         if (normTool in BatchReadTools.NAMES) {
@@ -6367,6 +6438,7 @@ class VpsWheelJobRunner(
                 return gradleGuard.loopBreakerMessage(gradleKey) to false
             }
             return try {
+                val beforeFingerprint = workspaceFingerprint(tools)
                 val fastRes =
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = taskName,
@@ -6392,6 +6464,18 @@ class VpsWheelJobRunner(
                     effectiveTask = taskName
                     effectiveTests = ""
                     g = tools.runGradle(effectiveTask)
+                }
+                val afterFingerprint = workspaceFingerprint(tools)
+                if (beforeFingerprint == afterFingerprint && Regex("""[:\w-]+""").matches(effectiveTask.trim()) &&
+                    com.suarez.coder.vps.verify.GradleTestTaskPolicy.isTestTask(effectiveTask)
+                ) {
+                    gradleGuard.namedTestEvidence.record(
+                        "$effectiveTask $effectiveTests",
+                        g.exitCode,
+                        g.output,
+                        afterFingerprint,
+                        filtered = effectiveTests.isNotBlank(),
+                    )
                 }
                 val compressed =
                     RtkOutputCompressor.compress(
@@ -6436,6 +6520,7 @@ class VpsWheelJobRunner(
         if (normTool == "run_shell" || normTool == "apply_patch") {
             val path = args.optString("path")
             return try {
+                val beforeFingerprint = if (normTool == "run_shell") workspaceFingerprint(tools) else ""
                 val out =
                     if (normTool == "apply_patch" && path.isNotBlank()) {
                         mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
@@ -6464,6 +6549,13 @@ class VpsWheelJobRunner(
                     )
                 }
                 val shellCommand = args.optString("command").ifBlank { args.optString("cmd") }
+                if (normTool == "run_shell") {
+                    val afterFingerprint = workspaceFingerprint(tools)
+                    val exitCode = parseExitCode(out)
+                    if (beforeFingerprint == afterFingerprint && exitCode != null) {
+                        gradleGuard.namedTestEvidence.recordShell(shellCommand, exitCode, out, afterFingerprint)
+                    }
+                }
                 val shellOut =
                     if (normTool == "run_shell" && harness != null && HarnessWiring.isBuildOrTestCommand(shellCommand)) {
                         harness.afterBuildOutcome(
@@ -6624,6 +6716,10 @@ class VpsWheelJobRunner(
         harness: HarnessWiring? = null,
     ): String =
         when (toolName) {
+            "finish" -> {
+                if (!validFinish(a)) "ARAÇ HATASI (finish): summary gerekli." else "Tamamlama isteği alındı."
+            }
+
             "rg_search" -> {
                 tools.rgSearch(a.optString("query"), a.optString("path").ifBlank { "." })
             }
@@ -6895,6 +6991,9 @@ class VpsWheelJobRunner(
         if (start < 0 || end <= start) return false
         return runCatching { JSONObject(cleaned.substring(start, end + 1)) }.isSuccess
     }
+
+    private fun validFinish(args: JSONObject): Boolean =
+        args.opt("summary") is String && args.optString("summary").isNotBlank() && ToolArgsRepair.unrepairableHint(args) == null
 
     private fun parseWorkerReply(raw: String): WorkerReply {
         val cleaned =
@@ -7347,6 +7446,7 @@ class VpsWheelJobRunner(
                 "list_files",
                 "git_inspect",
                 "verify_web_ui",
+                "finish",
                 BatchReadTools.READ_FILES,
                 BatchReadTools.GREP,
             )
@@ -7876,6 +7976,13 @@ class VpsWheelJobRunner(
             JSONArray()
                 .put(
                     toolDef(
+                        "finish",
+                        "İş tamamlandığında kısa bir özetle doğrulama ve teslimatı başlatır.",
+                        JSONObject().put("summary", JSONObject().put("type", "string").put("maxLength", 500)),
+                        listOf("summary"),
+                    ),
+                ).put(
+                    toolDef(
                         "read_file",
                         "Çalışma ağacındaki bir dosyayı satır numaralarıyla okur.",
                         JSONObject()
@@ -8087,16 +8194,18 @@ class VpsWheelJobRunner(
                 "{\"tool\":\"list_files\",\"path\":\".\",\"glob\":\"**/*.kt\"}," +
                 "{\"tool\":\"apply_patch\",\"path\":\"...\",\"patches\":[{\"old_block\":\"...\",\"new_block\":\"...\"}]}," +
                 "{\"tool\":\"git_inspect\",\"action\":\"show_stat\"}," +
-                "{\"tool\":\"verify_web_ui\",\"target\":\"index.html\",\"wait_ms\":1500,\"capture_ocr\":false}]}\n" +
+                "{\"tool\":\"verify_web_ui\",\"target\":\"index.html\",\"wait_ms\":1500,\"capture_ocr\":false}," +
+                "{\"tool\":\"finish\",\"summary\":\"Kısa sonuç\"}]}\n" +
                 "Draft PR öncesi git_inspect ile tam diff'i gözden geçir. " +
                 "Yerel HTML veya http://127.0.0.1 / http://localhost için verify_web_ui kullan; dış URL yasaktır. " +
                 "Push öncesi Gitleaks ve (workflow değiştiyse) Actionlint kapısı çalışır; sızıntı push'u engeller. " +
                 "İstenen değişiklik repoda zaten varsa dosyalara dokunma (ad, biçim veya yorum değişikliği de yapma); " +
-                "done=true yap ve summary'yi 'ZATEN YAPILMIŞ:' ile başlatıp nerede olduğunu yaz. " +
+                "görevde adı geçen testleri çalıştır ve finish özetinde nerede olduğunu yaz. " +
                 "Bağlam toplarken birden çok dosyayı tek turda okumak için batch_read_files (files: en fazla 10 öğe), " +
                 "birden çok aramayı tek turda yapmak için batch_grep (queries: en fazla 8 sorgu) kullan. " +
                 "Kesilen çıktıda verilen start_line ile devam et.\n" +
-                "Tüm değişiklikler bittiğinde done=true yap; Kör Denetçi Gradle doğrulamasını koşacak.\n"
+                "Tüm değişiklikler bittiğinde finish aracını kısa summary ile çağır; Kör Denetçi doğrulamayı koşacak. " +
+                "Boş diff yalnızca görevde adı geçen testler geçtiyse doğrulanabilir; boş diff ile düz metin tamamlandı sinyali değildir.\n"
 
         /**
          * Kapı bulgusunu işçiye veren kullanıcı mesajı. Şablon sabittir; bulgu metni redakte edilir.
