@@ -3370,6 +3370,20 @@ class VpsWheelJobRunner(
                 handoffLedger.recordVerifiedFact(note)
                 workerMessages += JSONObject().put("role", "user").put("content", note)
             }
+            val protectedRed =
+                baseline?.decision?.alreadyRed?.let { red ->
+                    val changed = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+                    com.suarez.coder.vps.verify.BaselineVerification.protectedTests(
+                        red, PromptTestTargets.extract(spec.prompt).classes, changed,
+                    )
+                }.orEmpty()
+            if (protectedRed.isNotEmpty()) {
+                val msg =
+                    "These failing tests are named in the task or were changed by this job, so they are not excused " +
+                        "as already failing on base:\n" + protectedRed.joinToString("\n") { "- ${it.task}: ${it.filter}" }
+                ctx.emit("verify", JSONObject().put("message", msg.take(1_200)))
+                return false to note
+            }
             return (baseline?.passed == true) to note
         }
 

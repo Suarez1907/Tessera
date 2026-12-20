@@ -142,4 +142,17 @@ class GradleBaselineVerifierTest {
         assertEquals(setOf(old), decision.remaining)
         assertFalse(decision.passed)
     }
+
+    @Test
+    fun tests_named_in_the_prompt_or_changed_by_the_job_are_never_excused() {
+        val other = TestId(":core:test", "example.OtherTest", "x")
+        val nested = TestId(":core:test", "example.ChangedTest\$Inner", "y")
+        val red = setOf(old, other, nested)
+        assertEquals(setOf(old), BaselineVerification.protectedTests(red, listOf("ExampleTest"), emptyList()))
+        assertEquals(
+            setOf(nested),
+            BaselineVerification.protectedTests(red, emptyList(), listOf("core/src/test/java/example/ChangedTest.kt")),
+        )
+        assertTrue(BaselineVerification.protectedTests(red, listOf("Unrelated"), listOf("README.md")).isEmpty())
+    }
 }
