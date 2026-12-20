@@ -9,7 +9,6 @@ on:
       - '**.md'
       - '.coder/**'
   pull_request:
-    # ready_for_review: a draft the VPS already verified locally is fully tested when it is marked ready.
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
@@ -51,23 +50,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GIT_REF: ${{ github.ref }}
-          PR_DRAFT: ${{ github.event.pull_request.draft }}
-          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-
-          # A draft PR whose change the VPS already verified locally (the runner only marks it once local
-          # verification matched CI on this repo's recent PRs) skips the heavy jobs until ready_for_review.
-          if [[ "$EVENT_NAME" == "pull_request" && "$PR_DRAFT" == "true" && "$PR_BODY" == *"<!-- tessera:local-verified -->"* ]]; then
-            {
-              echo "core=false"
-              echo "vps=false"
-              echo "app=false"
-              echo "build_config=false"
-            } >> "$GITHUB_OUTPUT"
-            echo "Draft PR verified on the VPS: heavy jobs run when it is marked ready for review."
-            exit 0
-          fi
 
           emit_all_true() {
             {
@@ -131,7 +115,7 @@ jobs:
 
   test-jvm:
     needs: [changes]
-    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.vps == 'true' || needs.changes.outputs.build_config == 'true' }}
+    if: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || needs.changes.outputs.core == 'true' || needs.changes.outputs.vps == 'true' || needs.changes.outputs.build_config == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -152,8 +136,9 @@ jobs:
           CORE_CHANGED: ${{ needs.changes.outputs.core }}
           VPS_CHANGED: ${{ needs.changes.outputs.vps }}
           BUILD_CONFIG_CHANGED: ${{ needs.changes.outputs.build_config }}
+          MAIN_PR: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
         run: |
-          if [[ "$VPS_CHANGED" == "true" && "$CORE_CHANGED" != "true" && "$BUILD_CONFIG_CHANGED" != "true" ]]; then
+          if [[ "$MAIN_PR" != "true" && "$VPS_CHANGED" == "true" && "$CORE_CHANGED" != "true" && "$BUILD_CONFIG_CHANGED" != "true" ]]; then
             ./gradlew :vps-runner:test --build-cache --parallel --no-daemon
           else
             ./gradlew :core:test :vps-runner:test --build-cache --parallel --no-daemon
