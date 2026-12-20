@@ -134,11 +134,11 @@ data class VpsJobSpec(
     /** Denenecek mutant üst sınırı; her zaman `1..12` aralığına clamp'lenir. */
     val mutationMaxMutants: Int = DEFAULT_MUTATION_MAX_MUTANTS,
     /**
-     * SpinBreaker (Konsey onaylı). `false` (varsayılan) → Shadow gözlem modu: adaylar
-     * yalnızca telemetriye yazılır, döngü asla durdurulmaz. `true` → Enforce:
-     * `ARCHITECT_HANDOFF` -> `STOP_INCOMPLETE`.
+     * SpinBreaker (Konsey onaylı). `true` (varsayılan, P1-14) → Enforce:
+     * `ARCHITECT_HANDOFF` -> `STOP_INCOMPLETE`. `false` yalnızca açıkça gönderilirse → Shadow gözlem modu: adaylar
+     * yalnızca telemetriye yazılır, döngü durdurulmaz.
      */
-    val spinBreakerEnforce: Boolean = false,
+    val spinBreakerEnforce: Boolean = true,
     /** SpinBreaker eşiği; her zaman `2..6` aralığına clamp'lenir. */
     val spinBreakerThreshold: Int = DEFAULT_SPIN_BREAKER_THRESHOLD,
     /** Enforce modunda izin verilen architect handoff sayısı; `0..5` aralığına clamp'lenir. */
@@ -364,7 +364,7 @@ data class VpsJobSpec(
                         .optInt("mutationMaxMutants", DEFAULT_MUTATION_MAX_MUTANTS)
                         .coerceIn(MIN_MUTATION_MAX_MUTANTS, MAX_MUTATION_MAX_MUTANTS),
                 spinBreakerEnforce =
-                    o.optBoolean("spinBreakerEnforce", false) ||
+                    o.optBoolean("spinBreakerEnforce", true) ||
                         redLines.optBoolean("spinBreakerEnforce", false),
                 spinBreakerThreshold =
                     o
