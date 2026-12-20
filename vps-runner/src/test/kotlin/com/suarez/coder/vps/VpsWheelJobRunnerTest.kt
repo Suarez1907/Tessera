@@ -251,7 +251,7 @@ class VpsWheelJobRunnerTest {
                     repo = "Suarez1907/coder",
                     baseBranch = "main",
                     newBranch = "feat/kotlin-vps-runner",
-                    prompt = "Hello.kt dosyasına fun hello ekle ve doğrula",
+                    prompt = "hello dosyasına fun hello ekle ve doğrula",
                     enableCriticReview = false,
                     bindings =
                         listOf(
@@ -773,7 +773,7 @@ class VpsWheelJobRunnerTest {
                     repo = "Suarez1907/coder",
                     baseBranch = "main",
                     newBranch = "fix/vps-runner-v4-tool-history-loop",
-                    prompt = "Pricing.kt fiyatını 2.0 yap",
+                    prompt = "Pricing dosyasındaki fiyatı 2.0 yap",
                     enableCriticReview = false,
                     bindings =
                         listOf(

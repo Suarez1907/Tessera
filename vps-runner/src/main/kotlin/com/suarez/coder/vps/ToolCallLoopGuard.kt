@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.policy.HarnessThresholds
 import org.json.JSONObject
 
 /**
@@ -59,7 +60,7 @@ class ToolCallLoopGuard(
     fun reset() = counts.clear()
 
     companion object {
-        const val DEFAULT_THRESHOLD = 3
+        val DEFAULT_THRESHOLD = HarnessThresholds.DEFAULT.toolCallLoopThreshold
         const val READ_LOOP_BREAKER_WARNING =
             "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
 

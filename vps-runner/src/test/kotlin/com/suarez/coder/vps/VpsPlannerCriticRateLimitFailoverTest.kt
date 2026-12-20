@@ -149,7 +149,7 @@ class VpsPlannerCriticRateLimitFailoverTest {
             repo = "Suarez1907/Tessera",
             baseBranch = "main",
             newBranch = branch,
-            prompt = "Create Hello.kt and verify it",
+            prompt = "Create the hello source file and verify it",
             enableCriticReview = enableCriticReview,
             autoRebase = false,
             waitForCi = false,
