@@ -68,6 +68,7 @@ import com.suarez.coder.vps.routing.ComplexityRouter
 import com.suarez.coder.vps.routing.OverflowJobContext
 import com.suarez.coder.vps.routing.ComplexitySignals
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
+import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -5759,6 +5760,7 @@ class VpsWheelJobRunner(
             awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
                 var currentRequest = buildRequest(body)
                 var transientRetries = 0
+                var rateLimitWaits = 0
                 val strippedParams = HashSet<String>(2)
                 val failedFailoverKeys = HashSet<String>()
                 val allStallCandidates =
@@ -6013,6 +6015,11 @@ class VpsWheelJobRunner(
 
                     if (res.code !in 200..299) {
                         recordFreeResponse(res.code, res.rateLimitHeaders)
+                        rateBudgetScheduler.recordRateLimitHeaders(
+                            activeBinding.provider,
+                            activeBinding.model,
+                            RateLimitObservation.fromHeaders(res.rateLimitHeaders),
+                        )
                         if (freeTier == null && freeRouter != null) {
                             markFreeEndpointFailure(freeRouter, activeBinding, res.code, res.rateLimitHeaders)
                         }
@@ -6040,6 +6047,35 @@ class VpsWheelJobRunner(
                                     modelUnavailable = true,
                                 )
                             ) {
+                                continue
+                            }
+                        }
+                        // B5: a 429 whose Retry-After is within LLM_RETRY_AFTER_CAP_MS is waited out once on the same model.
+                        // Only a second 429 in the same call fails over, so one blip does not move the job to another model.
+                        // The wait sits outside runWithIdleBreaker, so the idle watchdog never counts it as a stall.
+                        // Free Tier calls skip this and rotate to another endpoint at once.
+                        if (res.code == 429 && rateLimitWaits == 0 && freeTier == null && freeRouter == null) {
+                            val waitMs = com.suarez.coder.llm.RetryPolicy.retryAfterMs(res.retryAfter, Long.MAX_VALUE)
+                            if (waitMs != null && waitMs <= LLM_RETRY_AFTER_CAP_MS) {
+                                rateLimitWaits++
+                                rateBudgetScheduler.recordFailure(
+                                    activeBinding.provider,
+                                    activeBinding.model,
+                                    429,
+                                    retryAfterSec = (waitMs / 1_000L).coerceAtLeast(1L),
+                                )
+                                sse?.invoke(
+                                    "llm_retry",
+                                    JSONObject()
+                                        .put("role", binding.role)
+                                        .put("code", 429)
+                                        .put("delayMs", waitMs)
+                                        .put(
+                                            "message",
+                                            "LLM HTTP 429 (${binding.role}): ${(waitMs + 999L) / 1_000L} sn Retry-After bekleniyor; aynı model yeniden deneniyor...",
+                                        ),
+                                )
+                                retrySleeper(waitMs)
                                 continue
                             }
                         }
@@ -6093,6 +6129,11 @@ class VpsWheelJobRunner(
                             activeBinding.model,
                             parsed.response.usage.input,
                             parsed.response.usage.output,
+                        )
+                        rateBudgetScheduler.recordRateLimitHeaders(
+                            activeBinding.provider,
+                            activeBinding.model,
+                            RateLimitObservation.fromHeaders(res.rateLimitHeaders),
                         )
                         return@awaitWithSseHeartbeat parsed.response.copy(servedBy = activeBinding)
                     }
@@ -7286,7 +7327,7 @@ class VpsWheelJobRunner(
         }
         internal const val MAX_CHECKLIST_NUDGES = 2
         val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
-        const val LLM_RETRY_AFTER_CAP_MS: Long = 30_000L
+        const val LLM_RETRY_AFTER_CAP_MS: Long = 90_000L
         private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
         /** Statuses that some providers use for an exhausted quota; they count as rate limits only with a quota body. */
@@ -7605,16 +7646,29 @@ class VpsWheelJobRunner(
                 }
             }
 
-        /** Parses OpenAI/OpenRouter/Anthropic-shaped usage JSON including optional provider-reported USD cost. */
+        /**
+         * Parses OpenAI/OpenRouter/Anthropic-shaped usage JSON including optional provider-reported USD cost.
+         *
+         * Prompt-cache accounting: OpenAI reports `prompt_tokens` with the cached part included, and Anthropic reports
+         * `input_tokens` with `cache_read_input_tokens` and `cache_creation_input_tokens` counted outside it. For
+         * Anthropic-shaped usage the total input is therefore `input_tokens + cache_read + cache_creation`. Only cache
+         * reads count as cached tokens (KV-cache hits). Cache writes are billed input but are not hits.
+         */
         fun parseUsageJson(u: JSONObject?): Usage {
             if (u == null) return Usage()
-            val input = u.optLong("prompt_tokens", u.optLong("input_tokens", 0L)).coerceAtLeast(0L)
+            val openAiShaped = u.has("prompt_tokens")
+            val anthropicCacheRead = u.optLong("cache_read_input_tokens", 0L).coerceAtLeast(0L)
+            val anthropicCacheWrite = u.optLong("cache_creation_input_tokens", 0L).coerceAtLeast(0L)
+            val reportedInput = u.optLong("prompt_tokens", u.optLong("input_tokens", 0L)).coerceAtLeast(0L)
+            val input =
+                if (openAiShaped) reportedInput else reportedInput + anthropicCacheRead + anthropicCacheWrite
             val output = u.optLong("completion_tokens", u.optLong("output_tokens", 0L)).coerceAtLeast(0L)
             val promptDetails = u.optJSONObject("prompt_tokens_details")
             val cached =
                 (
                     promptDetails?.optLong("cached_tokens", -1L)?.takeIf { it >= 0L }
                         ?: u.optLong("prompt_cache_hit_tokens", -1L).takeIf { it >= 0L }
+                        ?: u.optLong("cache_read_input_tokens", -1L).takeIf { it >= 0L }
                         ?: u.optLong("cached_tokens", 0L)
                 ).coerceAtLeast(0L)
             val compDetails = u.optJSONObject("completion_tokens_details")
