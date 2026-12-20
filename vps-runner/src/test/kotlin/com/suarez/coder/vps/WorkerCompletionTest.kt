@@ -63,15 +63,15 @@ class WorkerCompletionTest {
                     .single { it.getString("name") == "finish" }
             assertTrue(finish.getJSONObject("parameters").getJSONArray("required").toString().contains("summary"))
         }
+    }
 
-        @Test
-        fun `shell evidence requires the exact named test command and no extra flags`() {
-            val command = "./gradlew :vps-runner:test --tests FooTest"
-            val evidence = NamedTestEvidence("Run $command")
-            evidence.recordShell("$command --dry-run", 0, "BUILD SUCCESSFUL", "tree")
-            assertFalse(evidence.passed("tree"))
-            evidence.recordShell(command, 0, "BUILD SUCCESSFUL", "tree")
-            assertTrue(evidence.passed("tree"))
-        }
+    @Test
+    fun `shell evidence requires the exact named test command and no extra flags`() {
+        val command = "./gradlew :vps-runner:test --tests FooTest"
+        val evidence = NamedTestEvidence("Run $command")
+        evidence.recordShell("$command --dry-run", 0, "BUILD SUCCESSFUL", "tree")
+        assertFalse(evidence.passed("tree"))
+        evidence.recordShell(command, 0, "BUILD SUCCESSFUL", "tree")
+        assertTrue(evidence.passed("tree"))
     }
 }

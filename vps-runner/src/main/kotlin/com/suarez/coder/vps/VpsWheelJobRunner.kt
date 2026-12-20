@@ -2689,7 +2689,7 @@ class VpsWheelJobRunner(
                     val base = spec.baseBranch.trim()
                     val ref =
                         if (VpsLocalTools.isSafeBranch(base)) {
-                            listOf(base, "origin/$base").firstNotNullOfOrNull { candidate ->
+                            listOf("origin/$base", base).firstNotNullOfOrNull { candidate ->
                                 val result = tools.runCommand(listOf("git", "merge-base", candidate, "HEAD"))
                                 result.output.trim().takeIf { result.exitCode == 0 && it.matches(Regex("[0-9a-fA-F]{40,64}")) }
                             } ?: "HEAD"
