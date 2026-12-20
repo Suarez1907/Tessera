@@ -2296,9 +2296,24 @@ class VpsWheelJobRunner(
                     }
 
                     VpsLocalTools.RebaseResult.Kind.CONFLICT, VpsLocalTools.RebaseResult.Kind.ERROR -> {
-                        if (!shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())) {
-                            heldStopNote = rebase.summary
-                            return DeliveryStep.STOP
+                        val retriesLeft = shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())
+                        when (rebaseExhaustedAction(retriesLeft, verified)) {
+                            RebaseExhaustedAction.STOP -> {
+                                heldStopNote = rebase.summary
+                                return DeliveryStep.STOP
+                            }
+
+                            RebaseExhaustedAction.CONTINUE_WITHOUT_REBASE -> {
+                                // Verified work is delivered on the branch as it is: a normal push, never a force push.
+                                forceWithLeasePush = false
+                                val note =
+                                    "Dal ${spec.newBranch} taban dalı ${spec.baseBranch} üzerine rebase edilemedi; " +
+                                        "PR çatışma gösterebilir. (${rebase.kind.name})"
+                                heldStopNote = if (heldStopNote.isBlank()) note else "$heldStopNote\n$note"
+                                return null
+                            }
+
+                            RebaseExhaustedAction.RETRY -> Unit
                         }
                         rebaseAttempts++
                         verified = false
@@ -8192,6 +8207,23 @@ class VpsWheelJobRunner(
             attemptsUsed: Int,
             maxRetries: Int,
         ): Boolean = attemptsUsed < maxRetries.coerceIn(0, VpsJobSpec.MAX_REBASE_RETRIES)
+
+        /** What to do when a rebase CONFLICT/ERROR cannot be handed back to the worker any more. */
+        enum class RebaseExhaustedAction { RETRY, CONTINUE_WITHOUT_REBASE, STOP }
+
+        /**
+         * Retries first. Once they are used up, verified work is not thrown away: delivery continues on the branch
+         * as it is (normal push). Unverified work stops as before.
+         */
+        fun rebaseExhaustedAction(
+            retriesLeft: Boolean,
+            verified: Boolean,
+        ): RebaseExhaustedAction =
+            when {
+                retriesLeft -> RebaseExhaustedAction.RETRY
+                verified -> RebaseExhaustedAction.CONTINUE_WITHOUT_REBASE
+                else -> RebaseExhaustedAction.STOP
+            }
 
         /**
          * Benchmark çalıştırma modu: Wheel DAG her zaman açıktır; NPU ipuçları veya ayrı bir Mimar
