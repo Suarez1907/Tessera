@@ -5043,7 +5043,9 @@ class VpsWheelJobRunner(
                     gearCtl.resolveTurnEffort(
                         WheelGearAndThinkingController.TurnEffortContext(
                             modelId = architect.model,
-                            isArchitectRecovery = true,
+                            // F7: the swarm split is not a recovery turn, so it never asks for xhigh.
+                            isSplitTurn = true,
+                            splitPartCount = null,
                             wheelNode = WheelNode.PLANNER,
                             isPlanOrAuditTurn = true,
                         ),
