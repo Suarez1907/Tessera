@@ -715,6 +715,8 @@ data class KonseyState(
     val lastActivityAt: Long = 0L,
     val currentRound: Int = 0,
     val targetRounds: Int = KonseyConfig.DEFAULT_DEBATE_ROUNDS,
+    /** P-6: evidence notes of the agenda, saved so a restart renders the same Round 1 prompt. Null without evidence. */
+    val evidence: CouncilEvidenceNotes? = null,
 ) {
     val isDebateActive: Boolean
         get() = phase != KonseyPhase.IDLE && phase != KonseyPhase.COMPLETE
@@ -744,6 +746,7 @@ data class KonseyState(
                 if (activeSpeakerPreview.isNotBlank()) put("activeSpeakerPreview", activeSpeakerPreview)
                 put("activeSpeakerColorHex", activeSpeakerColorHex)
                 latestVerdict?.let { put("latestVerdict", it.toJson()) }
+                evidence?.let { put("evidence", it.toJson()) }
             }
     }
 
@@ -785,6 +788,7 @@ data class KonseyState(
                     lastActivityAt = obj.optLong("lastActivityAt", 0L),
                     currentRound = obj.optInt("currentRound", 0),
                     targetRounds = obj.optInt("targetRounds", KonseyConfig.DEFAULT_DEBATE_ROUNDS).coerceAtLeast(1),
+                    evidence = CouncilEvidenceNotes.fromJson(obj.optJSONObject("evidence")),
                 )
             }.getOrDefault(KonseyState())
         }
