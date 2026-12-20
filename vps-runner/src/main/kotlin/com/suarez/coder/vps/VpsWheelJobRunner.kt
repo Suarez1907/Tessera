@@ -1197,31 +1197,44 @@ class VpsWheelJobRunner(
                         stallFailoverCandidates = stallCandidates,
                         freeRouter = freeRouter,
                     )
+                val plannerSkipped = FastVerifyWiring.shouldSkipPlanner(spec.prompt)
                 val planResult =
-                    bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
-                        val (resp, usedBinding) =
-                            roleTimeoutGuard.execute(
-                                role = "planner",
-                                fallbackModel = plannerFallback.model,
-                                primary = {
-                                    val r = callPlanner(roles.inner, plannerEscalationCandidates, plannerStallCandidates)
-                                    r to (r.servedBy ?: roles.inner)
-                                },
-                                fallback = {
-                                    val remainingEscalations =
-                                        plannerEscalationCandidates.filterNot { sameModelBinding(it, plannerFallback) }
-                                    val remainingStalls =
-                                        plannerStallCandidates.filterNot { sameModelBinding(it, plannerFallback) }
-                                    val r = callPlanner(plannerFallback, remainingEscalations, remainingStalls)
-                                    r to (r.servedBy ?: plannerFallback)
-                                },
-                                isBlank = { pair -> pair.first.text.isBlank() },
-                                onTimeout = { event -> ctx.emit("role_timeout", event.toJson()) },
-                            )
-                        telemetry.record(WheelRing.INNER_STRATEGY, usedBinding, resp.usage, roleOverride = "planner")
-                        resp.text
+                    if (plannerSkipped) {
+                        null
+                    } else {
+                        bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
+                            val (resp, usedBinding) =
+                                roleTimeoutGuard.execute(
+                                    role = "planner",
+                                    fallbackModel = plannerFallback.model,
+                                    primary = {
+                                        val r = callPlanner(roles.inner, plannerEscalationCandidates, plannerStallCandidates)
+                                        r to (r.servedBy ?: roles.inner)
+                                    },
+                                    fallback = {
+                                        val remainingEscalations =
+                                            plannerEscalationCandidates.filterNot { sameModelBinding(it, plannerFallback) }
+                                        val remainingStalls =
+                                            plannerStallCandidates.filterNot { sameModelBinding(it, plannerFallback) }
+                                        val r = callPlanner(plannerFallback, remainingEscalations, remainingStalls)
+                                        r to (r.servedBy ?: plannerFallback)
+                                    },
+                                    isBlank = { pair -> pair.first.text.isBlank() },
+                                    onTimeout = { event -> ctx.emit("role_timeout", event.toJson()) },
+                                )
+                            telemetry.record(WheelRing.INNER_STRATEGY, usedBinding, resp.usage, roleOverride = "planner")
+                            resp.text
+                        }
                     }
-                if (planResult.bypassed) {
+                if (plannerSkipped) {
+                    ctx.emit(
+                        "bypass",
+                        JSONObject()
+                            .put("node", "PLANNER")
+                            .put("reason", "prompt names at most three files or test names")
+                            .put("message", "PLANNER atlandı · görev prompt'ta açıkça hedeflenmiş"),
+                    )
+                } else if (planResult?.bypassed == true) {
                     gearCtl.stepDownGear(planResult.reason)
                     ctx.emit(
                         "bypass",
@@ -1231,7 +1244,13 @@ class VpsWheelJobRunner(
                             .put("message", "PLANNER kısa devre · ${planResult.reason.take(80)}"),
                     )
                 }
-                val plan = planResult.value ?: "Planlayıcı kısa devreyle atlandı; görev doğrudan uygulanacak:\n${spec.prompt.take(800)}"
+                val plan =
+                    planResult?.value
+                        ?: if (plannerSkipped) {
+                            "Planner skipped for a small, explicitly targeted task. Implement directly from the prompt."
+                        } else {
+                            "Planlayıcı kısa devreyle atlandı; görev doğrudan uygulanacak:\n${spec.prompt.take(800)}"
+                        }
                 val planGrounding =
                     try {
                         FileLinePlanValidator.validate(plan, workdir)
