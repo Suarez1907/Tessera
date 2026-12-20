@@ -1116,11 +1116,12 @@ class VpsWheelJobRunner(
                     }.getOrDefault(emptyList())
                 telemetry.graphNeighborhoodHits = graphHits.size
                 val graphBlock = knowledgeGraph.renderCompactNeighborhood(graphHits)
+                val autoPrefetch = AutoContextPrefetchWiring.prefetchForWorker(workdir, spec.prompt)
                 val starterPack =
                     if (spec.readOnly) {
                         TaskStarterPack.Pack(emptyList(), "")
                     } else {
-                        runCatching { TaskStarterPack.build(workdir, spec.prompt, hintPaths) }
+                        runCatching { TaskStarterPack.build(workdir, spec.prompt, hintPaths, prefetchedFiles = autoPrefetch.files) }
                             .getOrDefault(TaskStarterPack.Pack(emptyList(), ""))
                             .let { it.copy(text = secretMasker.mask(it.text)) }
                     }
@@ -1133,7 +1134,6 @@ class VpsWheelJobRunner(
 
                 // ---- P16F: AutoContextPrefetcher — prompt'ta anılan dosya/sembolleri işçiye hazır ver ----
                 // Yalnızca >= 1 eşleşme varsa eklenir; hata olursa iş düşmez, blok boş kalır.
-                val autoPrefetch = AutoContextPrefetchWiring.prefetchForWorker(workdir, spec.prompt)
                 if (autoPrefetch.matchedFiles >= 1) {
                     ctx.emit(
                         "status",
@@ -2361,9 +2361,12 @@ class VpsWheelJobRunner(
             if (activeFreeRouter != null && freeActiveEndpointId != null) {
                 freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
+            val routeDecision = if (spec.complexityRouting) routeWorkerTurn(turn, freeTierCtx != null) else null
+            val routedWorker = routeDecision?.takeIf { it.routed }?.selected
+            val callWorker = routedWorker ?: roles.outer
             val promptMessages =
                 toolResultHistory.view(
-                    compactWorkerPromptIfNeeded(workerMessages),
+                    compactWorkerPromptIfNeeded(workerMessages, callWorker.model, freeTierCtx != null),
                     cacheWarm = affinityDecision.isWarm,
                 ) { type, payload ->
                     if (type == "tool_result_compaction" && payload.optInt("compactedCount", 0) > 0) {
@@ -2392,9 +2395,6 @@ class VpsWheelJobRunner(
                             .put("cause", report.suspectedCause.orEmpty()),
                     )
                 }
-            val routeDecision = if (spec.complexityRouting) routeWorkerTurn(turn, freeTierCtx != null) else null
-            val routedWorker = routeDecision?.takeIf { it.routed }?.selected
-            val callWorker = routedWorker ?: roles.outer
             // Provider-specific reasoning keys from another provider would break the call, so strip them on switch.
             val providerSwitched =
                 spec.complexityRouting &&
@@ -2678,11 +2678,10 @@ class VpsWheelJobRunner(
         }
 
         /**
-         * Keeps the append-only ledger intact; applies hysteresis (32K high-watermark, 18K target,
-         * 3-turn cooldown, 60K emergency ceiling) and reuses the exact cached digest between compactions
+         * Keeps the append-only ledger intact; applies tail-only hysteresis and reuses the exact cached digest between compactions
          * so KV-cache stays warm across turns.
          */
-        private fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail): List<JSONObject> {
+        private fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail, model: String, freeTier: Boolean): List<JSONObject> {
             val prefixCount = workerMessages.prefixCount.coerceAtMost(workerMessages.size)
             val prefix = workerMessages.take(prefixCount)
             val activePrompt =
@@ -2691,15 +2690,13 @@ class VpsWheelJobRunner(
                 } else {
                     workerMessages
                 }
-            val effectiveChars = activePrompt.sumOf { it.toString().length }
-            val effectiveTokens = TurnContextCompactor.estimateTokens(effectiveChars)
-            if (!TurnContextCompactor.shouldCompact(effectiveTokens = effectiveTokens, currentTurn = turn, lastCompactedTurn = lastCompactedTurn)) {
+            val contextWindow = if (freeTier) 0 else com.suarez.coder.llm.ModelPresetRegistry.resolve(model).contextWindow
+            val budget = TurnContextCompactor.budgetForContextWindow(contextWindow)
+            if (!TurnContextCompactor.shouldCompactTail(activePrompt, prefixCount, turn, lastCompactedTurn, budget)) {
                 return activePrompt
             }
-            val prefixChars = prefix.sumOf { it.toString().length }
-            val remainingBudget = (TurnContextCompactor.DEFAULT_TARGET_TOKENS - TurnContextCompactor.estimateTokens(prefixChars)).coerceAtLeast(1)
             val entries = workerMessages.drop(prefixCount).map(TurnEntry::fromChatMessage)
-            val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = remainingBudget)
+            val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = budget.target)
             if (!result.compacted) return activePrompt
             resetReadStateAfterCompaction()
             ctx.emit("context_compacted", result.toEventJson().put("round", turn))

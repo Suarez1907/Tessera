@@ -92,6 +92,30 @@ object TurnContextCompactor {
     const val DEFAULT_EMERGENCY_TOKENS = 60_000
     const val DEFAULT_COOLDOWN_TURNS = 3
 
+    data class Budget(val high: Int, val target: Int, val emergency: Int)
+
+    fun budgetForContextWindow(contextWindow: Int): Budget =
+        if (contextWindow >= 128_000) {
+            Budget(high = 60_000, target = 40_000, emergency = 80_000)
+        } else {
+            Budget(DEFAULT_HIGH_WATERMARK_TOKENS, DEFAULT_TARGET_TOKENS, DEFAULT_EMERGENCY_TOKENS)
+        }
+
+    fun shouldCompactTail(
+        messages: List<JSONObject>,
+        prefixCount: Int,
+        currentTurn: Int,
+        lastCompactedTurn: Int,
+        budget: Budget,
+    ): Boolean =
+        shouldCompact(
+            effectiveTokens = estimateTokens(messages.drop(prefixCount.coerceIn(0, messages.size)).sumOf { it.toString().length }),
+            currentTurn = currentTurn,
+            lastCompactedTurn = lastCompactedTurn,
+            highWatermarkTokens = budget.high,
+            emergencyTokens = budget.emergency,
+        )
+
     /**
      * Hysteresis + cooldown guard so context compaction does not thrash every turn and destroy KV-cache.
      * - Bypasses cooldown when [effectiveTokens] >= [emergencyTokens] (60K).
@@ -119,7 +143,7 @@ object TurnContextCompactor {
         keepRecentTurns: Int = 4,
         targetTokenBudget: Int = 18_000,
     ): CompactionResult {
-        val beforeChars = turns.sumOf { it.content.length }
+        val beforeChars = turns.sumOf { it.rawMessage?.toString()?.length ?: it.content.length }
         val beforeTokens = estimateTokens(beforeChars)
         val keep = keepRecentTurns.coerceAtLeast(0)
         val tailStart = keptTailStart(turns, keep)
@@ -175,7 +199,7 @@ object TurnContextCompactor {
                 }
                 append("[/COMPACTED_OLD_TURNS]")
             }
-        val afterChars = summaryBlock.length + keptTurns.sumOf { it.content.length }
+        val afterChars = summaryBlock.length + keptTurns.sumOf { it.rawMessage?.toString()?.length ?: it.content.length }
         return CompactionResult(
             compacted = true,
             compactedTurns = oldTurns.size,

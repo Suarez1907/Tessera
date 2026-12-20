@@ -7,6 +7,27 @@ import org.junit.Test
 
 class TurnContextCompactorTest {
     @Test
+    fun `tail thresholds ignore fixed prefix and retain model specific hysteresis`() {
+        val budget = TurnContextCompactor.budgetForContextWindow(128_000)
+        assertEquals(60_000, budget.high)
+        assertEquals(40_000, budget.target)
+        val prefix = org.json.JSONObject().put("role", "user").put("content", "x".repeat(100_000))
+        val tail = org.json.JSONObject().put("role", "user").put("content", "x".repeat(100_000))
+        assertFalse(TurnContextCompactor.shouldCompactTail(listOf(prefix, tail), 1, 5, -1, budget))
+        val longTail = org.json.JSONObject().put("role", "user").put("content", "x".repeat(215_000))
+        assertTrue(TurnContextCompactor.shouldCompactTail(listOf(prefix, longTail), 1, 5, -1, budget))
+        assertFalse(TurnContextCompactor.shouldCompactTail(listOf(prefix, longTail), 1, 6, 5, budget))
+        assertTrue(TurnContextCompactor.shouldCompactTail(listOf(prefix, longTail), 1, 8, 5, budget))
+        assertEquals(18_000, TurnContextCompactor.budgetForContextWindow(64_000).target)
+    }
+
+    @Test
+    fun `compaction counts tool call payloads in tail budget`() {
+        val payload = org.json.JSONObject().put("role", "assistant").put("content", "").put("tool_calls", "x".repeat(15_000))
+        val turns = listOf(TurnEntry.fromChatMessage(payload)) + List(4) { TurnEntry(role = "user", content = "recent") }
+        assertTrue(TurnContextCompactor.compact(turns, keepRecentTurns = 4, targetTokenBudget = 1_000).compacted)
+    }
+    @Test
     fun underBudgetAndShortHistoriesAreNoOp() {
         val turns = listOf(TurnEntry(role = "user", content = "kısa plan"))
 
