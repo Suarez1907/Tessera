@@ -708,6 +708,7 @@ class VpsWheelJobRunner(
         val tools =
             toolsFactory?.invoke(spec, workdir)
                 ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
+        private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
         var fileMutatingTurns = 0
         val resumeService =
@@ -2306,7 +2307,7 @@ class VpsWheelJobRunner(
                     signals =
                         ComplexitySignals(
                             taskPrompt = spec.prompt,
-                            changedFileCount = tools.changedPaths().size,
+                            changedFileCount = turnChangedPaths.get().size,
                             failureStreak = gradleStreak,
                             verifierBackpressure = hasBackpressure,
                         ),
@@ -2329,6 +2330,7 @@ class VpsWheelJobRunner(
             workerPrefix: ImmutablePrefix,
         ): TurnResult {
             turn++
+            turnChangedPaths.invalidate()
             ctx.checkpoint()
             // P22b: PR zaten açık ve CI kırmızı değilse, PR sonrası ek turlar iş sonucunu ERROR'a çevirmemeli.
             if (!heldPrUrl.isNullOrBlank()) {
@@ -2384,12 +2386,11 @@ class VpsWheelJobRunner(
                 }
             }
 
-            bus.consumeBroadcastSnapshot("worker-$turn")
             val effort =
                 gearCtl.resolveTurnEffort(
                     WheelGearAndThinkingController.TurnEffortContext(
                         modelId = roles.outer.model,
-                        touchedFileCount = tools.changedPaths().size,
+                        touchedFileCount = turnChangedPaths.get().size,
                         isFirstCompileOrTestFailure = gradleStreak == 1,
                         isVerifierBackpressure = hasBackpressure,
                         repeatedErrorCount = gradleStreak,
@@ -2398,15 +2399,6 @@ class VpsWheelJobRunner(
                     ),
                     recordTelemetry = true,
                 )
-            bus.sendRingHandoff(
-                SemanticWheelBus.WheelHandoffPacket(
-                    fromNode = WheelNode.PLANNER,
-                    toNode = WheelNode.WORKER,
-                    taskSummary = "Tur #$turn: ${spec.prompt.take(300)}",
-                    changedFiles = tools.changedPaths(),
-                    gear = gearCtl.currentGear,
-                ),
-            )
             // Önek değişmezliği denetimi: sistem + ilk kullanıcı mesajı bayt bazında sabit kalmalı.
             val prefixReport = workerMessages.verify()
             if (!prefixReport.ok) {
@@ -2644,7 +2636,7 @@ class VpsWheelJobRunner(
                 reply.done ||
                     (
                         !isJsonObj && reply.actions.isEmpty() &&
-                            (usedNativeToolCalls || tools.changedPaths().isNotEmpty() || tools.hasCommitsAheadOf(spec.baseBranch))
+                            (usedNativeToolCalls || turnChangedPaths.get().isNotEmpty() || tools.hasCommitsAheadOf(spec.baseBranch))
                     )
 
             if (reply.actions.isEmpty() && !effectiveDone) {
@@ -2703,7 +2695,7 @@ class VpsWheelJobRunner(
                 val check =
                     ChecklistCoverage.evaluate(
                         items = checklistGate.items,
-                        changedPaths = (allTouchedFiles + tools.changedPaths()).distinct(),
+                        changedPaths = (allTouchedFiles + turnChangedPaths.get()).distinct(),
                         diff = jobDiffText(),
                     )
                 if (!check.allAddressed) {
@@ -2867,8 +2859,10 @@ class VpsWheelJobRunner(
                         jobId = ctx.jobId,
                         harness = harness,
                         toolCallLoopGuard = toolCallLoopGuard,
+                        changedPaths = turnChangedPaths::get,
                         thresholds = thresholds,
                     )
+                turnChangedPaths.afterTool(normName)
                 val safeOut =
                     ToolOutputBudget.apply(
                         normName,
@@ -3134,7 +3128,7 @@ class VpsWheelJobRunner(
                 } else if (hasGradle) {
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = gradleTask,
-                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
+                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get),
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
                             resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
@@ -3576,6 +3570,7 @@ class VpsWheelJobRunner(
                                                 jobId = ctx.jobId,
                                                 harness = harness,
                                                 toolCallLoopGuard = toolCallLoopGuard,
+                                                changedPaths = turnChangedPaths::get,
                                                 thresholds = thresholds,
                                             )
                                         }
@@ -3603,6 +3598,7 @@ class VpsWheelJobRunner(
                                 jobId = ctx.jobId,
                                 harness = harness,
                                 toolCallLoopGuard = toolCallLoopGuard,
+                                changedPaths = turnChangedPaths::get,
                                 thresholds = thresholds,
                             ),
                         )
@@ -3610,6 +3606,7 @@ class VpsWheelJobRunner(
                 for ((offset, index) in batch.withIndex()) {
                     val tc = llmResp.toolCalls[index]
                     val normName = tc.name.trim()
+                    turnChangedPaths.afterTool(normName)
                     val path = toolTarget(tc.args)
                     val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
                     val (out, didWrite) = results[offset]
@@ -6451,6 +6448,7 @@ class VpsWheelJobRunner(
         jobId: String = "",
         harness: HarnessWiring? = null,
         toolCallLoopGuard: ToolCallLoopGuard,
+        changedPaths: () -> List<String> = tools::changedPaths,
         thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
     ): Pair<String, Boolean> {
         val startNs = System.nanoTime()
@@ -6475,6 +6473,7 @@ class VpsWheelJobRunner(
                     jobId = jobId,
                     harness = harness,
                     toolCallLoopGuard = toolCallLoopGuard,
+                    changedPaths = changedPaths,
                     thresholds = thresholds,
                 )
             isError = ToolLatencySummary.isErrorResult(toolName.trim(), result.first)
@@ -6506,6 +6505,7 @@ class VpsWheelJobRunner(
         jobId: String = "",
         harness: HarnessWiring? = null,
         toolCallLoopGuard: ToolCallLoopGuard,
+        changedPaths: () -> List<String> = tools::changedPaths,
         thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
@@ -6610,7 +6610,7 @@ class VpsWheelJobRunner(
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = taskName,
                         explicitTests = testsFilter,
-                        changedPaths = runCatching { tools.changedPaths() }.getOrDefault(emptyList()),
+                        changedPaths = runCatching { changedPaths() }.getOrDefault(emptyList()),
                         isFinalGate = false,
                         resolveFinalTask = { task, paths -> resolveFinalGradleTask(task, paths) },
                         repoRoot = tools.root,
@@ -7277,8 +7277,9 @@ class VpsWheelJobRunner(
         tools: VpsLocalTools,
         baseBranch: String,
         touchedFiles: Collection<String>,
+        changedPaths: () -> List<String> = tools::changedPaths,
     ): List<String> {
-        val fromTools = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+        val fromTools = runCatching { changedPaths() }.getOrDefault(emptyList())
         val fromAdversarial =
             runCatching { tools.adversarialChangedPaths(baseBranch) }.getOrDefault(emptyList())
         return (fromTools + fromAdversarial + touchedFiles)
@@ -8456,6 +8457,26 @@ class VpsWheelJobRunner(
             return "PRE-PR SECURITY & LINT GATE push'u engelledi. Sızıntıyı veya workflow sözdizimini düzelt ve done=true yap. " +
                 "Ham sır yazılmaz; secret=***REDACTED***. allowAutoMerge=false.\n$safe"
         }
+    }
+}
+
+internal class TurnChangedPaths(private val load: () -> List<String>) {
+    private var paths: List<String>? = null
+
+    fun get(): List<String> = paths ?: load().also { paths = it }
+
+    fun invalidate() {
+        paths = null
+    }
+
+    fun afterTool(name: String) {
+        if (name.trim() in MUTATING_TOOLS) {
+            invalidate()
+        }
+    }
+
+    private companion object {
+        val MUTATING_TOOLS = setOf("write_file", "patch_file", "apply_patch", "delete_file", "run_shell", "run_gradle")
     }
 }
 
