@@ -194,6 +194,12 @@ class VpsHttpServer(
                 cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
             )
         }
+        // Jobs left RUNNING by a crashed previous process go back to QUEUED (or FAILED after repeated crashes).
+        runCatching {
+            com.suarez.coder.vps.queue
+                .PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
+                .recoverInterruptedJobs()
+        }
         val s = HttpServer.create(InetSocketAddress(host, requestedPort), 0)
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }

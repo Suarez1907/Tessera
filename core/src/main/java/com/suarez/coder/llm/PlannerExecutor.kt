@@ -6,4 +6,6 @@ class PlannerExecutor(
     maxAttemptsPerProvider: Int = 2,
     policy: ProviderEscalationPolicy = ProviderEscalationPolicy(cascadeAfterFailures = maxAttemptsPerProvider),
     providerTracker: ProviderEscalationTracker? = null,
-) : RoleLlmCallExecutor("Planner", timeoutMs, maxAttemptsPerProvider, policy, providerTracker)
+    retryBaseBackoffMs: Long = RoleLlmCallExecutor.DEFAULT_RETRY_BASE_BACKOFF_MS,
+    retryMaxBackoffMs: Long = RoleLlmCallExecutor.DEFAULT_RETRY_MAX_BACKOFF_MS,
+) : RoleLlmCallExecutor("Planner", timeoutMs, maxAttemptsPerProvider, policy, providerTracker, retryBaseBackoffMs, retryMaxBackoffMs)

@@ -2,6 +2,7 @@ package com.suarez.coder.llm
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 
 /** A successful HTTP response with no assistant text and no tool calls is not a usable role result. */
@@ -12,6 +13,8 @@ class EmptyLlmResponseException(
 /**
  * Executes a role call with a hard wall-clock bound for every attempt and bounded provider escalation.
  * Permanently exhausted providers are remembered by this executor; inject a shared tracker to scope them to a job.
+ * Exhaustion is keyed by [LlmClient.exhaustionKey] (provider endpoint plus model), so one provider's failure never
+ * blocks the same model ID served by another provider.
  */
 open class RoleLlmCallExecutor(
     private val role: String,
@@ -19,6 +22,8 @@ open class RoleLlmCallExecutor(
     private val maxAttemptsPerProvider: Int = 2,
     private val policy: ProviderEscalationPolicy = ProviderEscalationPolicy(cascadeAfterFailures = maxAttemptsPerProvider),
     providerTracker: ProviderEscalationTracker? = null,
+    private val retryBaseBackoffMs: Long = DEFAULT_RETRY_BASE_BACKOFF_MS,
+    private val retryMaxBackoffMs: Long = DEFAULT_RETRY_MAX_BACKOFF_MS,
 ) {
     /** Inject one tracker into all role executors to share exhaustion for the whole job. */
     private val providerTracker = providerTracker ?: ProviderEscalationTracker(policy)
@@ -26,6 +31,8 @@ open class RoleLlmCallExecutor(
     init {
         require(timeoutMs > 0) { "timeoutMs must be positive" }
         require(maxAttemptsPerProvider > 0) { "maxAttemptsPerProvider must be positive" }
+        require(retryBaseBackoffMs >= 0) { "retryBaseBackoffMs must not be negative" }
+        require(retryMaxBackoffMs >= retryBaseBackoffMs) { "retryMaxBackoffMs must be at least retryBaseBackoffMs" }
     }
 
     suspend fun complete(
@@ -39,9 +46,10 @@ open class RoleLlmCallExecutor(
         var lastFailure: Exception? = null
 
         for (client in clients) {
-            if (providerTracker.isExhausted(client.model)) continue
+            val key = client.exhaustionKey
+            if (providerTracker.isExhausted(key)) continue
             var failures = 0
-            while (failures < maxAttemptsPerProvider && !providerTracker.isExhausted(client.model)) {
+            while (failures < maxAttemptsPerProvider && !providerTracker.isExhausted(key)) {
                 try {
                     val response =
                         withTimeout(timeoutMs) {
@@ -66,9 +74,14 @@ open class RoleLlmCallExecutor(
                     val empty = e is EmptyLlmResponseException
                     val code = (e as? LlmException)?.httpCode ?: statusFromMessage(e.message)
                     val decision = policy.decision(code, e.message, failures, emptyResponse = empty)
-                    if (decision.exhaustProvider) providerTracker.markExhausted(client.model)
+                    if (decision.exhaustProvider) providerTracker.markExhausted(key)
                     if (decision.action == EscalationAction.FAIL) throw e
                     if (decision.action == EscalationAction.ESCALATE) break
+                }
+                // Back off before the same provider is retried. delay() throws CancellationException when the
+                // caller cancels, which propagates out of this function without another call.
+                if (failures < maxAttemptsPerProvider && !providerTracker.isExhausted(key)) {
+                    delay(RetryPolicy.exponentialMs(failures, retryBaseBackoffMs, retryMaxBackoffMs))
                 }
             }
         }
@@ -77,7 +90,7 @@ open class RoleLlmCallExecutor(
 
     private fun statusFromMessage(message: String?): Int? {
         if (message == null) return null
-        return STATUS_REGEX
+        return EXPLICIT_STATUS_REGEX
             .find(message)
             ?.groupValues
             ?.get(1)
@@ -86,6 +99,14 @@ open class RoleLlmCallExecutor(
 
     companion object {
         const val DEFAULT_ROLE_TIMEOUT_MS = 120_000L
-        private val STATUS_REGEX = Regex("(?:\\(|\\b)([1-5][0-9]{2})(?:\\)|\\b)")
+        const val DEFAULT_RETRY_BASE_BACKOFF_MS = 500L
+        const val DEFAULT_RETRY_MAX_BACKOFF_MS = 8_000L
+
+        /**
+         * Only an explicit HTTP or status marker yields a status code: "HTTP 404", "HTTP/1.1 429",
+         * "status: 503", "status code 500", "HTTP error (502)". Bare numbers such as "404ms" or "400 tokens" do not match.
+         */
+        private val EXPLICIT_STATUS_REGEX =
+            Regex("""(?i)\b(?:HTTP(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*(?:error\s*)?[:=]?\s*\(?([1-5]\d{2})\b""")
     }
 }

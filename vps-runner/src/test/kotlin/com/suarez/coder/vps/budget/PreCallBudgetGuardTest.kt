@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.budget
 
+import com.suarez.coder.vps.VpsWheelJobRunner
 import com.suarez.coder.vps.budget.PreCallBudgetGuard.Decision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,5 +171,63 @@ class PreCallBudgetGuardTest {
         assertEquals(1000, PreCallBudgetGuard.estimateTokensFromChars(3500))
         // ceil(2147483647 / 3.5) = 613566757
         assertEquals(613_566_757, PreCallBudgetGuard.estimateTokensFromChars(Int.MAX_VALUE))
+    }
+
+
+    @Test
+    fun inputEstimateIncludesToolSchemaBytes() {
+        val messagesOnly = PreCallBudgetGuard.estimateInputTokens(messageChars = 700, toolSchemaChars = 0)
+        val withTools = PreCallBudgetGuard.estimateInputTokens(messageChars = 700, toolSchemaChars = 3_500)
+
+        assertEquals(PreCallBudgetGuard.estimateTokensFromChars(700), messagesOnly)
+        assertEquals(PreCallBudgetGuard.estimateTokensFromChars(4_200), withTools)
+        assertTrue(withTools > messagesOnly)
+    }
+
+    @Test
+    fun inputEstimateClampsNegativeAndOverflowingInputs() {
+        assertEquals(0, PreCallBudgetGuard.estimateInputTokens(messageChars = -5, toolSchemaChars = -9))
+        assertEquals(
+            PreCallBudgetGuard.estimateTokensFromChars(Int.MAX_VALUE),
+            PreCallBudgetGuard.estimateInputTokens(messageChars = Long.MAX_VALUE, toolSchemaChars = Long.MAX_VALUE),
+        )
+    }
+
+    @Test
+    fun toolSchemaBytesCanBlockACallThatMessagesAloneWouldAllow() {
+        // Messages alone project under the limit. Adding the tool schema pushes the projection over the cap.
+        val cap = 0.01
+        val messagesOnly =
+            PreCallBudgetGuard.checkBeforeCall(
+                spentUsd = 0.0,
+                maxBudgetUsd = cap,
+                estimatedInputTokens = PreCallBudgetGuard.estimateInputTokens(messageChars = 3_000, toolSchemaChars = 0),
+                estimatedOutputTokens = 0,
+                inputUsdPer1M = 1.0,
+                outputUsdPer1M = 0.0,
+                safetyMarginPct = 0.0,
+            )
+        val withTools =
+            PreCallBudgetGuard.checkBeforeCall(
+                spentUsd = 0.0,
+                maxBudgetUsd = cap,
+                estimatedInputTokens = PreCallBudgetGuard.estimateInputTokens(messageChars = 3_000, toolSchemaChars = 80_000),
+                estimatedOutputTokens = 0,
+                inputUsdPer1M = 1.0,
+                outputUsdPer1M = 0.0,
+                safetyMarginPct = 0.0,
+            )
+        assertTrue(messagesOnly.allow)
+        assertFalse(withTools.allow)
+    }
+
+    @Test
+    fun failoverToZeroCostEndpointDoesNotStopButPaidServedEndpointDoes() {
+        // The post-call check receives the endpoint that answered. A paid fallback at the cap stops the job,
+        // and a zero-marginal-cost endpoint that answered does not.
+        val paid = "https://api.openai.com/v1"
+        val free = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        assertTrue(VpsWheelJobRunner.shouldStopForBudget(paid, spentUsd = 2.0, maxBudgetUsd = 2.0))
+        assertFalse(VpsWheelJobRunner.shouldStopForBudget(free, spentUsd = 9.0, maxBudgetUsd = 1.0))
     }
 }

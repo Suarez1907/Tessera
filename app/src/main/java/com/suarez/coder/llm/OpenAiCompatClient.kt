@@ -35,6 +35,7 @@ class OpenAiCompatClient(
 ) : LlmClient {
 
     private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
+    override val exhaustionKey: String get() = "$name|$cleanBaseUrl/$model"
     private val azureEndpoint: Boolean = isAzureEndpoint(cleanBaseUrl) || provider == com.suarez.coder.data.Provider.AZURE_AI
     private val bedrockMantleEndpoint: Boolean = isBedrockMantleEndpoint(cleanBaseUrl) ||
         (provider == com.suarez.coder.data.Provider.AWS_BEDROCK && !AnthropicClient.isBedrockEndpoint(cleanBaseUrl))

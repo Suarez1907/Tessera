@@ -41,6 +41,8 @@ class AnthropicClient(
     private val endpointRoot: String = cleanBaseUrl.removeSuffix("/v1")
     private val useBearerAuth: Boolean = isBedrockEndpoint(cleanBaseUrl)
 
+    override val exhaustionKey: String get() = "anthropic|$cleanBaseUrl/$model"
+
     private fun Request.Builder.withAuth(): Request.Builder = apply {
         if (useBearerAuth) {
             header("Authorization", "Bearer $apiKey")

@@ -122,4 +122,89 @@ class PersistentJobQueueTest {
         val prJob = second.dequeueNextReady(0, 4)
         assertEquals("waitPr", prJob?.id)
     }
+
+
+    @Test
+    fun runningJobLeftByCrashIsRequeuedOnRestart() {
+        val (q, file) = queue()
+        q.enqueue(job("crashed", at = 1))
+        assertEquals("crashed", q.dequeueNextReady(activeCount = 0, maxConcurrent = 1)?.id)
+
+        // The process dies here without completing the job. A new process loads the file and recovers at startup.
+        val restarted = PersistentJobQueue(file)
+        restarted.recoverInterruptedJobs()
+
+        val recovered = restarted.snapshot().single()
+        assertEquals(JobStatus.QUEUED, recovered.status)
+        assertEquals(1, recovered.recoveryAttempts)
+        assertEquals("crashed", restarted.dequeueNextReady(activeCount = 0, maxConcurrent = 1)?.id)
+    }
+
+    @Test
+    fun recoveredStatusIsPersistedNotOnlyInMemory() {
+        val (q, file) = queue()
+        q.enqueue(job("crashed", at = 1))
+        q.dequeueNextReady(activeCount = 0, maxConcurrent = 1)
+
+        PersistentJobQueue(file).recoverInterruptedJobs()
+        val again = PersistentJobQueue(file)
+
+        assertEquals(JobStatus.QUEUED, again.snapshot().single().status)
+        assertEquals(1, again.snapshot().single().recoveryAttempts)
+    }
+
+    @Test
+    fun crashingJobIsFailedAfterRecoveryLimitSoItCannotLoopForever() {
+        val dir = Files.createTempDirectory("pjq-limit").toFile()
+        val file = java.io.File(dir, "jobs.json")
+        val limit = 2
+        PersistentJobQueue(file, maxRecoveryAttempts = limit).enqueue(job("poison", at = 1))
+
+        // Each cycle is one run that crashes before completion, followed by a process restart and recovery.
+        repeat(limit) {
+            val q = PersistentJobQueue(file, maxRecoveryAttempts = limit)
+            q.recoverInterruptedJobs()
+            assertEquals("poison", q.dequeueNextReady(activeCount = 0, maxConcurrent = 1)?.id)
+        }
+        val beforeLastRestart = PersistentJobQueue(file, maxRecoveryAttempts = limit)
+        beforeLastRestart.recoverInterruptedJobs()
+        assertEquals(JobStatus.QUEUED, beforeLastRestart.snapshot().single().status)
+        assertEquals(limit, beforeLastRestart.snapshot().single().recoveryAttempts)
+        assertEquals("poison", beforeLastRestart.dequeueNextReady(activeCount = 0, maxConcurrent = 1)?.id)
+
+        val q = PersistentJobQueue(file, maxRecoveryAttempts = limit)
+        q.recoverInterruptedJobs()
+        val failed = q.snapshot().single()
+        assertEquals(JobStatus.FAILED, failed.status)
+        assertNull(q.dequeueNextReady(activeCount = 0, maxConcurrent = 1))
+    }
+
+    @Test
+    fun dependentOfCrashedParentIsUnblockedOnlyAfterParentCompletes() {
+        val (q, file) = queue()
+        q.enqueue(job("parent", at = 1))
+        q.enqueue(job("child", trigger = TriggerType.ON_JOB_COMPLETED, dependsOn = "parent", at = 2))
+        q.dequeueNextReady(activeCount = 0, maxConcurrent = 1)
+
+        val restarted = PersistentJobQueue(file)
+        restarted.recoverInterruptedJobs()
+        assertEquals("parent", restarted.dequeueNextReady(activeCount = 0, maxConcurrent = 2)?.id)
+        // Parent is RUNNING again and not finished, so the child must stay blocked.
+        assertNull(restarted.dequeueNextReady(activeCount = 0, maxConcurrent = 2))
+        restarted.onJobCompleted("parent")
+        assertEquals("child", restarted.dequeueNextReady(activeCount = 0, maxConcurrent = 2)?.id)
+    }
+
+    @Test
+    fun plainRestartDoesNotRequeueJobThatIsStillRunning() {
+        val (q, _) = queue()
+        q.enqueue(job("live", at = 1))
+        q.dequeueNextReady(activeCount = 0, maxConcurrent = 1)
+
+        // A GET /v2/queue request reloads the queue with restart(). The live job must stay RUNNING.
+        q.restart()
+
+        assertEquals(JobStatus.RUNNING, q.snapshot().single().status)
+        assertEquals(0, q.snapshot().single().recoveryAttempts)
+    }
 }
