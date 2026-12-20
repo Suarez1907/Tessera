@@ -1,0 +1,81 @@
+package com.suarez.coder.vps.llm
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.TreeMap
+
+/**
+ * Rebuilds one OpenAI chat-completions answer from its SSE chunks (`choices[0].delta`).
+ * [toChatCompletion] returns the same JSON shape a non-streaming response has, so the caller's parser does not change:
+ * content and reasoning_content are joined, tool-call argument deltas are joined by their `index`, and usage comes
+ * from the final chunk that carries it (`stream_options.include_usage`).
+ */
+class OpenAiStreamAccumulator {
+    private class CallParts {
+        var id: String = ""
+        val name = StringBuilder()
+        val arguments = StringBuilder()
+    }
+
+    private val content = StringBuilder()
+    private val reasoning = StringBuilder()
+    private val calls = TreeMap<Int, CallParts>()
+    private var finishReason: String? = null
+    private var usage: JSONObject? = null
+    private var chunkCount = 0
+
+    /** Number of chunks received so far. */
+    val chunks: Int get() = chunkCount
+
+    fun add(chunk: JSONObject) {
+        chunkCount++
+        chunk.optJSONObject("usage")?.let { usage = it }
+        val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: return
+        nonNullString(choice, "finish_reason")?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+        val delta = choice.optJSONObject("delta") ?: return
+        nonNullString(delta, "content")?.let { content.append(it) }
+        nonNullString(delta, "reasoning_content")?.let { reasoning.append(it) }
+        val arr = delta.optJSONArray("tool_calls") ?: return
+        for (i in 0 until arr.length()) {
+            val entry = arr.optJSONObject(i) ?: continue
+            val index = entry.optInt("index", i)
+            val parts = calls.getOrPut(index) { CallParts() }
+            nonNullString(entry, "id")?.takeIf { it.isNotBlank() }?.let { parts.id = it }
+            val fn = entry.optJSONObject("function") ?: continue
+            nonNullString(fn, "name")?.let { parts.name.append(it) }
+            nonNullString(fn, "arguments")?.let { parts.arguments.append(it) }
+        }
+    }
+
+    fun toChatCompletion(): JSONObject {
+        val message = JSONObject().put("role", "assistant")
+        message.put("content", if (content.isEmpty() && calls.isNotEmpty()) JSONObject.NULL else content.toString())
+        if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
+        if (calls.isNotEmpty()) {
+            val arr = JSONArray()
+            calls.values.forEachIndexed { i, c ->
+                arr.put(
+                    JSONObject()
+                        .put("id", c.id.ifBlank { "call_$i" })
+                        .put("type", "function")
+                        .put(
+                            "function",
+                            JSONObject().put("name", c.name.toString()).put("arguments", c.arguments.toString()),
+                        ),
+                )
+            }
+            message.put("tool_calls", arr)
+        }
+        val choice =
+            JSONObject()
+                .put("index", 0)
+                .put("message", message)
+                .put("finish_reason", finishReason ?: JSONObject.NULL)
+        return JSONObject().put("choices", JSONArray().put(choice)).also { out ->
+            usage?.let { out.put("usage", it) }
+        }
+    }
+
+    private fun nonNullString(obj: JSONObject, key: String): String? =
+        if (obj.has(key) && !obj.isNull(key)) obj.optString(key) else null
+}

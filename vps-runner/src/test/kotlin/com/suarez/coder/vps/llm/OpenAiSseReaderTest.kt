@@ -1,0 +1,120 @@
+package com.suarez.coder.vps.llm
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class OpenAiSseReaderTest {
+    private lateinit var server: MockWebServer
+    private val client = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build()
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun post(): Request =
+        Request.Builder()
+            .url(server.url("/v1/chat/completions"))
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+
+    private fun event(json: JSONObject): String = "data: $json\n\n"
+
+    @Test
+    fun split_tool_call_deltas_reassemble_into_the_same_tool_call() = runBlocking {
+        val sse =
+            event(JSONObject("""{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_9","type":"function","function":{"name":"read_file","arguments":""}}]}}]}""")) +
+                event(JSONObject("""{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]}}]}""")) +
+                event(JSONObject("""{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"Pricing.kt\"}"}}]}}]}""")) +
+                event(JSONObject("""{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""")) +
+                event(JSONObject("""{"choices":[],"usage":{"prompt_tokens":2000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":1800}}}""")) +
+                "data: [DONE]\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sse))
+
+        val beats = AtomicInteger()
+        val res = OpenAiSseReader.read(post(), client) { beats.incrementAndGet() }
+
+        assertEquals(200, res.code)
+        val message = JSONObject(res.body).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        val call = message.getJSONArray("tool_calls").getJSONObject(0)
+        assertEquals("call_9", call.getString("id"))
+        assertEquals("read_file", call.getJSONObject("function").getString("name"))
+        assertEquals("{\"path\":\"Pricing.kt\"}", call.getJSONObject("function").getString("arguments"))
+        val usage = JSONObject(res.body).getJSONObject("usage")
+        assertEquals(2000, usage.getInt("prompt_tokens"))
+        assertEquals(1800, usage.getJSONObject("prompt_tokens_details").getInt("cached_tokens"))
+        assertTrue("every SSE line is progress", beats.get() >= 5)
+    }
+
+    @Test
+    fun non_sse_error_body_is_returned_unchanged() = runBlocking {
+        val errorBody = """{"error":{"message":"Unrecognized request argument supplied: stream"}}"""
+        server.enqueue(MockResponse().setResponseCode(400).setHeader("Content-Type", "application/json").setBody(errorBody))
+        val res = OpenAiSseReader.read(post(), client)
+        assertEquals(400, res.code)
+        assertEquals(errorBody, res.body)
+    }
+
+    @Test
+    fun stream_stalled_mid_answer_fails_with_a_timeout_after_progress() = runBlocking {
+        // Raw socket: sends one chunk, then goes silent. The read timeout must end the read instead of hanging.
+        val socket = ServerSocket(0)
+        val serverThread =
+            Thread {
+                socket.accept().use { s ->
+                    val input = s.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = input.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val out = s.getOutputStream()
+                    val first = event(JSONObject("""{"choices":[{"index":0,"delta":{"content":"Başladı"}}]}"""))
+                    val head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    out.write(head.toByteArray())
+                    val bytes = first.toByteArray()
+                    out.write((Integer.toHexString(bytes.size) + "\r\n").toByteArray())
+                    out.write(bytes)
+                    out.write("\r\n".toByteArray())
+                    out.flush()
+                    Thread.sleep(3_000)
+                }
+            }.apply { isDaemon = true; start() }
+        val stallClient = OkHttpClient.Builder().readTimeout(300, TimeUnit.MILLISECONDS).build()
+        val request =
+            Request.Builder().url("http://127.0.0.1:${socket.localPort}/v1/chat/completions")
+                .post("{}".toRequestBody("application/json".toMediaType())).build()
+        val beats = AtomicInteger()
+        try {
+            OpenAiSseReader.read(request, stallClient) { beats.incrementAndGet() }
+            fail("a stalled stream must not return an answer")
+        } catch (e: IOException) {
+            assertTrue("expected a read timeout, got ${e.javaClass.simpleName}", e is SocketTimeoutException)
+        } finally {
+            socket.close()
+        }
+        assertTrue("the first chunk counted as progress before the stall", beats.get() >= 1)
+    }
+}

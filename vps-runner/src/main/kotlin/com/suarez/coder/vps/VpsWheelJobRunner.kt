@@ -84,6 +84,7 @@ import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
+import com.suarez.coder.vps.llm.OpenAiSseReader
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -6131,6 +6132,9 @@ class VpsWheelJobRunner(
                     decision.wireValue
                 }
             payload.put("reasoning_effort", LlmRequestParams.mapEffort(binding.model, wireEffort))
+            // B6: stream every OpenAI-compatible answer so progress is visible and usage arrives in the final chunk.
+            // A per-(endpoint, model) rejection is cached in unsupportedParams and stripped by stripKnownUnsupported.
+            payload.put("stream", true).put("stream_options", JSONObject().put("include_usage", true))
             unsupportedParams.stripKnownUnsupported(binding.baseUrl, binding.model, payload)
             return payload
         }
@@ -6216,6 +6220,8 @@ class VpsWheelJobRunner(
                 val strippedParams = HashSet<String>(2)
                 // B8b: an invalid reasoning_effort value gets exactly one retry at the next lower effort.
                 var effortLoweredOnce = false
+                // B6: a 400 that names `stream` is retried once without streaming.
+                var streamFallbackTried = false
                 val failedFailoverKeys = HashSet<String>()
                 val allStallCandidates =
                     buildList {
@@ -6394,12 +6400,17 @@ class VpsWheelJobRunner(
                                 "llm:${binding.role}",
                                 idleTimeoutMs = idleMs,
                                 maxRetries = 0,
-                            ) { _, freshSocket, _ ->
-                                Http.executeWithRetry(
-                                    request = currentRequest,
-                                    client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient),
-                                    backoffsMs = emptyList(),
-                                )
+                            ) { _, freshSocket, heartbeat ->
+                                val client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient)
+                                if (body.optBoolean("stream")) {
+                                    OpenAiSseReader.read(request = currentRequest, client = client, onActivity = heartbeat)
+                                } else {
+                                    Http.executeWithRetry(
+                                        request = currentRequest,
+                                        client = client,
+                                        backoffsMs = emptyList(),
+                                    )
+                                }
                             }
                         } catch (ce: CancellationException) {
                             throw ce
@@ -6459,6 +6470,22 @@ class VpsWheelJobRunner(
                         }
 
                     if (res.code == 400) {
+                        if (body.optBoolean("stream") && !streamFallbackTried && res.body.contains("stream", ignoreCase = true)) {
+                            streamFallbackTried = true
+                            body.remove("stream")
+                            body.remove("stream_options")
+                            unsupportedParams.record(activeBinding.baseUrl, activeBinding.model, listOf("stream", "stream_options"))
+                            currentRequest = buildRequest(body)
+                            sse?.invoke(
+                                "llm_retry",
+                                JSONObject()
+                                    .put("role", binding.role)
+                                    .put("code", 400)
+                                    .put("loweredParam", "stream")
+                                    .put("message", "LLM HTTP 400 (${binding.role}): stream desteklenmiyor; akışsız yeniden deneniyor"),
+                            )
+                            continue
+                        }
                         val diagnosis = LlmRequestParams.diagnose400(res.body)
                         val currentEffort = body.optString("reasoning_effort", "")
                         val loweredEffort =
