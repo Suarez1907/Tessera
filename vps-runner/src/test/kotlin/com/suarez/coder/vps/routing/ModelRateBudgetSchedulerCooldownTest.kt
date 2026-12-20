@@ -123,15 +123,44 @@ class ModelRateBudgetSchedulerCooldownTest {
         assertEquals(primary, scheduler.selectCandidate(primary, listOf(grok), 500).binding)
     }
 
+    /**
+     * Changed for B1 hysteresis: this test used to expect the pin to drop after one 429 on the target. That made the job
+     * flap between primary and target on every blip. The pin now drops only after two 429s in a row.
+     */
     @Test
-    fun pinIsDroppedWhenFailoverTargetIsItselfRateLimited() {
+    fun pinIsDroppedWhenFailoverTargetIsRateLimitedRepeatedly() {
+        val primary = binding("azure", "deepseek-v4-pro")
+        val grok = binding("xai", "grok-4.6")
+        scheduler.pinFailover(primary, grok)
+        scheduler.recordFailure(grok.provider, grok.model, httpStatus = 429, retryAfterSec = 30)
+        scheduler.recordFailure(grok.provider, grok.model, httpStatus = 429, retryAfterSec = 30)
+
+        val sel = scheduler.selectCandidate(primary, listOf(grok), 500)
+        assertEquals(primary, sel.binding)
+        assertFalse(scheduler.isPinned(primary))
+    }
+
+    @Test
+    fun singleRateLimitBlipOnPinTargetKeepsThePin() {
         val primary = binding("azure", "deepseek-v4-pro")
         val grok = binding("xai", "grok-4.6")
         scheduler.pinFailover(primary, grok)
         scheduler.recordFailure(grok.provider, grok.model, httpStatus = 429, retryAfterSec = 30)
 
         val sel = scheduler.selectCandidate(primary, listOf(grok), 500)
-        assertEquals(primary, sel.binding)
+        assertEquals(grok, sel.binding)
+        assertEquals("sticky_failover_429", sel.reason)
+        assertTrue(scheduler.isPinned(primary))
+    }
+
+    @Test
+    fun modelUnavailableOnPinTargetReleasesThePinAtOnce() {
+        val primary = binding("azure", "deepseek-v4-pro")
+        val grok = binding("xai", "grok-4.6")
+        scheduler.pinFailover(primary, grok)
+        scheduler.recordModelUnavailable(grok.provider, grok.model)
+
+        assertEquals(primary, scheduler.selectCandidate(primary, listOf(grok), 500).binding)
         assertFalse(scheduler.isPinned(primary))
     }
 }

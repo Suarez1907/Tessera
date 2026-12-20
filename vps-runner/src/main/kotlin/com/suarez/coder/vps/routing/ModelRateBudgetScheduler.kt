@@ -17,6 +17,64 @@ data class SelectionResult(
 }
 
 /**
+ * Rate-limit state a provider reported on one response (`x-ratelimit-*` headers). Null fields were absent.
+ * [resetMs] is the time until the provider's quota window reopens, taken from the longer of the token and request resets.
+ */
+data class RateLimitObservation(
+    val limitTokens: Long? = null,
+    val remainingTokens: Long? = null,
+    val limitRequests: Long? = null,
+    val remainingRequests: Long? = null,
+    val resetMs: Long? = null,
+) {
+    val isEmpty: Boolean
+        get() = limitTokens == null && remainingTokens == null && limitRequests == null && remainingRequests == null && resetMs == null
+
+    companion object {
+        /** Reads the headers case-insensitively. [headers] may come straight from an HTTP response. */
+        fun fromHeaders(headers: Map<String, String>): RateLimitObservation {
+            val lower = headers.entries.associate { it.key.lowercase(Locale.ROOT) to it.value.trim() }
+            fun count(name: String): Long? = lower[name]?.toLongOrNull()?.takeIf { it >= 0L }
+            val resets =
+                listOfNotNull(lower["x-ratelimit-reset-tokens"], lower["x-ratelimit-reset-requests"])
+                    .mapNotNull(::parseResetMs)
+            return RateLimitObservation(
+                limitTokens = count("x-ratelimit-limit-tokens"),
+                remainingTokens = count("x-ratelimit-remaining-tokens"),
+                limitRequests = count("x-ratelimit-limit-requests"),
+                remainingRequests = count("x-ratelimit-remaining-requests"),
+                resetMs = resets.maxOrNull(),
+            )
+        }
+
+        private val RESET_PART_REGEX = Regex("""(\d+(?:\.\d+)?)(ms|h|m|s)""")
+
+        /** Parses reset durations such as `20ms`, `1s`, `6m0s`, `1m30.5s`, or a bare number of seconds. Null when unreadable. */
+        fun parseResetMs(raw: String): Long? {
+            val text = raw.trim().lowercase(Locale.ROOT)
+            if (text.isEmpty()) return null
+            text.toDoubleOrNull()?.let { secs ->
+                return if (secs.isFinite() && secs >= 0.0) (secs * 1_000.0).toLong() else null
+            }
+            val parts = RESET_PART_REGEX.findAll(text).toList()
+            if (parts.isEmpty() || parts.joinToString("") { it.value } != text) return null
+            var totalMs = 0.0
+            for (part in parts) {
+                val value = part.groupValues[1].toDouble()
+                totalMs +=
+                    when (part.groupValues[2]) {
+                        "ms" -> value
+                        "s" -> value * 1_000.0
+                        "m" -> value * 60_000.0
+                        else -> value * 3_600_000.0
+                    }
+            }
+            return totalMs.toLong()
+        }
+    }
+}
+
+/**
  * Thread-safe, per-provider/model rolling TPM/RPM budget and cooldown tracker.
  * Unknown models deliberately receive very high limits so existing/test bindings keep their behavior.
  */
@@ -40,8 +98,16 @@ class ModelRateBudgetScheduler(
         val usage = ArrayDeque<UsageEvent>()
         var tokens: Long = 0L
         var cooldownUntilMs: Long = 0L
+        /** Set by 404 / model_not_found. Unlike a rate limit, this does not clear within seconds. */
+        var unavailableUntilMs: Long = 0L
         /** Consecutive 429/5xx failures since the last successful call. Drives the exponential backoff. */
         var consecutiveFailures: Int = 0
+        /** Latest rate-limit state the provider reported, and when it was reported. */
+        var observed: RateLimitObservation? = null
+        var observedAtMs: Long = 0L
+        /** Ceilings the provider reported (`x-ratelimit-limit-*`). They replace the static table for this model. */
+        var learnedTpm: Long? = null
+        var learnedRpm: Long? = null
     }
 
     private data class Limits(
@@ -114,6 +180,27 @@ class ModelRateBudgetScheduler(
         }
     }
 
+    /**
+     * Learns the provider's live budget from one response. The remaining counts and reset time apply to later calls
+     * until they expire (see [observedHeadroomReason]), and reported ceilings replace the static table for this model.
+     * Call this after [recordUsage] for the same response: the provider's remaining counts already include that call.
+     */
+    fun recordRateLimitHeaders(
+        provider: String,
+        model: String,
+        observation: RateLimitObservation,
+    ) {
+        if (observation.isEmpty) return
+        synchronized(lock) {
+            val now = clockMs()
+            val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.observed = observation
+            state.observedAtMs = now
+            observation.limitTokens?.takeIf { it > 0L }?.let { state.learnedTpm = it }
+            observation.limitRequests?.takeIf { it > 0L }?.let { state.learnedRpm = it }
+        }
+    }
+
     fun recordFailure(
         provider: String,
         model: String,
@@ -157,7 +244,9 @@ class ModelRateBudgetScheduler(
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
-            state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(cooldownSec.coerceAtLeast(1L) * 1_000L))
+            val until = now.saturatingAdd(cooldownSec.coerceAtLeast(1L) * 1_000L)
+            state.cooldownUntilMs = maxOf(state.cooldownUntilMs, until)
+            state.unavailableUntilMs = maxOf(state.unavailableUntilMs, until)
         }
     }
 
@@ -198,7 +287,9 @@ class ModelRateBudgetScheduler(
                 val targetKey = key(pin.target.provider, pin.target.model)
                 val active = pin.turnsLeft > 0 || now < pin.untilMs
                 val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
-                val targetOk = unavailableReason(pin.target, states[targetKey], estimate, now) == null
+                // Hysteresis: one 429 or timeout on the pin target is a blip, and the pin stays. Only sustained
+                // failures or a model-unavailable mark release it. Releasing on every blip made the job flap.
+                val targetOk = !isSustainedlyDown(states[targetKey], now)
                 val primaryBackWithoutCacheGain =
                     runCatching {
                         cacheAwarePin() &&
@@ -269,7 +360,7 @@ class ModelRateBudgetScheduler(
             evict(state, now)
             var waitUntil = now
             if (state.cooldownUntilMs > now) waitUntil = state.cooldownUntilMs
-            val limits = limitsFor(binding.model)
+            val limits = limitsOf(binding.model, state)
             val ceiling = tpmCeiling(limits.tpm)
             if (estimate <= ceiling && state.tokens + estimate > ceiling) {
                 // Walk the window from the oldest call until enough tokens have aged out.
@@ -312,12 +403,61 @@ class ModelRateBudgetScheduler(
         if (state != null) {
             evict(state, nowMs)
             if (state.cooldownUntilMs > nowMs) return "cooldown"
+            observedHeadroomReason(state, estimatedTokens, nowMs)?.let { return it }
         }
-        val limits = limitsFor(binding.model)
+        val limits = limitsOf(binding.model, state)
         val usedTokens = state?.tokens ?: 0L
         val usedRequests = state?.usage?.size?.toLong() ?: 0L
         if (estimatedTokens > tpmCeiling(limits.tpm) - usedTokens) return "tpm_headroom"
         if (usedRequests >= limits.rpm) return "rpm_headroom"
+        return null
+    }
+
+    /** True when [state] failed [PIN_RELEASE_FAILURES] times in a row or was marked unavailable. */
+    private fun isSustainedlyDown(
+        state: ModelState?,
+        nowMs: Long,
+    ): Boolean {
+        if (state == null) return false
+        return state.consecutiveFailures >= PIN_RELEASE_FAILURES || state.unavailableUntilMs > nowMs
+    }
+
+    /** Ceilings for [model]: the provider's reported limits when known, else the static table. */
+    private fun limitsOf(
+        model: String,
+        state: ModelState?,
+    ): Limits {
+        val base = limitsFor(model)
+        return Limits(tpm = state?.learnedTpm ?: base.tpm, rpm = state?.learnedRpm ?: base.rpm)
+    }
+
+    /**
+     * Live headroom from the provider's last `x-ratelimit-*` report. Usage recorded since that report is subtracted.
+     * The report stays valid for its reset window, bounded to [WINDOW_MS]..[MAX_OBSERVED_VALIDITY_MS]. After that the
+     * scheduler falls back to its own rolling counts. Returns null when the report is fine for [estimatedTokens].
+     */
+    private fun observedHeadroomReason(
+        state: ModelState,
+        estimatedTokens: Long,
+        nowMs: Long,
+    ): String? {
+        val observed = state.observed ?: return null
+        val validityMs = (observed.resetMs ?: WINDOW_MS).coerceIn(WINDOW_MS, MAX_OBSERVED_VALIDITY_MS)
+        if (nowMs >= state.observedAtMs + validityMs) return null
+        var tokensSince = 0L
+        var callsSince = 0L
+        for (event in state.usage) {
+            if (event.atMs > state.observedAtMs) {
+                tokensSince += event.tokens
+                callsSince++
+            }
+        }
+        observed.remainingTokens?.let { remaining ->
+            if (estimatedTokens > remaining - tokensSince) return "tpm_headroom"
+        }
+        observed.remainingRequests?.let { remaining ->
+            if (remaining - callsSince <= 0L) return "rpm_headroom"
+        }
         return null
     }
 
@@ -420,6 +560,12 @@ class ModelRateBudgetScheduler(
         const val MAX_BACKOFF_SEC = 300L
         const val MAX_BACKOFF_DOUBLINGS = 8
         const val MAX_CONSECUTIVE_FAILURES = 64
+
+        /** Consecutive failures on a pinned target before the pin is released. A single blip keeps the pin. */
+        const val PIN_RELEASE_FAILURES = 2
+
+        /** Upper bound on how long one provider rate-limit report governs the pre-call headroom check. */
+        const val MAX_OBSERVED_VALIDITY_MS = 180_000L
         const val BACKOFF_JITTER_FRACTION = 0.2
         val RETRIABLE_BACKOFF_STATUSES = setOf(500, 502, 503, 504)
     }
