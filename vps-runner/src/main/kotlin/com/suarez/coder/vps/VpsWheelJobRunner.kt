@@ -7052,6 +7052,10 @@ class VpsWheelJobRunner(
                 tools.findDefinition(a.optString("path"), a.optInt("line", 1), a.optInt("character", 0))
             }
 
+            "find_references" -> {
+                tools.findReferences(a.optString("path"), a.optInt("line", 1), a.optInt("character", 0))
+            }
+
             "read_file" -> {
                 val start = a.optInt("start_line", -1).takeIf { it > 0 }
                 val end = a.optInt("end_line", -1).takeIf { it > 0 }
@@ -7858,6 +7862,7 @@ class VpsWheelJobRunner(
                 "read_file",
                 "rg_search",
                 "find_definition",
+                "find_references",
                 "list_files",
                 "git_inspect",
                 "verify_web_ui",
@@ -8431,6 +8436,16 @@ class VpsWheelJobRunner(
                     toolDef(
                         "find_definition",
                         "Symbol definition at path:line (line 1-based, character 0-based) via live LSP. If LSP is down, use rg_search.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("line", JSONObject().put("type", "integer"))
+                            .put("character", JSONObject().put("type", "integer")),
+                        listOf("path", "line"),
+                    ),
+                ).put(
+                    toolDef(
+                        "find_references",
+                        "Usages of the symbol at path:line (line 1-based, character 0-based) via live LSP, declaration excluded, max 200. If LSP is down, use rg_search.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put("line", JSONObject().put("type", "integer"))
