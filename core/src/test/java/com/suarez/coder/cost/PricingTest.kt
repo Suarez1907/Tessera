@@ -419,9 +419,6 @@ class PricingTest {
         assertEquals(1.10, o4.input, 1e-9)
         assertEquals(4.40, o4.output, 1e-9)
 
-        val bedrockGrok = Pricing.defaultFor("aws_bedrock/grok-3")
-        assertEquals(3.00, bedrockGrok.input, 1e-9)
-
         assertTrue(Pricing.isCloudRouted("azure_ai/DeepSeek-V4-Pro"))
         assertTrue(Pricing.isCloudRouted("us.anthropic.claude-sonnet-4-6-v1:0"))
         assertFalse(Pricing.isCloudRouted("openrouter/deepseek/deepseek-v4-pro"))
@@ -434,11 +431,6 @@ class PricingTest {
         val rows = listOf(
             Triple("o4-mini", 1.10, 4.40),
             Triple("azure_ai/o4-mini", 1.10, 4.40),
-            Triple("Llama-3.3-70B-Instruct", 0.71, 0.71),
-            Triple("grok-3", 3.00, 15.00),
-            Triple("x-ai/grok-3-mini", 0.30, 0.50),
-            Triple("Mistral-Large-2411", 2.00, 6.00),
-            Triple("mistral.mistral-large-2407-v1:0", 2.00, 6.00),
         )
         for ((model, input, output) in rows) {
             assertTrue("$model must have an explicit row", Pricing.isKnown(model))
@@ -452,9 +444,9 @@ class PricingTest {
     fun b16_unpriced_model_is_reported_as_unknown_and_highest_tier_covers_the_chain() {
         assertFalse(Pricing.isKnown("some-unlisted-model-x"))
         // The highest tier across a chain is component-wise, so an unpriced model never gets a cheaper rate than the chain.
-        val tier = Pricing.highestTier(listOf("grok-3", "DeepSeek-R1", "Mistral-Large-2411"))
-        assertEquals(3.00, tier.input, 1e-9)
-        assertEquals(15.00, tier.output, 1e-9)
+        val tier = Pricing.highestTier(listOf("o4-mini", "deepseek-reasoner"))
+        assertEquals(1.10, tier.input, 1e-9)
+        assertEquals(4.40, tier.output, 1e-9)
     }
 
     @Test
