@@ -1176,7 +1176,7 @@ class Settings(
         }
         out += freeTierCustomEndpoints()
         return out
-            .filter { FreeTierPoolRouter.isAllowedInFreeTier(it.provider, it.model) }
+            .filter { FreeTierPoolRouter.isAllowedInFreeTier(it) }
             .distinctBy { it.id }
             .sortedBy { it.priority }
     }
