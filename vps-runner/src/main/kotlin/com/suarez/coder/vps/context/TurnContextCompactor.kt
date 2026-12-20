@@ -122,7 +122,8 @@ object TurnContextCompactor {
         val beforeChars = turns.sumOf { it.content.length }
         val beforeTokens = estimateTokens(beforeChars)
         val keep = keepRecentTurns.coerceAtLeast(0)
-        if (beforeTokens <= targetTokenBudget || turns.size <= keep) {
+        val tailStart = keptTailStart(turns, keep)
+        if (beforeTokens <= targetTokenBudget || turns.size <= keep || tailStart == 0) {
             return CompactionResult(
                 compacted = false,
                 compactedTurns = 0,
@@ -134,8 +135,8 @@ object TurnContextCompactor {
             )
         }
 
-        val oldTurns = turns.dropLast(keep)
-        val keptTurns = turns.takeLast(keep)
+        val oldTurns = turns.take(tailStart)
+        val keptTurns = turns.drop(tailStart)
         val paths = LinkedHashSet<String>()
         val tools = LinkedHashSet<String>()
         val errors = LinkedHashSet<String>()
@@ -194,6 +195,52 @@ object TurnContextCompactor {
             .filter { it.isNotBlank() && !it.equals("http", ignoreCase = true) }
             .toList()
     }
+
+    /**
+     * Index of the first kept turn. It is [keep] turns from the end, moved back to the assistant message that issued
+     * the tool calls when the kept tail would start with a `tool` message. It also starts at or before the last
+     * verification run, so that result stays verbatim.
+     */
+    private fun keptTailStart(
+        turns: List<TurnEntry>,
+        keep: Int,
+    ): Int {
+        if (turns.isEmpty()) return 0
+        var start =
+            if (keep == 0) {
+                turns.size
+            } else {
+                val cut = (turns.size - keep).coerceAtLeast(0)
+                assistantGroupStart(turns, cut) ?: cut
+            }
+        // The last verification stays verbatim only when it is close to the tail. An older one is summarized like any
+        // other turn, otherwise one early run_gradle would pin everything after it and compaction could never bound
+        // the prompt.
+        val lastVerification = turns.indexOfLast(::isVerificationTurn)
+        if (lastVerification in (start - MAX_VERIFICATION_REACH).coerceAtLeast(0) until start) {
+            val verificationStart = assistantGroupStart(turns, lastVerification)
+            if (verificationStart != null && verificationStart in 1 until start) start = verificationStart
+        }
+        return start
+    }
+
+    /** How many turns before the normal cut the last verification run may sit and still be kept verbatim. */
+    private const val MAX_VERIFICATION_REACH = 6
+
+    /**
+     * Walks back over `tool` messages from [index] to the assistant message whose tool calls they answer. Null when
+     * no such assistant message exists, for example for an orphaned tool result.
+     */
+    private fun assistantGroupStart(
+        turns: List<TurnEntry>,
+        index: Int,
+    ): Int? {
+        var start = index
+        while (start > 0 && turns[start].role == "tool") start--
+        return start.takeIf { turns[it].role == "assistant" }
+    }
+
+    private fun isVerificationTurn(turn: TurnEntry): Boolean = turn.toolName?.split(",")?.contains("run_gradle") == true
 
     private fun normalizeFilePath(path: String): String = lineSuffixPattern.replace(path.trim(), "")
 

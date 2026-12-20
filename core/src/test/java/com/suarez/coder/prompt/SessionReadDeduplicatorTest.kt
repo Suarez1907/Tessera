@@ -86,4 +86,23 @@ class SessionReadDeduplicatorTest {
         assertEquals(0, deduper.trackedPathCount())
         assertFalse(deduper.recordOrDeduplicate("B.kt", v1, v1, 1, 20, step = 8).deduplicated)
     }
+
+    @Test
+    fun resetForgetsAllReadsButKeepsTelemetryTotals() {
+        val deduper = SessionReadDeduplicator(minBytesToDeduplicate = 100)
+        val content = (1..20).joinToString("\n") { "fun g$it() = $it // padding padding" }
+
+        deduper.recordOrDeduplicate("C.kt", content, content, 1, 20, step = 1)
+        assertTrue(deduper.recordOrDeduplicate("C.kt", content, content, 1, 20, step = 2).deduplicated)
+        val savedBefore = deduper.totalBytesSaved()
+
+        deduper.reset()
+
+        assertEquals(0, deduper.trackedPathCount())
+        val afterReset = deduper.recordOrDeduplicate("C.kt", content, content, 1, 20, step = 3)
+        assertFalse(afterReset.deduplicated)
+        assertEquals(content, afterReset.output)
+        assertEquals(1, deduper.deduplicatedReads())
+        assertEquals(savedBefore, deduper.totalBytesSaved())
+    }
 }
