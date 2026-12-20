@@ -127,3 +127,38 @@ class InterfaceForTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BuildPromptTest(unittest.TestCase):
+    def test_long_interface_is_kept_whole(self):
+        iface = "\n".join(f"fun symbol{i}(a: Int): String" for i in range(1000))  # about 33 KB
+        prompt = mt.build_prompt("Fix it.", iface)
+        self.assertIn(iface, prompt)
+
+    def test_over_the_limit_optional_sections_go_first_and_whole(self):
+        iface = "fun f(): String"
+        tests = ["T: " + "x" * 300 for _ in range(40)]  # about 12 KB of test names
+        asserts = ['assertEquals("' + "y" * 280 + '", f())' for _ in range(30)]  # about 9 KB
+        prompt = mt.build_prompt("Fix it.", iface, tests, asserts=asserts, max_chars=15000)
+        self.assertIn(iface, prompt)
+        self.assertNotIn('exact values matter', prompt)  # asserts dropped first
+        self.assertIn('- T: ', prompt)  # test names still fit
+        prompt2 = mt.build_prompt("Fix it.", iface, tests, asserts=asserts, max_chars=5000)
+        self.assertIn(iface, prompt2)
+        self.assertNotIn('- T: ', prompt2)  # then the test names
+        self.assertIn('Fix it.', prompt2)
+
+    def test_no_asserts_keeps_default_sections(self):
+        prompt = mt.build_prompt("Fix it.", "fun f()", ["Cls: t"], asserts=())
+        self.assertIn("- Cls: t", prompt)
+        self.assertNotIn("exact values", prompt)
+
+
+class DuplicateFixShaTest(unittest.TestCase):
+    def test_reports_only_commits_named_by_several_tasks(self):
+        tasks = [dict(id='a', fix_sha='1' * 40), dict(id='b', fix_sha='1' * 40), dict(id='c', fix_sha='2' * 40),
+                 dict(id='d', fix_sha='')]
+        self.assertEqual(mt.duplicate_fix_shas(tasks), {'1' * 40: ['a', 'b']})
+
+    def test_no_duplicates(self):
+        self.assertEqual(mt.duplicate_fix_shas([dict(id='a', fix_sha='1' * 40)]), {})
