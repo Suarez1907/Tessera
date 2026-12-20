@@ -167,4 +167,44 @@ class VpsLocalToolsTest {
             ),
         )
     }
+
+    @Test
+    fun evalFinalVerificationUsesChangedModulesAndNamedTests() {
+        val runner = VpsWheelJobRunner()
+        val core = listOf("core/src/main/java/A.kt")
+        assertEquals(":core:test", runner.resolveFinalGradleTask("testDebugUnitTest", core, true))
+        assertEquals(
+            ":core:test --tests ExampleTest --tests com.example.OtherTests",
+            runner.resolveFinalGradleTask(
+                "testDebugUnitTest", core, true,
+                "Run ExampleTest.kt, ExampleTest and com.example.OtherTests.",
+            ),
+        )
+        assertEquals(
+            ":core:test --tests CoreTest :vps-runner:test --tests RunnerTest",
+            runner.resolveFinalGradleTask(
+                "testDebugUnitTest", core + "vps-runner/src/main/kotlin/B.kt", true,
+                "CoreTest and RunnerTest",
+                setOf("core/src/test/CoreTest.kt", "vps-runner/src/test/RunnerTest.kt"),
+            ),
+        )
+        assertEquals(
+            ":core:test --tests TestUnknown :vps-runner:test --tests TestUnknown",
+            runner.resolveFinalGradleTask(
+                "testDebugUnitTest", core + "vps-runner/src/main/kotlin/B.kt", true, "TestUnknown",
+            ),
+        )
+        assertEquals(
+            ":core:test :vps-runner:test",
+            runner.resolveFinalGradleTask("testDebugUnitTest", core, false, "ExampleTest"),
+        )
+        assertEquals(
+            ":core:compileKotlin",
+            runner.resolveFinalGradleTask(":core:compileKotlin", core, true, "ExampleTest"),
+        )
+        assertEquals(
+            ":core:test --tests ExampleTest",
+            runner.resolveFinalGradleTask(":core:test", core, true, "ExampleTest"),
+        )
+    }
 }

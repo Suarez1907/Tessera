@@ -3012,8 +3012,6 @@ class VpsWheelJobRunner(
             }
             startSpeculativeCritic()
             // ---- Kör Denetçi: Gradle doğrulaması ----
-            // Default task ise final kapsam etkilenen modüllerden çözülür; özel
-            // gradleTask aynen korunur. Final kapıda --tests filtresi kullanılmaz.
             val finalGradleTask =
                 if (godot != null) {
                     "godot"
@@ -3022,7 +3020,9 @@ class VpsWheelJobRunner(
                         configuredTask = gradleTask,
                         changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
                         isFinalGate = true,
-                        resolveFinalTask = ::resolveFinalGradleTask,
+                        resolveFinalTask = { task, paths ->
+                            resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, spec.evalFiles.keys)
+                        },
                         repoRoot = workdir,
                     ).task
                 } else {
@@ -4103,7 +4103,7 @@ class VpsWheelJobRunner(
             hiddenEvalEmitted = true
             // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
             // Hidden tests arrive with the job and overwrite whatever the agent wrote at those paths.
-            for ((path, content) in spec.evalFiles) runCatching { tools.writeFile(path, content) }
+            val hiddenWriteErrors = writeHiddenEvalFiles(tools, spec.evalFiles)
             val verifyCmd =
                 spec.evalVerifyCommand.ifBlank {
                     "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q"
@@ -4126,8 +4126,7 @@ class VpsWheelJobRunner(
                 }
             ctx.emit(
                 "eval_result",
-                JSONObject()
-                    .put("passed", verify.exitCode == 0)
+                hiddenEvalOutcome(verify.exitCode, hiddenWriteErrors.map { tools.redactSensitiveText(it, sensitiveValues) })
                     .put("stopReason", stopReason)
                     .put("verifyExit", verify.exitCode)
                     .put("changedFiles", tools.changedPaths().size)
@@ -6943,12 +6942,60 @@ class VpsWheelJobRunner(
     internal fun resolveFinalGradleTask(
         configuredTask: String,
         changedPaths: List<String>,
-    ): String =
-        if (configuredTask.trim() == DEFAULT_GRADLE_TASK) {
-            VpsLocalTools.resolveAffectedGradleTask(changedPaths, DEFAULT_GRADLE_TASK)
+        evalOnly: Boolean = false,
+        prompt: String = "",
+        hiddenPaths: Set<String> = emptySet(),
+    ): String {
+        val tasks = if (configuredTask.trim() == DEFAULT_GRADLE_TASK) {
+            VpsLocalTools.resolveAffectedGradleTask(changedPaths, DEFAULT_GRADLE_TASK, evalOnly)
         } else {
             configuredTask
         }
+        if (!evalOnly) return tasks
+        if (!tasks.trim().split(Regex("\\s+")).all { it.matches(Regex("[:A-Za-z0-9_.-]+")) } ||
+            !com.suarez.coder.vps.verify.GradleTestTaskPolicy.isTestTask(tasks)
+        ) return tasks
+        val tests = Regex("""(?<![A-Za-z0-9_])((?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Z][A-Za-z0-9_]*(?:Test|Tests)|Test[A-Z][A-Za-z0-9_]*))(?:\.(?:kt|java))?\b""")
+            .findAll(prompt)
+            .map { it.groupValues[1] }
+            .distinct()
+            .toList()
+        if (tests.isEmpty()) return tasks
+        val taskList = tasks.trim().split(Regex("\\s+"))
+        val testPaths = hiddenPaths + changedPaths
+        return taskList.joinToString(" ") { task ->
+            val module = task.substringBeforeLast(':').removePrefix(":")
+            val selected = if (taskList.size == 1) {
+                tests
+            } else {
+                tests.filter { test ->
+                    val name = test.substringAfterLast('.')
+                    val matchingPaths = testPaths.filter { path ->
+                        path.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.') == name
+                    }
+                    matchingPaths.isEmpty() || matchingPaths.any { it.replace('\\', '/').removePrefix("./").startsWith("$module/") }
+                }
+            }
+            task + selected.joinToString("") { " --tests $it" }
+        }
+    }
+
+    internal fun writeHiddenEvalFiles(tools: VpsLocalTools, files: Map<String, String>): List<String> =
+        files.mapNotNull { (path, content) ->
+            runCatching {
+                val file = tools.resolve(path)
+                require(file.relativeTo(tools.root.canonicalFile).invariantSeparatorsPath.split('/').none { it == ".git" }) {
+                    "Git metadata path is not allowed"
+                }
+                file.parentFile?.mkdirs()
+                file.writeText(content)
+            }.exceptionOrNull()?.let { "$path: ${it.message.orEmpty()}" }
+        }
+
+    internal fun hiddenEvalOutcome(verifyExit: Int, hiddenWriteErrors: List<String>): JSONObject =
+        JSONObject()
+            .put("passed", verifyExit == 0 && hiddenWriteErrors.isEmpty())
+            .put("hiddenWriteErrors", JSONArray(hiddenWriteErrors))
 
     private fun currentChangedPathsForFinalVerify(
         tools: VpsLocalTools,
