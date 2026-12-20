@@ -193,6 +193,11 @@ class VpsLocalTools(
     @Volatile
     var shellEnvironment: Map<String, String> = emptyMap()
 
+    /** Optional CodeGraph index for this worktree. Inert unless [com.suarez.coder.vps.codegraph.CodeGraphCli.startIndexInBackground] runs. */
+    val codeGraph: com.suarez.coder.vps.codegraph.CodeGraphCli by lazy {
+        com.suarez.coder.vps.codegraph.CodeGraphCli.create(root, envProvider)
+    }
+
     /**
      * `TMPDIR`, `TEMP` and `TMP` for `run_shell`: the worktree's `.tessera/tmp` directory, created on first use.
      * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks.

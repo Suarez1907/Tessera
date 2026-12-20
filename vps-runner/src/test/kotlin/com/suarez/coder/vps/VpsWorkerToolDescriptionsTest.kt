@@ -1,6 +1,8 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.codegraph.CodeGraphCli
 import org.json.JSONArray
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,10 +20,22 @@ class VpsWorkerToolDescriptionsTest {
 
     @Test
     fun schemaStaysUnderTheTokenBudget() {
-        val chars = VpsWheelJobRunner.workerToolDefinitions(readOnly = false) { null }.toString().length
-        // 5,299 characters before E7, 5,081 after. find_definition adds about 240; find_references adds about 330 more,
-        // so the schema is 5,813 characters. The budget went from 5,500 to 5,820 for that one tool.
+        // An invalid explicit binary path resolves to no codegraph, so this measures the schema without it.
+        val noCodeGraph: (String) -> String? = { if (it == CodeGraphCli.ENV_BIN) "/nonexistent/codegraph" else null }
+        val chars = VpsWheelJobRunner.workerToolDefinitions(readOnly = false, envProvider = noCodeGraph).toString().length
+        // 5,299 characters before E7, 5,081 after. find_definition adds about 240 and find_references about 330, so the
+        // schema is 5,813 characters without CodeGraph. The three codegraph_* tools are listed only when the codegraph
+        // binary is installed and add about 775 more.
         assertTrue("worker tool schema is $chars chars", chars <= 5_820)
+    }
+
+    @Test
+    fun codeGraphToolsAreListedOnlyWithTheBinary() {
+        assertEquals(emptyList<Any>(), VpsWheelJobRunner.codeGraphSchemas({ null }, onPath = { false }))
+        val names =
+            VpsWheelJobRunner.codeGraphSchemas({ null }, onPath = { it == "codegraph" })
+                .map { it.getJSONObject("function").getString("name") }
+        assertEquals(listOf("codegraph_explore", "codegraph_callers", "codegraph_impact"), names)
     }
 
     @Test
