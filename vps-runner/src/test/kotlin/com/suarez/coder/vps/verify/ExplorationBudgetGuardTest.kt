@@ -539,7 +539,7 @@ class ExplorationBudgetGuardTest {
                         repo = "Suarez1907/Tessera",
                         baseBranch = "main",
                         newBranch = "feat/p12d-e2e-guard",
-                        prompt = "Update src/A.kt and verify",
+                        prompt = "Update the A source file and verify",
                         enableCriticReview = false,
                         parallelSwarmEnabled = false,
                         bindings =

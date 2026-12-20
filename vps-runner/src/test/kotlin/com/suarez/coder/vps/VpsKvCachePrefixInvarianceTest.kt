@@ -107,7 +107,7 @@ class VpsKvCachePrefixInvarianceTest {
                 repo = "Suarez1907/Tessera",
                 baseBranch = "main",
                 newBranch = "feat/kv-prefix-invariance",
-                prompt = "A.kt incele ve raporla",
+                prompt = "A dosyasını incele ve raporla",
                 enableCriticReview = false,
                 bindings = listOf(binding("planner", "gemini-4-carbon"), binding("implementer", "qwen4-max")),
                 githubToken = "ghp_fixture_token_123456",

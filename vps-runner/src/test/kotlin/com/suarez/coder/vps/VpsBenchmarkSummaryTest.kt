@@ -209,7 +209,7 @@ class VpsBenchmarkSummaryTest {
             repo = "Suarez1907/Tessera",
             baseBranch = "main",
             newBranch = "feat/benchmark-ledger",
-            prompt = "Edit Sample.kt",
+            prompt = "Edit the sample source file",
             enableCriticReview = false,
             bindings =
                 listOf(
