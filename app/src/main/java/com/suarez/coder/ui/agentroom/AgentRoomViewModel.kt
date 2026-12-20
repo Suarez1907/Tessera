@@ -23,6 +23,7 @@ class AgentRoomViewModel(
 
     private var streamJob: Job? = null
     private var refreshJob: Job? = null
+    private var sendGeneration = 0
 
     init {
         refresh()
@@ -34,6 +35,7 @@ class AgentRoomViewModel(
         if (clean !in AGENT_ROOM_CHANNELS || clean == _state.value.selectedRoom) return
         streamJob?.cancel()
         refreshJob?.cancel()
+        sendGeneration++
         _state.update {
             it.copy(
                 selectedRoom = clean,
@@ -41,6 +43,7 @@ class AgentRoomViewModel(
                 loading = true,
                 connected = false,
                 connecting = false,
+                sending = false,
                 error = null,
             )
         }
@@ -107,6 +110,9 @@ class AgentRoomViewModel(
                             onError = { /* the outer loop performs the reconnect */ },
                             onConnected = {
                                 _state.update { it.copy(connected = true, connecting = false, error = null) }
+                                if (attempt > 0) {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { refresh() }
+                                }
                             },
                         )
                     } catch (ce: CancellationException) {
@@ -115,7 +121,13 @@ class AgentRoomViewModel(
                         _state.update { it.copy(error = friendlyError(t)) }
                     }
                     if (!isActive) break
-                    _state.update { it.copy(connecting = false, connected = false) }
+                    _state.update {
+                        it.copy(
+                            connecting = false,
+                            connected = false,
+                            error = it.error ?: "Canlı bağlantı kesildi. Yeniden bağlanılıyor.",
+                        )
+                    }
                     attempt = (attempt + 1).coerceAtMost(6)
                     delay((1_000L * (1L shl (attempt - 1))).coerceAtMost(30_000L))
                 }
@@ -131,17 +143,18 @@ class AgentRoomViewModel(
         val clean = body.trim()
         if (clean.isEmpty() || _state.value.sending) return
         val room = _state.value.selectedRoom
+        val generation = ++sendGeneration
+        _state.update { it.copy(sending = true, error = null) }
         viewModelScope.launch {
-            _state.update { it.copy(sending = true, error = null) }
             try {
                 val sent = client.sendMessage(room = room, sender = "Sen", body = clean)
-                acceptLiveMessage(room, sent)
+                if (sendGeneration == generation) acceptLiveMessage(room, sent)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                _state.update { it.copy(error = friendlyError(t)) }
+                _state.update { if (sendGeneration == generation) it.copy(error = friendlyError(t)) else it }
             } finally {
-                _state.update { it.copy(sending = false) }
+                _state.update { if (sendGeneration == generation) it.copy(sending = false) else it }
             }
         }
     }
@@ -155,8 +168,6 @@ class AgentRoomViewModel(
         _state.update {
             it.copy(
                 messages = mergeAgentRoomMessages(it.messages, listOf(message)),
-                connected = true,
-                connecting = false,
             )
         }
     }

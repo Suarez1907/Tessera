@@ -1,6 +1,10 @@
 package com.suarez.coder.execution
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -15,6 +19,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class ExecutionModesAndPersistentRunnerTest {
 
@@ -289,6 +294,36 @@ class ExecutionModesAndPersistentRunnerTest {
         assertEquals("nemotron-3-ultra-550b", critic.getString("model"))
         assertEquals("nvapi-critic-mem-only", critic.getString("apiKey"))
         assertTrue(critic.getBoolean("locked"))
+    }
+
+    @Test
+    fun createJobRejectsInvalidInputsBeforeSending() = runBlocking {
+        val client = PersistentVpsRunnerClient(server.url("/").toString())
+        val valid = PersistentVpsRunnerClient.CreateJobRequest("owner/repo", "main", "task")
+        for (request in listOf(
+            valid.copy(repo = " "),
+            valid.copy(baseBranch = ""),
+            valid.copy(prompt = " "),
+            valid.copy(maxBudgetUsd = Double.NaN),
+            valid.copy(maxBudgetUsd = -1.0),
+        )) {
+            try {
+                client.createJob(request)
+                throw AssertionError("Expected validation failure")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        assertEquals(0, server.requestCount)
+        assertTrue(PersistentVpsRunnerClient.JobSummary("job", status = "failed").isTerminalState)
+    }
+
+    @Test
+    fun cancellingBlockedSseClosesCallPromptly() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val client = PersistentVpsRunnerClient(server.url("/").toString(), http = OkHttpClient())
+        val job = launch(Dispatchers.IO) { client.streamEvents("job", onEvent = {}) }
+        assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        withTimeout(2_000) { job.cancelAndJoin() }
     }
 
     @Test

@@ -1853,12 +1853,14 @@ fun ChatViewModel.controlActiveVpsJob(action: PersistentVpsRunnerClient.JobContr
     if (targetUrl.isBlank()) return
     viewModelScope.launch(Dispatchers.IO) {
         val client = buildPersistentRunnerClient(targetUrl)
-        val res = runCatching { client.control(targetJobId, action) }.getOrNull()
-        if (action == PersistentVpsRunnerClient.JobControlAction.CANCEL) {
-            sessionStore.clearVpsJob(sid)
-            vpsJobStreams.remove(sid)?.cancel()
-        }
-        viewModelScope.launch(Dispatchers.Main.immediate) {
+        val result = runCatchingCancellable { client.control(targetJobId, action) }
+        val res = result.getOrNull()
+        viewModelScope.launch(Dispatchers.Main.immediate) updateUi@{
+            if (sid != currentSessionId || activeVpsJobId != targetJobId) return@updateUi
+            if (res?.ok != true) {
+                runError = "VPS komutu gönderilemedi${res?.code?.let { " (HTTP $it)" }.orEmpty()}."
+                return@updateUi
+            }
             when (action) {
                 PersistentVpsRunnerClient.JobControlAction.PAUSE -> {
                     if (res?.ok == true) activeVpsJobPaused = true
@@ -1869,12 +1871,7 @@ fun ChatViewModel.controlActiveVpsJob(action: PersistentVpsRunnerClient.JobContr
                 }
 
                 PersistentVpsRunnerClient.JobControlAction.CANCEL -> {
-                    if (sid == currentSessionId) {
-                        activeVpsJobId = null
-                        activeVpsJobPaused = false
-                        running = false
-                        status = null
-                    }
+                    status = "VPS iptali bekleniyor…"
                 }
             }
         }
