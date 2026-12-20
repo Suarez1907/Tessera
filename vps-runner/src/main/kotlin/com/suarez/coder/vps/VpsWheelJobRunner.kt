@@ -71,6 +71,8 @@ import com.suarez.coder.vps.tools.OptInWorkerTools
 import com.suarez.coder.vps.verify.BlindEditPolicy
 import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
+import com.suarez.coder.vps.verify.GradleTestTaskPolicy
+import com.suarez.coder.vps.verify.PromptTestTargets
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.TestFailureClassifier
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
@@ -3054,9 +3056,16 @@ class VpsWheelJobRunner(
                     .put("message", "Doğrulama · $finalGradleTask (tur $turn)"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
+            // The tests the prompt names run first, on their own: a failure there is the verdict, the module suite is skipped.
+            val namedTests = PromptTestTargets.extract(spec.prompt)
+            val namedTestsGradle =
+                GradleTestTaskPolicy.testTaskOf(finalGradleTask)
+                    ?.takeIf { hasGradle && godot == null && namedTests.classes.isNotEmpty() }
+                    ?.let { tools.runGradle(it, extraArgs = namedTests.gradleTestArgs()) }
             val rawGradle =
                 when {
                     godot != null -> runGodotChecks(godot)
+                    namedTestsGradle != null && namedTestsGradle.exitCode != 0 -> namedTestsGradle
                     hasGradle -> tools.runGradle(finalGradleTask)
                     else -> VpsLocalTools.GradleResult(0, "")
                 }
@@ -7037,7 +7046,9 @@ class VpsWheelJobRunner(
             if (starterPack.isNotBlank()) appendLine(starterPack)
             if (autoPrefetchBlock.isNotBlank()) appendLine(autoPrefetchBlock)
             if (atomicPlanBlock.isNotBlank()) appendLine(atomicPlanBlock.take(3_000))
-            if (!spec.readOnly && isBugFixTask(spec.prompt)) appendLine(TEST_FIRST_DIRECTIVE)
+            val namedTests = PromptTestTargets.extract(spec.prompt)
+            if (!namedTests.isEmpty) appendLine(namedTestsDirective(namedTests))
+            else if (testFirstApplies(spec.prompt, spec.readOnly)) appendLine(TEST_FIRST_DIRECTIVE)
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
             if (repoRulesBlock.isNotBlank()) appendLine(repoRulesBlock)
@@ -7145,14 +7156,29 @@ class VpsWheelJobRunner(
          */
         const val MIN_READ_WINDOW_LINES = 120
 
+        // Verb forms only: the bare noun "hata" ("error") appears in most Turkish task texts and is not a fix request.
         private val BUG_FIX_WORDS =
             Regex(
-                "(?U)\\b(hata(yı|ları|sı)?|bug|fix|düzelt\\w*|çök\\w*|crash\\w*|regresyon|regression|yanlış|bozul\\w*)\\b",
+                "(?U)\\b(hata\\w*\\s+gider\\w*|düzelt\\w*|fix(es|ed|ing)?|bugs?|buglar\\w*|çök\\w*|crash\\w*|regresyon|regression|yanlış|bozul\\w*)\\b",
                 setOf(RegexOption.IGNORE_CASE),
             )
 
         /** A task that asks to fix behaviour (not to add a feature or a release). */
         internal fun isBugFixTask(prompt: String): Boolean = BUG_FIX_WORDS.containsMatchIn(prompt.take(4_000))
+
+        /**
+         * TEST_FIRST asks the worker to invent a test for a fix. When the prompt already names the tests, the worker is
+         * told to write exactly those instead (see [namedTestsDirective]), so TEST_FIRST does not apply.
+         */
+        internal fun testFirstApplies(
+            prompt: String,
+            readOnly: Boolean,
+        ): Boolean = !readOnly && PromptTestTargets.extract(prompt).isEmpty && isBugFixTask(prompt)
+
+        internal fun namedTestsDirective(targets: PromptTestTargets.Targets): String {
+            val names = (targets.classes + targets.methods + targets.files).joinToString(", ")
+            return "Bu testlerle puanlanacaksın: $names. Aynı ad ve yolla oluştur, beklenen genel API'ye uy."
+        }
 
         /**
          * A fix is only proven by a test that failed before it. It also lets the local test run catch a wrong fix, so the
