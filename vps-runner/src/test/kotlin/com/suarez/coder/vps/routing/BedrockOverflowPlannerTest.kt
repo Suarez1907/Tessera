@@ -40,33 +40,35 @@ class BedrockOverflowPlannerTest {
     @Test
     fun strictPriorityOrder() {
         assertEquals(
-            listOf("DeepSeek-V4.1-Flash", "deepseek.v3.2", "qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0"),
+            listOf("DeepSeek-V4.1-Flash", "qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0"),
             plan().map { it.model },
         )
     }
 
     @Test
-    fun deepseekV32IsFirstBedrockCandidate() {
-        // Without the Azure second deployment, deepseek.v3.2 is the first overflow candidate of all.
+    fun bedrockModelsPricierThanThePrimaryAreLeftOut() {
+        // X5: deepseek.v3.2 lists at about twice DeepSeek-V4.1-Flash, so it never becomes an overflow candidate.
         val models = plan(configured = listOf(primary, grok)).map { it.model }
-        assertEquals("deepseek.v3.2", models.first())
-        assertEquals(listOf("deepseek.v3.2", "qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0"), models)
-        assertEquals("deepseek.v3.2", BedrockOverflowPlanner.BEDROCK_ALLOWLIST.first())
+        assertEquals(listOf("qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0"), models)
+        assertFalse(BedrockOverflowPlanner.notPricierThanPrimary(primary.model, "deepseek.v3.2"))
+        assertTrue(BedrockOverflowPlanner.notPricierThanPrimary(primary.model, "qwen.qwen3-coder-next"))
+        // An unpriced model counts as pricier.
+        assertFalse(BedrockOverflowPlanner.notPricierThanPrimary(primary.model, "unknown.model-x"))
     }
 
     @Test
-    fun deepseekV32IsChosenFirstOn429() {
+    fun cheapestEligibleBedrockModelIsChosenFirstOn429() {
         val scheduler = ModelRateBudgetScheduler(clockMs = { 1_000_000L })
         val chain = plan(configured = listOf(primary, grok)) + grok
         scheduler.recordFailure(primary.provider, primary.model, 429)
-        assertEquals("deepseek.v3.2", scheduler.selectCandidate(primary, chain, 1000).binding.model)
+        assertEquals("qwen.qwen3-coder-next", scheduler.selectCandidate(primary, chain, 1000).binding.model)
     }
 
     @Test
     fun onlyConfiguredEndpointsAreIncluded() {
         assertEquals(listOf("DeepSeek-V4.1-Flash"), plan(env = emptyMap()).map { it.model })
         assertEquals(
-            BedrockOverflowPlanner.BEDROCK_ALLOWLIST,
+            listOf("qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0"),
             plan(configured = listOf(primary, grok)).map { it.model },
         )
         assertTrue(plan(configured = listOf(primary), env = emptyMap()).isEmpty())
@@ -90,14 +92,14 @@ class BedrockOverflowPlannerTest {
                 expensive.map { VpsModelBinding("escalation", "aws_bedrock", it, "https://b/openai/v1", "bk") }
         val models = plan(configured = configured).map { it.model }
         assertTrue(models.none { it in expensive })
-        assertEquals(BedrockOverflowPlanner.BEDROCK_ALLOWLIST, models)
+        assertEquals(listOf("qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0"), models)
     }
 
     @Test
     fun budgetGateDropsRejectedModels() {
-        val models = plan(gate = { it != "deepseek.v3.2" }).map { it.model }
-        assertFalse("deepseek.v3.2" in models)
-        assertEquals(4 - 1, models.size)
+        val models = plan(gate = { it != "qwen.qwen3-coder-next" }).map { it.model }
+        assertFalse("qwen.qwen3-coder-next" in models)
+        assertEquals(listOf("DeepSeek-V4.1-Flash", "openai.gpt-oss-120b-1:0"), models)
     }
 
     @Test
@@ -131,7 +133,7 @@ class BedrockOverflowPlannerTest {
         }
         assertEquals(
             listOf(
-                "DeepSeek-V4.1-Flash", "deepseek.v3.2", "qwen.qwen3-coder-next",
+                "DeepSeek-V4.1-Flash", "qwen.qwen3-coder-next",
                 "openai.gpt-oss-120b-1:0", "grok-4-1-fast-reasoning",
             ),
             visited,
@@ -143,13 +145,12 @@ class BedrockOverflowPlannerTest {
         var now = 0L
         val scheduler = ModelRateBudgetScheduler(clockMs = { now })
         val chain = plan() + grok
-        // Primary and Azure second are rate limited; deepseek.v3.2 then errors out (e.g. HTTP 500 / network) and enters cooldown.
+        // Primary and Azure second are rate limited; qwen.qwen3-coder-next then errors out (e.g. HTTP 500 / network).
         scheduler.recordFailure(primary.provider, primary.model, 429)
         scheduler.recordFailure(azureSecond.provider, azureSecond.model, 429)
-        scheduler.recordTimeoutFailure("aws_bedrock", "deepseek.v3.2", BedrockOverflowPlanner.ERROR_COOLDOWN_SEC)
-        assertEquals("qwen.qwen3-coder-next", scheduler.selectCandidate(primary, chain, 1000).binding.model)
-        // Every Bedrock model cooling down: falls to the existing grok path.
         scheduler.recordTimeoutFailure("aws_bedrock", "qwen.qwen3-coder-next", BedrockOverflowPlanner.ERROR_COOLDOWN_SEC)
+        assertEquals("openai.gpt-oss-120b-1:0", scheduler.selectCandidate(primary, chain, 1000).binding.model)
+        // Every Bedrock model cooling down: falls to the existing grok path.
         scheduler.recordTimeoutFailure("aws_bedrock", "openai.gpt-oss-120b-1:0", BedrockOverflowPlanner.ERROR_COOLDOWN_SEC)
         assertEquals("grok-4-1-fast-reasoning", scheduler.selectCandidate(primary, chain, 1000).binding.model)
         // Cooldown is short: after it ends and the primary recovers, the primary is used again.
