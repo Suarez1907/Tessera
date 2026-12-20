@@ -6,6 +6,25 @@ import org.junit.Test
 
 class ToolLatencySummaryTest {
     @Test
+    fun distinctToolNamesAreBoundedWithoutLosingCountsOrCrossingJobs() {
+        val first = ToolLatencySummary()
+        repeat(ToolLatencySummary.MAX_TRACKED_TOOLS * 3) {
+            first.recordToolCall("tool-$it", 1, it % 2 == 0)
+        }
+        assertEquals(ToolLatencySummary.MAX_TRACKED_TOOLS, first.stats().size)
+        assertEquals(ToolLatencySummary.MAX_TRACKED_TOOLS * 3, first.toJson().getInt("totalCalls"))
+        assertEquals(ToolLatencySummary.MAX_TRACKED_TOOLS * 3 / 2, first.toJson().getInt("totalErrors"))
+        assertEquals(0, ToolLatencySummary().toJson().getInt("totalCalls"))
+    }
+
+    @Test
+    fun cachePercentageDoesNotOverflowDuringMultiplication() {
+        val summary = ToolLatencySummary()
+        summary.recordLlmUsage(Long.MAX_VALUE, Long.MAX_VALUE / 2)
+        assertEquals(50, summary.cacheHitPct)
+    }
+
+    @Test
     fun aggregatesCallsTotalsAndMaxPerTool() {
         val s = ToolLatencySummary()
         s.recordToolCall("read_file", 40, false)

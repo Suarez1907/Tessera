@@ -1,0 +1,38 @@
+package com.suarez.coder.vps
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal object VpsOutputRedactor {
+    private val authHeader = Regex("(?i)\\bbearer\\s+[^\\s,;\"']+")
+    private val assignment = Regex("(?i)\\b(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;\"']+")
+    private val absolutePath = Regex("(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+")
+    private val windowsPath = Regex("(?i)\\b[A-Z]:\\\\(?:[^\\s\\\\\"']+\\\\)*[^\\s\\\\\"']+")
+    private val secretKey = Regex("(?i)^(authorization|api[_-]?key|.*token|password|secret)$")
+
+    fun text(value: String, secrets: Collection<String> = emptyList()): String {
+        var result = VpsLocalTools.redactShellOutput(value, secrets.filter { it.isNotBlank() })
+        result = authHeader.replace(result, "[redacted]")
+        result = assignment.replace(result, "$1=[redacted]")
+        result = absolutePath.replace(result, "[path]")
+        return windowsPath.replace(result, "[path]")
+    }
+
+    fun json(value: JSONObject, secrets: Collection<String>): JSONObject {
+        val result = JSONObject()
+        for (key in value.keySet()) {
+            result.put(key, if (secretKey.matches(key)) "[redacted]" else clean(value.opt(key), secrets))
+        }
+        return result
+    }
+
+    private fun clean(value: Any?, secrets: Collection<String>): Any =
+        when (value) {
+            is JSONObject -> json(value, secrets)
+            is JSONArray -> JSONArray().also { out ->
+                for (i in 0 until value.length()) out.put(clean(value.opt(i), secrets))
+            }
+            is String -> text(value, secrets)
+            else -> value ?: JSONObject.NULL
+        }
+}

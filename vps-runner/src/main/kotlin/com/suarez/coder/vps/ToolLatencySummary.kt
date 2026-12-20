@@ -50,10 +50,11 @@ class ToolLatencySummary {
         durationMs: Long,
         isError: Boolean,
     ) {
-        val name = tool.trim().ifBlank { "unknown" }
+        val name = tool.trim().take(MAX_TOOL_NAME_CHARS).ifBlank { "unknown" }
         val ms = durationMs.coerceAtLeast(0L)
         synchronized(lock) {
-            val acc = byTool.getOrPut(name) { Acc() }
+            val bucket = if (name in byTool || byTool.size < MAX_TRACKED_TOOLS - 1) name else OTHER_TOOL
+            val acc = byTool.getOrPut(bucket) { Acc() }
             acc.calls++
             if (isError) acc.errors++
             acc.totalMs += ms
@@ -80,7 +81,7 @@ class ToolLatencySummary {
     val cacheHitPct: Int
         get() =
             synchronized(lock) {
-                if (inputTokens > 0L) ((cachedTokens * 100L) / inputTokens).toInt().coerceIn(0, 100) else 0
+                if (inputTokens > 0L) (cachedTokens.toDouble() * 100.0 / inputTokens).toInt().coerceIn(0, 100) else 0
             }
 
     /** Per-tool stats, slowest total time first; ties broken by tool name for deterministic output. */
@@ -89,12 +90,12 @@ class ToolLatencySummary {
             byTool.map { (name, a) -> ToolStat(name, a.calls, a.errors, a.totalMs, a.maxMs) }
         }.sortedWith(compareByDescending<ToolStat> { it.totalMs }.thenBy { it.tool })
 
-    fun toJson(): JSONObject {
+    fun toJson(): JSONObject = synchronized(lock) {
         val all = stats()
         val tools = JSONArray()
         all.take(MAX_TOOLS_IN_JSON).forEach { tools.put(it.toJson()) }
         val (inTok, cached, llm) = synchronized(lock) { Triple(inputTokens, cachedTokens, llmCalls) }
-        return JSONObject()
+        JSONObject()
             .put("totalCalls", all.sumOf { it.calls })
             .put("totalErrors", all.sumOf { it.errors })
             .put("totalMs", all.sumOf { it.totalMs })
@@ -123,6 +124,9 @@ class ToolLatencySummary {
     companion object {
         const val MAX_TOOLS_IN_JSON = 20
         const val MAX_TOOLS_IN_TEXT = 5
+        const val MAX_TRACKED_TOOLS = 64
+        const val MAX_TOOL_NAME_CHARS = 100
+        const val OTHER_TOOL = "[other]"
 
         fun formatMs(ms: Long): String = if (ms < 1_000L) "${ms}ms" else String.format(Locale.ROOT, "%.1fs", ms / 1000.0)
 

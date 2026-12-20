@@ -72,6 +72,18 @@ class VpsHttpServerHardeningTest {
         client.newCall(req).execute().use { resp ->
             return resp.code to (resp.body?.string() ?: "")
         }
+
+        @Test
+        fun unknownEndpointsDoNotReflectPaths() {
+            val s = startServer(object : VpsJobEngine {
+                override suspend fun run(ctx: VpsJobContext) {}
+            })
+            for (path in listOf("/v2/jobs/private-sentinel/unrecognized", "/v2/chat/sessions/private-sentinel/unknown")) {
+                val (code, body) = get(s, path)
+                assertEquals(404, code)
+                assertFalse(body.contains("private-sentinel"))
+            }
+        }
     }
 
     @Test
