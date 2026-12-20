@@ -35,6 +35,7 @@ class VpsBenchmarkSummaryTest {
     private lateinit var tempRoot: File
     private val rawQueue = ConcurrentLinkedQueue<String>()
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -46,6 +47,7 @@ class VpsBenchmarkSummaryTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     requests += request
                     val body = rawQueue.poll() ?: responseJson("Done", 0L, 0L, 0L)
+                    writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
                     return MockResponse().setResponseCode(200).setBody(body)
                 }
             }
@@ -231,7 +233,7 @@ class VpsBenchmarkSummaryTest {
                 dir.mkdirs()
                 VpsLocalTools(
                     root = dir,
-                    commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),
                     envProvider = { null },

@@ -2,6 +2,7 @@ package com.suarez.coder.vps.verify
 
 import com.suarez.coder.vps.ToolOutputBudget
 import com.suarez.coder.vps.VpsAdversarialReviewer
+import com.suarez.coder.vps.FakeWorkerChanges
 import com.suarez.coder.vps.VpsJobContext
 import com.suarez.coder.vps.VpsJobRegistry
 import com.suarez.coder.vps.VpsJobSpec
@@ -24,9 +25,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 class ExplorationBudgetGuardTest {
+    private val writtenPaths = CopyOnWriteArrayList<String>()
     @get:Rule
     val tempFolder = TemporaryFolder()
 
@@ -638,9 +641,7 @@ class ExplorationBudgetGuardTest {
                             VpsLocalTools.CommandResult(0, "abc1234\n")
                         }
 
-                        else -> {
-                            VpsLocalTools.CommandResult(0, "")
-                        }
+                        else -> FakeWorkerChanges.commandResult(cmd, writtenPaths)
                     }
                 },
             gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL in 1s") },
@@ -648,11 +649,14 @@ class ExplorationBudgetGuardTest {
 
     private fun queueDispatcher(responses: ArrayDeque<String>): Dispatcher =
         object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse =
-                MockResponse()
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = responses.removeFirstOrNull() ?: textResponse("Done.")
+                writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
+                return MockResponse()
                     .setResponseCode(200)
                     .setHeader("Content-Type", "application/json")
-                    .setBody(responses.removeFirstOrNull() ?: textResponse("Done."))
+                    .setBody(body)
+            }
         }
 
     private fun draftPrDispatcher(): Dispatcher =

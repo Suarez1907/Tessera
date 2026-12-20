@@ -18,6 +18,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
@@ -30,6 +31,7 @@ class VpsKvCachePrefixInvarianceTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -37,10 +39,11 @@ class VpsKvCachePrefixInvarianceTest {
         llm = MockWebServer()
         llm.dispatcher =
             object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse =
-                    MockResponse().setResponseCode(200).setBody(
-                        rawLlmQueue.poll() ?: """{"choices":[{"message":{"content":"{\"summary\":\"x\",\"done\":true,\"actions\":[]}"}}]}""",
-                    )
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val body = rawLlmQueue.poll() ?: """{"choices":[{"message":{"content":"{\"summary\":\"x\",\"done\":true,\"actions\":[]}"}}]}"""
+                    writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
+                    return MockResponse().setResponseCode(200).setBody(body)
+                }
             }
         llm.start()
         github = MockWebServer()
@@ -99,10 +102,18 @@ class VpsKvCachePrefixInvarianceTest {
         File(workdir, "A.kt").writeText("package a\nfun a() = 1\n")
 
         rawLlmQueue += textResponse("Plan: A.kt incele.", 1_000, 0)
-        // 9 tool turu (list_files loop-breaker tetiklemez) + 1 bitiş metni turu = 10 işçi turu.
-        for (turn in 1..9) {
+        // 8 list_files turu (loop-breaker tetiklemez) + 1 write_file turu + 1 bitiş metni turu = 10 işçi turu.
+        // The write gives the job a real git change; without one the worker never counts as finished.
+        for (turn in 1..8) {
             rawLlmQueue += toolCallResponse("call_$turn", "list_files", """{"path":"."}""", 2_000L + turn * 200, 1_800L + turn * 180)
         }
+        rawLlmQueue += toolCallResponse(
+            "call_9",
+            "write_file",
+            JSONObject().put("path", "Ozet.kt").put("content", "package a\nfun ozet() = 1\n").toString(),
+            2_000L + 9 * 200,
+            1_800L + 9 * 180,
+        )
         rawLlmQueue += textResponse("İnceleme tamamlandı.", 4_000, 3_600)
 
         val spec =
@@ -123,7 +134,7 @@ class VpsKvCachePrefixInvarianceTest {
                 toolsFactory = { _, dir ->
                     VpsLocalTools(
                         root = dir,
-                        commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                        commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                         gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                         githubApiBase = github.url("/").toString().trimEnd('/'),
                         envProvider = { null },

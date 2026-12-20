@@ -24,6 +24,7 @@ class StickyRouteRecordingTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val models = CopyOnWriteArrayList<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -49,6 +50,7 @@ class StickyRouteRecordingTest {
                                         .put("content", "package demo\nfun hello() = \"hi\"\n"),
                                 ),
                             ).toString()
+                    writtenPaths += FakeWorkerChanges.writtenPaths(content)
                     val reply = JSONObject()
                         .put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
                         .put("usage", JSONObject().put("prompt_tokens", 1000).put("completion_tokens", 100))
@@ -76,7 +78,7 @@ class StickyRouteRecordingTest {
         val tools = { dir: File ->
             VpsLocalTools(
                 root = dir,
-                commandRunner = VpsLocalTools.CommandRunner { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                commandRunner = VpsLocalTools.CommandRunner { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                 gradleRunner = { _: String -> VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                 githubApiBase = github.url("/").toString().trimEnd('/'),
                 envProvider = { null },

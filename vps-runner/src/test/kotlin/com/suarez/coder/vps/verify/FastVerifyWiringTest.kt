@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.verify
 
+import com.suarez.coder.vps.FakeWorkerChanges
 import com.suarez.coder.vps.VpsJobContext
 import com.suarez.coder.vps.VpsJobRegistry
 import com.suarez.coder.vps.VpsJobSpec
@@ -24,6 +25,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 class FastVerifyWiringTest {
+    private val writtenPaths = CopyOnWriteArrayList<String>()
     @get:Rule
     val tempFolder = TemporaryFolder()
 
@@ -278,11 +280,14 @@ class FastVerifyWiringTest {
                 )
             llm.dispatcher =
                 object : Dispatcher() {
-                    override fun dispatch(request: RecordedRequest): MockResponse =
-                        MockResponse()
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val body = responses.removeFirstOrNull() ?: textResponse("Done.")
+                        writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
+                        return MockResponse()
                             .setResponseCode(200)
                             .setHeader("Content-Type", "application/json")
-                            .setBody(responses.removeFirstOrNull() ?: textResponse("Done."))
+                            .setBody(body)
+                    }
                 }
             github.dispatcher =
                 object : Dispatcher() {
@@ -430,7 +435,7 @@ class FastVerifyWiringTest {
                     }
 
                     cmd.take(2) == listOf("git", "rev-parse") -> VpsLocalTools.CommandResult(0, "abc1234\n")
-                    else -> VpsLocalTools.CommandResult(0, "")
+                    else -> FakeWorkerChanges.commandResult(cmd, writtenPaths)
                 }
             }
         return VpsLocalTools(

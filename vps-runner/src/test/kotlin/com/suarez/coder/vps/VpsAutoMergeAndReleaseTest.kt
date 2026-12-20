@@ -34,6 +34,7 @@ class VpsAutoMergeAndReleaseTest {
     private lateinit var github: MockWebServer
     private lateinit var llm: MockWebServer
     private var httpServer: VpsHttpServer? = null
+    private val writtenPaths = CopyOnWriteArrayList<String>()
     private val client =
         OkHttpClient
             .Builder()
@@ -50,8 +51,12 @@ class VpsAutoMergeAndReleaseTest {
         llm = MockWebServer()
         llm.dispatcher =
             object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse =
-                    MockResponse().setResponseCode(200).setBody(chatCompletion("""{"summary":"ok","done":true,"actions":[]}"""))
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val content =
+                        """{"summary":"ok","done":true,"actions":[{"tool":"write_file","path":"Hello.kt","content":"package demo\nfun hello() = \"ok\"\n"}]}"""
+                    writtenPaths += FakeWorkerChanges.writtenPaths(content)
+                    return MockResponse().setResponseCode(200).setBody(chatCompletion(content))
+                }
             }
         llm.start()
     }
@@ -456,6 +461,9 @@ class VpsAutoMergeAndReleaseTest {
         val runner =
             VpsLocalTools.CommandRunner { args, _ ->
                 gitLog += args
+                if (args.contains("diff") && !args.contains("--stat")) {
+                    return@CommandRunner FakeWorkerChanges.commandResult(args, writtenPaths)
+                }
                 val out =
                     when {
                         args.contains("rev-parse") && args.contains("HEAD") -> "abc1234\n"

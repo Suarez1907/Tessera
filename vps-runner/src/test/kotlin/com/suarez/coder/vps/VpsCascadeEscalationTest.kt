@@ -23,6 +23,7 @@ class VpsCascadeEscalationTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val models = CopyOnWriteArrayList<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
     private val gradleCalls = AtomicInteger(0)
     private val turn = AtomicInteger(0)
 
@@ -47,6 +48,7 @@ class VpsCascadeEscalationTest {
                                         .put("content", "package demo\nfun hello() = \"$n\"\n"),
                                 ),
                             ).toString()
+                    writtenPaths += FakeWorkerChanges.writtenPaths(content)
                     val reply = JSONObject().put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
                     return MockResponse().setResponseCode(200).setBody(reply.toString())
                 }
@@ -72,7 +74,7 @@ class VpsCascadeEscalationTest {
         val tools = { dir: File ->
             VpsLocalTools(
                 root = dir,
-                commandRunner = VpsLocalTools.CommandRunner { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                commandRunner = VpsLocalTools.CommandRunner { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                 gradleRunner = { _: String ->
                     if (gradleCalls.getAndIncrement() < failuresBeforeGreen) fail else VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL")
                 },

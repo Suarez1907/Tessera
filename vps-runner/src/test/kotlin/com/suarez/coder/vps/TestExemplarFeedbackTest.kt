@@ -23,6 +23,7 @@ class TestExemplarFeedbackTest {
     private lateinit var tempRoot: File
     private val bodies = CopyOnWriteArrayList<String>()
     private val gradleCalls = AtomicInteger(0)
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -41,6 +42,7 @@ class TestExemplarFeedbackTest {
                                 .put("content", "package d\nimport org.junit.Test\nclass NewWidgetTest {\n    @Test\n    fun b() { Widget(colour = 2) }\n}\n"),
                         )
                     val content = JSONObject().put("summary", "ok").put("done", true).put("actions", actions).toString()
+                    writtenPaths += FakeWorkerChanges.writtenPaths(content)
                     val reply = JSONObject().put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
                     return MockResponse().setResponseCode(200).setBody(reply.toString())
                 }
@@ -70,7 +72,7 @@ class TestExemplarFeedbackTest {
         val tools = { dir: File ->
             VpsLocalTools(
                 root = dir,
-                commandRunner = VpsLocalTools.CommandRunner { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                commandRunner = VpsLocalTools.CommandRunner { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                 gradleRunner = { _: String ->
                     if (gradleCalls.getAndIncrement() == 0) VpsLocalTools.GradleResult(1, compileError) else VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL")
                 },

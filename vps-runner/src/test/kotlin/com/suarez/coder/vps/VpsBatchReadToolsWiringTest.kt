@@ -17,6 +17,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,6 +30,7 @@ class VpsBatchReadToolsWiringTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -40,11 +42,14 @@ class VpsBatchReadToolsWiringTest {
                     val body =
                         rawLlmQueue.poll()
                             ?: textResponse("beklenmeyen çağrı")
+                    writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
                     return MockResponse().setResponseCode(200).setBody(body)
                 }
             }
         llm.start()
         github = MockWebServer()
+        // The job now finishes with a real change, so it opens a draft PR.
+        github.enqueue(MockResponse().setResponseCode(201).setBody("""{"number":9,"html_url":"https://github.com/o/r/pull/9","draft":true}"""))
         github.start()
     }
 
@@ -109,11 +114,16 @@ class VpsBatchReadToolsWiringTest {
     private fun localTools(workdir: File) =
         VpsLocalTools(
             root = workdir,
-            commandRunner = VpsLocalTools.CommandRunner { _, _ -> VpsLocalTools.CommandResult(0, "") },
+            commandRunner = VpsLocalTools.CommandRunner { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
             gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
             githubApiBase = github.url("/").toString().trimEnd('/'),
             envProvider = { null },
         )
+
+    /** A write_file call in the same turn as the reads, so each job really changes a file. */
+    private fun writeCall(id: String, path: String): Triple<String, String, String> {
+        return Triple(id, "write_file", JSONObject().put("path", path).put("content", "package w\nval w = 1\n").toString())
+    }
 
     private fun runner(
         tools: VpsLocalTools,
@@ -162,6 +172,7 @@ class VpsBatchReadToolsWiringTest {
                         """{"files":["A.kt",{"path":"missing.kt"},{"path":"B.kt","start_line":1,"end_line":1}]}""",
                     ),
                     Triple("call_2", "batch_grep", """{"queries":["markerA","nothere"]}"""),
+                    writeCall("call_3", "Rapor.kt"),
                 )
             rawLlmQueue += textResponse("Bağlam toplandı.")
 
@@ -200,7 +211,7 @@ class VpsBatchReadToolsWiringTest {
             File(workdir, "B.kt").writeText("package b\nval b = 2\n")
 
             rawLlmQueue += textResponse("Plan.")
-            rawLlmQueue += multiToolCallResponse(Triple("t1", "batch_read_files", """{"files":["A.kt","A.kt","B.kt"]}"""))
+            rawLlmQueue += multiToolCallResponse(Triple("t1", "batch_read_files", """{"files":["A.kt","A.kt","B.kt"]}"""), writeCall("t3", "Rapor.kt"))
             rawLlmQueue += multiToolCallResponse(Triple("t2", "batch_read_files", """{"files":["B.kt","A.kt"]}"""))
             rawLlmQueue += textResponse("Bitti.")
 
@@ -230,7 +241,7 @@ class VpsBatchReadToolsWiringTest {
             listOf("A", "B", "C", "D").forEach { File(workdir, "$it.kt").writeText("package p$it\nval v$it = 1\n") }
 
             rawLlmQueue += textResponse("Plan.")
-            rawLlmQueue += multiToolCallResponse(Triple("t1", "batch_read_files", """{"files":["A.kt","B.kt","C.kt","D.kt"]}"""))
+            rawLlmQueue += multiToolCallResponse(Triple("t1", "batch_read_files", """{"files":["A.kt","B.kt","C.kt","D.kt"]}"""), writeCall("t2", "Rapor.kt"))
             rawLlmQueue += textResponse("Bitti.")
 
             val registry = VpsJobRegistry()

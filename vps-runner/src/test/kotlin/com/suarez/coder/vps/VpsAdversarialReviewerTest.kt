@@ -681,7 +681,8 @@ class VpsAdversarialReviewerTest {
                             args.any { it.startsWith("main...HEAD") } || args.contains("diff") -> diffText
                             else -> ""
                         }
-                        val exitCode = if (diffCommandFailure && args.getOrNull(1) == "diff") 1 else 0
+                        // Only the full-diff collection fails here; the changed-file listing still reports the write.
+                        val exitCode = if (diffCommandFailure && args.getOrNull(1) == "diff" && !args.contains("--name-only")) 1 else 0
                         VpsLocalTools.CommandResult(exitCode, output)
                     },
                     gradleRunner = { _ ->

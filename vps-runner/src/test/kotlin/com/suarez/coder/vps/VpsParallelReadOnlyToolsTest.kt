@@ -16,6 +16,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -29,6 +30,7 @@ class VpsParallelReadOnlyToolsTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -37,7 +39,7 @@ class VpsParallelReadOnlyToolsTest {
         llm.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    val body =
+                    val reply =
                         rawLlmQueue.poll()
                             ?: JSONObject()
                                 .put(
@@ -49,7 +51,8 @@ class VpsParallelReadOnlyToolsTest {
                                         ),
                                     ),
                                 ).toString()
-                    return MockResponse().setResponseCode(200).setBody(body)
+                    writtenPaths += FakeWorkerChanges.toolCallWritePaths(reply)
+                    return MockResponse().setResponseCode(200).setBody(reply)
                 }
             }
         llm.start()
@@ -205,7 +208,7 @@ class VpsParallelReadOnlyToolsTest {
                                 active.decrementAndGet()
                                 probeEnds.incrementAndGet()
                             }
-                            VpsLocalTools.CommandResult(0, "")
+                            FakeWorkerChanges.commandResult(args, writtenPaths)
                         },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),
@@ -297,19 +300,22 @@ class VpsParallelReadOnlyToolsTest {
             val tools =
                 VpsLocalTools(
                     root = workdir,
-                    commandRunner = VpsLocalTools.CommandRunner { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                    commandRunner = VpsLocalTools.CommandRunner { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                     gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                     githubApiBase = github.url("/").toString().trimEnd('/'),
                     envProvider = { null },
                 )
 
-            fun readBatch(prefix: String): String =
+            fun readBatch(prefix: String, extraCall: Triple<String, String, String>? = null): String =
                 multiToolCallResponse(
-                    *files.mapIndexed { i, p -> Triple("${prefix}_$i", "read_file", """{"path":"$p"}""") }.toTypedArray(),
+                    // The extra write goes first so the 8 parallel reads stay the last 8 tool replies of the turn.
+                    *(listOfNotNull(extraCall) + files.mapIndexed { i, p -> Triple("${prefix}_$i", "read_file", """{"path":"$p"}""") })
+                        .toTypedArray(),
                 )
 
             rawLlmQueue += textResponse("Plan: 8 dosyayı oku.")
-            rawLlmQueue += readBatch("t1") // 1. okuma: hepsi gerçek içerik
+            // The turn also writes a file, so the job has a real git change to finish on.
+            rawLlmQueue += readBatch("t1", extraCall = Triple("t1_w", "write_file", """{"path":"Rapor.kt","content":"val r = 1\n"}"""))
             rawLlmQueue += readBatch("t2") // 2. okuma: hâlâ izinli (MAX_REPEAT_READ_SEARCH=2)
             rawLlmQueue += readBatch("t3") // 3. okuma: hepsi loop-breaker
             rawLlmQueue += textResponse("Okuma tamam.")

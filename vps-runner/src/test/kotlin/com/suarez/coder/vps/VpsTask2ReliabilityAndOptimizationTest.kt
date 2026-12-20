@@ -26,6 +26,7 @@ class VpsTask2ReliabilityAndOptimizationTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val rawQueue = ConcurrentLinkedQueue<String>()
+    private val writtenPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -35,6 +36,7 @@ class VpsTask2ReliabilityAndOptimizationTest {
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val body = rawQueue.poll() ?: textResponse("done", 1_000L, 40L, 0L)
+                    writtenPaths += FakeWorkerChanges.toolCallWritePaths(body)
                     return MockResponse().setResponseCode(200).setBody(body)
                 }
             }
@@ -240,7 +242,7 @@ class VpsTask2ReliabilityAndOptimizationTest {
                     toolsFactory = { _, dir ->
                         VpsLocalTools(
                             root = dir,
-                            commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                            commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                             gradleRunner = { VpsLocalTools.GradleResult(0, noisyGradleOut) },
                             shellRunner = { _, _, _ -> VpsLocalTools.CommandResult(0, noisyShellOut) },
                             githubApiBase = github.url("/").toString().trimEnd('/'),

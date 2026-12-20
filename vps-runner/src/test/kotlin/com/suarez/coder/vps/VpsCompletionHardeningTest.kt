@@ -26,6 +26,7 @@ class VpsCompletionHardeningTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val rawQueue = ConcurrentLinkedQueue<String>()
+    private val writtenPaths = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -372,6 +373,7 @@ class VpsCompletionHardeningTest {
 
             // End-to-end runner test: planner + worker edits once -> ktlint auto-formats cleanly with zero bounce turns
             rawQueue.clear()
+            writtenPaths += "src/Sample.kt"
             rawQueue += textResponse("Plan: write src/Sample.kt and finish")
             rawQueue +=
                 toolCallResponse(
@@ -407,9 +409,7 @@ class VpsCompletionHardeningTest {
                                         }
                                     }
 
-                                    else -> {
-                                        VpsLocalTools.CommandResult(0, "")
-                                    }
+                                    else -> FakeWorkerChanges.commandResult(args, writtenPaths)
                                 }
                             },
                             gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
@@ -475,6 +475,7 @@ class VpsCompletionHardeningTest {
             rawQueue += toolCallResponse("g1", "run_shell", """{"command":"git checkout --track origin/feat/x"}""")
             rawQueue += toolCallResponse("g2", "run_shell", """{"command":"git checkout --track origin/feat/x"}""")
             rawQueue += toolCallResponse("g3", "run_shell", """{"command":"git checkout --track origin/feat/x"}""")
+            writtenPaths += "src/Fixed.kt"
             rawQueue += toolCallResponse("w4", "write_file", """{"path":"src/Fixed.kt","content":"fun fixed() = 1\n"}""")
             rawQueue += textResponse("Done.")
 
@@ -487,7 +488,7 @@ class VpsCompletionHardeningTest {
                     toolsFactory = { _, dir ->
                         VpsLocalTools(
                             root = dir,
-                            commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                            commandRunner = { args, _ -> FakeWorkerChanges.commandResult(args, writtenPaths) },
                             shellRunner = { _, _, _ ->
                                 VpsLocalTools.CommandResult(
                                     128,
@@ -630,6 +631,54 @@ class VpsCompletionHardeningTest {
         assertFalse(wipRes.pushed)
         assertTrue(gitCalls.none { it.contains("push") })
     }
+
+    @Test
+    fun narrationAndFinishWithoutChangesDoNotStartFinalVerification() =
+        runBlocking {
+            rawQueue += textResponse("Plan: inspect the repository")
+            rawQueue += toolCallResponse("read", "list_files", """{"path":"."}""")
+            rawQueue += textResponse("I will edit the file now.")
+            rawQueue += toolCallResponse("finish", "finish", """{"summary":"Inspected the repository"}""")
+            val gradleCalls = AtomicInteger()
+            val runner =
+                VpsWheelJobRunner(
+                    workspacesRoot = tempRoot,
+                    maxWorkerTurns = 3,
+                    toolsFactory = { _, dir ->
+                        VpsLocalTools(
+                            root = dir,
+                            commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                            gradleRunner = {
+                                gradleCalls.incrementAndGet()
+                                VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL")
+                            },
+                            envProvider = { null },
+                            toolLookup = { false },
+                        )
+                    },
+                )
+            val spec =
+                VpsJobSpec(
+                    repo = "Suarez1907/Tessera",
+                    baseBranch = "main",
+                    newBranch = "fix/empty-diff",
+                    prompt = "Fix the problem",
+                    enableCriticReview = false,
+                    bindings =
+                        listOf(
+                            VpsModelBinding("planner", "openai", "gpt-5.4", llm.url("/v1").toString().trimEnd('/'), "k", locked = true),
+                            VpsModelBinding("implementer", "openai", "gpt-5.4", llm.url("/v1").toString().trimEnd('/'), "k"),
+                        ),
+                )
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "job-empty-diff")
+            val error = runCatching { runner.run(VpsJobContext(job, registry)) }.exceptionOrNull()
+
+            assertEquals(0, gradleCalls.get())
+            assertEquals(4, llm.requestCount)
+            assertTrue(job.events.any { it.type == "tool" && JSONObject(it.data).optString("tool") == "finish" })
+            assertNotNull(error)
+        }
 
     private fun textResponse(content: String): String {
         val msgObj = JSONObject().put("role", "assistant").put("content", content)
