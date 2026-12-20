@@ -25,12 +25,12 @@ import java.util.IdentityHashMap
  * the input list is never mutated. Fail-safe: any exception returns the input list unchanged.
  */
 class ToolResultHistoryCompactor(
-    private val env: Map<String, String> = System.getenv(),
+    private val envProvider: (String) -> String? = System::getenv,
 ) {
     /** Original message -> replacement. Identity keys: the same message object is reused across turns. */
     private val replacements = IdentityHashMap<JSONObject, JSONObject>()
 
-    fun isEnabled(): Boolean = isEnabled(env)
+    fun isEnabled(): Boolean = envProvider(ENV_FLAG)?.trim()?.equals("on", ignoreCase = true) == true
 
     /**
      * Returns the prompt view of [messages]. [emit] receives one `tool_result_compaction` event per batch.
