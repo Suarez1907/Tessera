@@ -22,6 +22,7 @@ import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.OpenAiCompatClient
 import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.ChatViewModel
+import com.suarez.coder.ui.modelOptionsFor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse

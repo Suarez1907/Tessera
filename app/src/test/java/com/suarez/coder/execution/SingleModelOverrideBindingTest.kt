@@ -12,6 +12,10 @@ import com.suarez.coder.data.RoleRoutingMatrix
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.ui.ChatViewModel
+import com.suarez.coder.ui.selectArchitect
+import com.suarez.coder.ui.selectEditor
+import com.suarez.coder.ui.selectSingle
+import com.suarez.coder.ui.setArchitectMode
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse

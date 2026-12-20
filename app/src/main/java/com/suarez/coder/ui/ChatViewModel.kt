@@ -1,7 +1,6 @@
 package com.suarez.coder.ui
 
 import android.app.Application
-import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -11,77 +10,43 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
-import com.suarez.coder.agent.DurationFormatter
-import com.suarez.coder.agent.StopException
-import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.apk.ApkDownloader
-import com.suarez.coder.apk.ApkTarget
 import com.suarez.coder.bots.AgentBotWorker
 import com.suarez.coder.bots.BotMission
-import com.suarez.coder.bots.BotMissionStatus
-import com.suarez.coder.bots.BotProfile
 import com.suarez.coder.bots.BotProfileStore
 import com.suarez.coder.bots.BotQueueStore
 import com.suarez.coder.bots.BotRunnerPool
-import com.suarez.coder.bots.CiRadarMission
 import com.suarez.coder.bots.FreeModelRateLimiter
-import com.suarez.coder.bots.SupervisorDecision
-import com.suarez.coder.bots.SupervisorDecisionType
 import com.suarez.coder.ci.CiWatchService
-import com.suarez.coder.cost.CostBreakdown
 import com.suarez.coder.cost.Ledger
-import com.suarez.coder.cost.LedgerEntry
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.cost.PricingCatalogSync
 import com.suarez.coder.council.ChairmanVerdict
-import com.suarez.coder.council.ConsensusState
 import com.suarez.coder.council.CouncilClientFactory
-import com.suarez.coder.council.CouncilPriceLookup
 import com.suarez.coder.council.KonseyConfig
-import com.suarez.coder.council.KonseyConfigSeeder
-import com.suarez.coder.council.KonseyMessageKind
-import com.suarez.coder.council.KonseyPhase
 import com.suarez.coder.council.KonseyState
 import com.suarez.coder.council.KonseyStore
-import com.suarez.coder.council.LiveCouncilOrchestrator
 import com.suarez.coder.data.CompactionJournal
 import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.SessionMeta
 import com.suarez.coder.data.SessionStore
 import com.suarez.coder.data.Settings
-import com.suarez.coder.decision.Route
 import com.suarez.coder.evolution.AdaptiveRouting
 import com.suarez.coder.evolution.EvoTier
 import com.suarez.coder.evolution.EvolutionEngine
-import com.suarez.coder.evolution.EvolutionGuard
 import com.suarez.coder.evolution.EvolutionLogEntry
 import com.suarez.coder.evolution.EvolutionWorker
-import com.suarez.coder.evolution.PendingSelfPr
-import com.suarez.coder.evolution.PrState
 import com.suarez.coder.evolution.SessionTraceRecorder
 import com.suarez.coder.execution.ExecutionMode
-import com.suarez.coder.execution.ExecutionModeResolver
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.github.OpenPullRequestWithChecks
-import com.suarez.coder.github.PullRequestCiStatus
-import com.suarez.coder.llm.CallOptions
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.Http
-import com.suarez.coder.llm.LlmClient
-import com.suarez.coder.llm.LlmException
-import com.suarez.coder.llm.LlmResponse
-import com.suarez.coder.llm.MessageJson
 import com.suarez.coder.llm.ModelRef
-import com.suarez.coder.llm.OpenAiCompatClient
 import com.suarez.coder.llm.OpenRouterCatalog
-import com.suarez.coder.llm.RoleBindingResolver
-import com.suarez.coder.llm.ToolSpec
-import com.suarez.coder.media.ImagePrep
 import com.suarez.coder.notifications.CoderMissionNotification
-import com.suarez.coder.notifications.TaskNotificationOutcome
 import com.suarez.coder.orchestrator.OrchestratorHooks
-import com.suarez.coder.orchestrator.OrchestratorMode
 import com.suarez.coder.orchestrator.OrchestratorPlan
 import com.suarez.coder.orchestrator.OrchestratorStore
 import com.suarez.coder.orchestrator.PlanState
@@ -102,139 +67,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Collections
-import kotlin.coroutines.coroutineContext
-
-/**
- * Evrim triage hakemi için etkin `(provider, model)` çiftini çözer.
- *
- * Sıra:
- * 1. `settings.draftJudgeModel` "provider/model" biçiminde açıkça yazılmışsa o ref kullanılır.
- * 2. Çıplak model id yazılmışsa sağlayıcı, API anahtarı tanımlı ilk geçerli rolden alınır:
- *    `AgentRole.VERIFIER` → `AgentRole.PLANNER` → `settings.provider`.
- * 3. `draftJudgeModel` boşsa aynı rol sırasıyla güvenli fallback yapılır; hiçbir rolün anahtarı
- *    yoksa ana sohbet sağlayıcısı + `currentModel` kullanılır.
- *
- * Kırmızı çizgi: `architectModel` okunmaz/ezilmez; `locked = true` rol bağlamaları
- * [com.suarez.coder.llm.RoleBindingResolver.resolve] üzerinden aynen korunur (yalnızca okunur).
- */
-internal fun resolveEvolutionJudgeRef(settings: Settings): ModelRef {
-    val explicit = settings.draftJudgeModel.trim()
-    ModelRef.parse(explicit)?.let { return it }
-    val roleRef =
-        listOf(
-            com.suarez.coder.data.AgentRole.VERIFIER,
-            com.suarez.coder.data.AgentRole.PLANNER,
-        ).firstNotNullOfOrNull { role ->
-            runCatching {
-                com.suarez.coder.llm.RoleBindingResolver
-                    .resolve(settings, role)
-            }.getOrNull()
-                ?.takeIf { it.apiKey.isNotBlank() && it.ref.model.isNotBlank() }
-                ?.ref
-        }
-    if (explicit.isNotBlank()) {
-        return ModelRef(roleRef?.provider ?: settings.provider, explicit)
-    }
-    return roleRef ?: ModelRef(settings.provider, settings.currentModel)
-}
-
-class PendingConfirm(
-    val title: String,
-    val body: String,
-    val okText: String,
-    val cancelText: String,
-    val answer: CompletableDeferred<Boolean>,
-)
-
-/**
- * Free Tier havuzunun canlı durumu (Kokpit kartı bunu okur).
- * Kırmızı çizgi: bu modelde API anahtarı alanı YOKTUR; SSE olaylarından yalnızca
- * sağlayıcı etiketi / model / rotasyon sayısı / özet alınır, anahtar asla saklanmaz ya da loglanmaz.
- */
-data class FreeTierPoolStatus(
-    val enabled: Boolean = false,
-    val activeLabel: String = "",
-    val activeProvider: String = "",
-    val activeModel: String = "",
-    val rotationCount: Int = 0,
-    val summary: String = "",
-)
-
-/** Parallel Swarm DAG canlı fazı (Kokpit `ParallelSwarmCard` bunu okur). */
-enum class SwarmPhase {
-    IDLE,
-    PLANNING,
-    RUNNING,
-    MERGING,
-    INTEGRATED,
-    FALLBACK,
-}
-
-/** Swarm alt görevi canlı satırı: yalnızca id/branch/status; payload gövdesi saklanmaz. */
-data class SwarmSubtaskUi(
-    val id: String,
-    val branch: String,
-    val status: String,
-)
-
-/**
- * Parallel Swarm DAG canlı durumu (Kokpit kartı bunu okur).
- * Kırmızı çizgi: bu modelde anahtar/token alanı YOKTUR; SSE olaylarından yalnızca
- * subtask id / branch / status / mergedBranches / kısa özet alınır.
- */
-data class SwarmUiStatus(
-    val enabled: Boolean = false,
-    val maxBranches: Int = 3,
-    val phase: SwarmPhase = SwarmPhase.IDLE,
-    val subtasks: List<SwarmSubtaskUi> = emptyList(),
-    val mergedBranches: List<String> = emptyList(),
-    val summary: String = "",
-)
-
-/** Mutation Kill Score canlı fazı (Kokpit `MutationGateCard` bunu okur). */
-enum class MutationPhase {
-    IDLE,
-    RUNNING,
-    DONE,
-    UNAVAILABLE,
-}
-
-/**
- * Mutation Kill Score canlı durumu (Kokpit kartı bunu okur).
- * Kırmızı çizgi: bu modelde anahtar/token alanı YOKTUR; SSE olayından yalnızca
- * killScorePercent / killed / survived / compileErrors / timeouts / survived konumları alınır.
- */
-data class MutationUiStatus(
-    val enabled: Boolean = false,
-    val maxMutants: Int = 6,
-    val phase: MutationPhase = MutationPhase.IDLE,
-    val killScorePercent: Int = 100,
-    val killed: Int = 0,
-    val survived: Int = 0,
-    val compileErrors: Int = 0,
-    val timeouts: Int = 0,
-    val survivedLocations: List<String> = emptyList(),
-    val summary: String = "",
-)
-
-/** State of an in-app APK download, keyed by the link it came from. */
-sealed class DownloadState {
-    data class Running(
-        val percent: Int,
-    ) : DownloadState()
-
-    data class Ready(
-        val path: String,
-    ) : DownloadState()
-
-    data class Failed(
-        val message: String,
-    ) : DownloadState()
-}
 
 class ChatViewModel(
     app: Application,
@@ -756,7 +590,7 @@ class ChatViewModel(
                 ?: sessions.firstOrNull { it.id == currentSessionId }?.title?.takeIf { it.isNotBlank() }
                 ?: "Sohbet"
     var profiles by mutableStateOf<List<ProjectProfile>>(emptyList())
-        private set
+        internal set
 
     val messages = mutableStateListOf<ChatMessage>()
 
@@ -814,7 +648,7 @@ class ChatViewModel(
     var providerBalances by mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList())
         internal set
 
-    private val _freeTierPoolStatus = MutableStateFlow(FreeTierPoolStatus())
+    internal val _freeTierPoolStatus = MutableStateFlow(FreeTierPoolStatus())
 
     /** Free Tier havuzunun canlı durumu; `"free_tier"` / `"free_tier_rotate"` SSE olaylarıyla güncellenir. */
     val freeTierPoolStatus: StateFlow<FreeTierPoolStatus> =
@@ -831,7 +665,7 @@ class ChatViewModel(
         refreshSettings()
     }
 
-    private val _swarmStatus =
+    internal val _swarmStatus =
         MutableStateFlow(
             SwarmUiStatus(
                 enabled = settings.parallelSwarmEnabled,
@@ -868,7 +702,7 @@ class ChatViewModel(
         refreshSettings()
     }
 
-    private val _mutationStatus =
+    internal val _mutationStatus =
         MutableStateFlow(
             MutationUiStatus(
                 enabled = settings.mutationGateEnabled,
@@ -906,201 +740,18 @@ class ChatViewModel(
     /** Thread-safe observable queue of prompts waiting for the active job to finish cleanly. */
     val pendingChatPrompts = mutableStateListOf<String>()
     var chatQueuePaused by mutableStateOf(false)
-        private set
+        internal set
     var chatQueuePauseReason by mutableStateOf("")
-        private set
+        internal set
     var lastKnownPrNumber by mutableStateOf(0)
         internal set
     var lastKnownPrUrl by mutableStateOf("")
-        private set
+        internal set
     var lastMergeReleaseNotice by mutableStateOf("")
         internal set
 
-    fun setAutoMergeOnGreenCi(enabled: Boolean) {
-        settings.autoMergeOnGreenCi = enabled
-        refreshSettings()
-    }
-
-    fun setAutoReleaseOnQueueEnd(enabled: Boolean) {
-        settings.autoReleaseOnQueueEnd = enabled
-        refreshSettings()
-    }
-
-    /** Appends [prompt] to the queue; returns its 1-based position. */
-    fun enqueueChatPrompt(prompt: String): Int {
-        val clean = prompt.trim()
-        if (clean.isBlank()) return pendingChatPrompts.size
-        pendingChatPrompts.add(clean)
-        return pendingChatPrompts.size
-    }
-
-    fun removeQueuedChatPrompt(index: Int) {
-        if (index in pendingChatPrompts.indices) pendingChatPrompts.removeAt(index)
-    }
-
-    fun clearChatQueue() {
-        pendingChatPrompts.clear()
-        chatQueuePaused = false
-        chatQueuePauseReason = ""
-    }
-
-    fun pauseChatQueue(reason: String) {
-        chatQueuePaused = true
-        chatQueuePauseReason = reason.trim()
-    }
-
-    /** Clears the pause and, when idle, launches the next queued prompt from fresh `main`. */
-    fun resumeChatQueue() {
-        chatQueuePaused = false
-        chatQueuePauseReason = ""
-        if (!running && pendingChatPrompts.isNotEmpty()) {
-            val next = pendingChatPrompts.removeAt(0)
-            doSend(next)
-        }
-    }
-
     /** PR opened by each session's job, with the repo it belongs to: a merge never takes another session's number. */
     internal val prBySession = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
-
-    internal fun prForSession(sid: String): Pair<String, Int>? = prBySession[sid]
-
-    internal fun notePrFromEvent(
-        json: org.json.JSONObject?,
-        sid: String = currentSessionId,
-        repo: String = "",
-    ) {
-        if (json == null) return
-        var n = json.optInt("prNumber", 0)
-        val url = json.optString("prUrl").trim()
-        if (url.isNotBlank()) {
-            val fromUrl = PersistentVpsRunnerClient.prNumberFromUrl(url)
-            if (fromUrl > 0) n = fromUrl
-        }
-        if (n <= 0) return
-        val r =
-            repo
-                .ifBlank {
-                    Regex("github\\.com/([^/]+/[^/]+)/pull/")
-                        .find(url)
-                        ?.groupValues
-                        ?.get(1)
-                        .orEmpty()
-                }.ifBlank { if (sid == currentSessionId) activeSessionTarget.repo.trim() else "" }
-        if (r.isNotBlank()) prBySession[sid] = r to n
-        // The visible "last PR" only follows the session on screen.
-        if (sid == currentSessionId) {
-            lastKnownPrNumber = n
-            if (url.isNotBlank()) lastKnownPrUrl = url
-        }
-    }
-
-    /**
-     * Merge and release are irreversible: the chat command shows the repo, PR number and title (or tag and target
-     * branch) and acts only after an explicit yes. A PR number is only taken from this session's own job.
-     */
-    internal fun confirmThen(cmd: ChatDirectCommand) {
-        val sid = currentSessionId
-        viewModelScope.launch {
-            val repo = activeSessionTarget.repo.trim()
-            val gh =
-                com.suarez.coder.tools
-                    .GitHub { settings.githubToken }
-            when (cmd) {
-                is ChatDirectCommand.Merge -> {
-                    val own = prBySession[sid]
-                    val n = if (cmd.prNumber > 0) cmd.prNumber else own?.takeIf { it.first.equals(repo, true) }?.second ?: 0
-                    if (repo.isBlank() || n <= 0) {
-                        messages +=
-                            ChatMessage.Notice("Bu oturumda birleştirilecek PR yok; numarayı yazın (ör. \"#12 merge\").", isError = true)
-                        return@launch
-                    }
-                    val title =
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                org.json
-                                    .JSONObject(
-                                        gh.raw("GET", "/repos/$repo/pulls/$n", null).substringAfter('\n'),
-                                    ).optString("title")
-                            }.getOrDefault("")
-                        }
-                    val ok =
-                        ui.confirm(
-                            "PR birleştirilsin mi?",
-                            "Depo: $repo\nPR #$n" + (if (title.isNotBlank()) ": $title" else "") + "\n\nBu işlem geri alınamaz.",
-                            "Birleştir",
-                            "Vazgeç",
-                        )
-                    if (ok &&
-                        sid == currentSessionId
-                    ) {
-                        mergePrNow(n)
-                    } else if (!ok) {
-                        messages += ChatMessage.Notice("Birleştirme iptal edildi.")
-                    }
-                }
-
-                is ChatDirectCommand.Release -> {
-                    if (repo.isBlank()) {
-                        messages += ChatMessage.Notice("Release için depo seçili değil.", isError = true)
-                        return@launch
-                    }
-                    val target = withContext(Dispatchers.IO) { runCatching { gh.defaultBranch(repo) }.getOrDefault("main") }
-                    val ok =
-                        ui.confirm(
-                            "Release yayınlansın mı?",
-                            "Depo: $repo\nDal: $target\nEtiket: ${cmd.tag.ifBlank { "(otomatik)" }}\n\nKullanıcılara yeni sürüm gider.",
-                            "Yayınla",
-                            "Vazgeç",
-                        )
-                    if (ok &&
-                        sid == currentSessionId
-                    ) {
-                        publishReleaseNow(cmd.tag, target)
-                    } else if (!ok) {
-                        messages +=
-                            ChatMessage.Notice("Release iptal edildi.")
-                    }
-                }
-            }
-            save(now = true)
-        }
-    }
-
-    /**
-     * Queue state machine after a VPS job reaches a terminal event.
-     * Order is strict: prompt runs -> PR explicitly merged -> merge verified ->
-     * next prompt starts from fresh `main`. On error/cancel, or when auto-merge is
-     * on but the job did not merge, the queue pauses and nothing else launches.
-     * Release fires only once, after the last queued item merged successfully.
-     * Returns the next prompt to launch, or null. Pure w.r.t. launching (testable).
-     */
-    internal fun advanceChatQueueAfterTerminal(
-        terminal: PersistentVpsRunnerClient.JobEvent?,
-        mergedVerified: Boolean,
-    ): String? {
-        if (pendingChatPrompts.isEmpty() && !chatQueuePaused) return null
-        val failed = terminal == null || terminal.isFailed || terminal.isCancelled
-        if (failed) {
-            pauseChatQueue(
-                if (terminal?.isCancelled == true) {
-                    "İş iptal edildi; kuyruk duraklatıldı."
-                } else {
-                    "İş hata ile bitti; kuyruk duraklatıldı."
-                },
-            )
-            return null
-        }
-        if (settings.autoMergeOnGreenCi && !mergedVerified) {
-            pauseChatQueue("Otomatik merge doğrulanmadı (CI kırmızı veya merge başarısız); kuyruk duraklatıldı.")
-            return null
-        }
-        if (chatQueuePaused || pendingChatPrompts.isEmpty()) return null
-        return pendingChatPrompts.removeAt(0)
-    }
-
-    /** True when the queue is drained and the last job merged — the only release trigger point. */
-    internal fun shouldPublishReleaseOnQueueEnd(mergedVerified: Boolean): Boolean =
-        settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty() && !chatQueuePaused && mergedVerified
 
     // Direct chat commands: "PR #159'u merge et", "#159 merge et", "merge et", "release yayınla".
     internal sealed interface ChatDirectCommand {
@@ -1111,242 +762,6 @@ class ChatViewModel(
         data class Release(
             val tag: String,
         ) : ChatDirectCommand
-    }
-
-    internal fun parseDirectChatCommand(text: String): ChatDirectCommand? {
-        val clean = text.trim()
-        if (clean.isBlank() || clean.contains('\n') || clean.length > 60) return null
-        val lower = clean.lowercase()
-        // Narrow anchored patterns only: a coding prompt that merely mentions
-        // "merge et" mid-sentence must never be hijacked as a direct command.
-        val mergeMatch =
-            Regex("""^(?:pr\s*)?#?(\d+)(?:'?(?:u|ü|i|ı|a|e))?\s+(?:merge\s+et|mergele|merge)$""")
-                .matchEntire(lower)
-        if (mergeMatch != null) {
-            val n = mergeMatch.groupValues[1].toIntOrNull() ?: 0
-            return ChatDirectCommand.Merge(n.coerceAtLeast(0))
-        }
-        if (lower == "merge et" || lower == "mergele" || lower == "merge") {
-            // 0 = "this session's PR", resolved (and confirmed) in confirmThen.
-            return ChatDirectCommand.Merge(0)
-        }
-        val releaseMatch =
-            Regex("""^release\s+(?:yayınla|yayinla|publish)(?:\s+(\S+))?$""").matchEntire(lower)
-        if (releaseMatch != null) {
-            val rawTag = releaseMatch.groupValues[1]
-            val tag =
-                Regex("""v?\d+\.\d+\.\d+(?:[-+][0-9a-z.\-]+)?""").find(rawTag)?.value.orEmpty()
-            return ChatDirectCommand.Release(tag)
-        }
-        if (lower == "release") return ChatDirectCommand.Release("")
-        return null
-    }
-
-    /** Kokpit mutant seçici: 1..12 clamp'li değeri yazar ve canlı duruma yansıtır. */
-    fun setMutationMaxMutants(count: Int) {
-        val clamped = count.coerceIn(1, 12)
-        settings.mutationMaxMutants = clamped
-        _mutationStatus.value = _mutationStatus.value.copy(maxMutants = clamped)
-        refreshSettings()
-    }
-
-    /**
-     * VPS `mutation_kill_score` olayını canlı duruma çevirir.
-     * Yalnızca killScorePercent / killed / survived / compileErrors / timeouts /
-     * survived `file:line` konumları / kısa özet okunur; olay gövdesinin tamamı saklanmaz.
-     */
-    internal fun applyMutationEvent(
-        kind: String,
-        json: org.json.JSONObject,
-    ) {
-        val message = json.optString("message").trim()
-        val status = json.optString("status").trim()
-        val outcomes = json.optJSONArray("outcomes")
-        val survivedLocations =
-            if (outcomes != null && outcomes.length() > 0) {
-                (0 until outcomes.length()).mapNotNull { i ->
-                    val o = outcomes.optJSONObject(i) ?: return@mapNotNull null
-                    if (!o.optString("status").equals("SURVIVED", ignoreCase = true)) return@mapNotNull null
-                    val path = o.optString("filePath").trim()
-                    val line = o.optInt("lineNumber", 0)
-                    if (path.isBlank() || line <= 0) null else "$path:$line"
-                }
-            } else {
-                _mutationStatus.value.survivedLocations
-            }
-        _mutationStatus.value =
-            _mutationStatus.value.copy(
-                enabled = true,
-                phase =
-                    if (status.equals("UNAVAILABLE", ignoreCase = true)) {
-                        MutationPhase.UNAVAILABLE
-                    } else {
-                        MutationPhase.DONE
-                    },
-                killScorePercent = json.optInt("killScorePercent", _mutationStatus.value.killScorePercent),
-                killed = json.optInt("killed", _mutationStatus.value.killed),
-                survived = json.optInt("survived", _mutationStatus.value.survived),
-                compileErrors = json.optInt("compileErrors", _mutationStatus.value.compileErrors),
-                timeouts = json.optInt("timeouts", _mutationStatus.value.timeouts),
-                survivedLocations = survivedLocations,
-                summary = message.ifBlank { _mutationStatus.value.summary },
-            )
-    }
-
-    /**
-     * VPS `swarm_plan` / `swarm_subtask` / `swarm_subtask_done` / `swarm_merge` /
-     * `swarm_integrated` / `swarm_fallback` olayını canlı duruma çevirir.
-     * Yalnızca subtask id / branch / status / mergedBranches / kısa özet okunur;
-     * olay gövdesinin tamamı saklanmaz ya da loglanmaz.
-     */
-    internal fun applySwarmEvent(
-        kind: String,
-        json: org.json.JSONObject,
-    ) {
-        val message = json.optString("message").trim()
-        val summary = message.ifBlank { _swarmStatus.value.summary }
-        when (kind.lowercase()) {
-            "swarm_plan" -> {
-                val order = json.optJSONArray("order")
-                val subtasks =
-                    if (order != null && order.length() > 0) {
-                        (0 until order.length()).map { i ->
-                            SwarmSubtaskUi(
-                                id = order.optString(i).trim().ifBlank { "subtask-${i + 1}" },
-                                branch = "",
-                                status = "planned",
-                            )
-                        }
-                    } else {
-                        val count = json.optInt("subtasks", 0)
-                        (1..count.coerceIn(0, 3)).map { n ->
-                            SwarmSubtaskUi(id = "subtask-$n", branch = "", status = "planned")
-                        }
-                    }
-                _swarmStatus.value =
-                    _swarmStatus.value.copy(
-                        enabled = true,
-                        phase = SwarmPhase.PLANNING,
-                        subtasks = subtasks,
-                        mergedBranches = emptyList(),
-                        summary = summary,
-                    )
-            }
-
-            "swarm_subtask", "swarm_subtask_done" -> {
-                val id =
-                    json.optString("subtaskId").trim().ifBlank { json.optString("id").trim() }
-                if (id.isBlank()) return
-                val branch = json.optString("branch").trim()
-                val status =
-                    json.optString("status").trim().ifBlank {
-                        if (kind.equals("swarm_subtask_done", ignoreCase = true)) "done" else "running"
-                    }
-                val current = _swarmStatus.value.subtasks
-                val next =
-                    if (current.any { it.id == id }) {
-                        current.map { if (it.id == id) SwarmSubtaskUi(id, branch.ifBlank { it.branch }, status) else it }
-                    } else {
-                        current + SwarmSubtaskUi(id, branch, status)
-                    }
-                _swarmStatus.value =
-                    _swarmStatus.value.copy(
-                        enabled = true,
-                        phase = SwarmPhase.RUNNING,
-                        subtasks = next,
-                        summary = summary,
-                    )
-            }
-
-            "swarm_merge" -> {
-                val merged = json.optJSONArray("mergedBranches")
-                val branches =
-                    if (merged != null && merged.length() > 0) {
-                        (0 until merged.length()).mapNotNull { merged.optString(it).trim().takeIf { b -> b.isNotBlank() } }
-                    } else {
-                        _swarmStatus.value.mergedBranches
-                    }
-                _swarmStatus.value =
-                    _swarmStatus.value.copy(
-                        enabled = true,
-                        phase = SwarmPhase.MERGING,
-                        mergedBranches = branches,
-                        summary = summary,
-                    )
-            }
-
-            "swarm_integrated" -> {
-                val merged = json.optJSONArray("mergedBranches")
-                val branches =
-                    if (merged != null && merged.length() > 0) {
-                        (0 until merged.length()).mapNotNull { merged.optString(it).trim().takeIf { b -> b.isNotBlank() } }
-                    } else {
-                        _swarmStatus.value.mergedBranches
-                    }
-                _swarmStatus.value =
-                    _swarmStatus.value.copy(
-                        enabled = true,
-                        phase = SwarmPhase.INTEGRATED,
-                        mergedBranches = branches,
-                        summary = summary,
-                    )
-            }
-
-            "swarm_fallback" -> {
-                val reason =
-                    json.optString("reason").trim().ifBlank { json.optString("fallbackReason").trim() }
-                _swarmStatus.value =
-                    _swarmStatus.value.copy(
-                        enabled = true,
-                        phase = SwarmPhase.FALLBACK,
-                        summary = reason.ifBlank { summary },
-                    )
-            }
-
-            else -> {
-                Unit
-            }
-        }
-    }
-
-    /**
-     * VPS `free_tier` / `free_tier_rotate` olayını canlı duruma çevirir.
-     * Yalnızca etiket/sağlayıcı/model/rotasyon/özet okunur; olayda anahtar alanı olsa bile yok sayılır.
-     */
-    internal fun applyFreeTierEvent(
-        kind: String,
-        json: org.json.JSONObject?,
-    ) {
-        if (json == null) return
-        val label = json.optString("activeLabel").ifBlank { json.optString("active") }
-        val provider = json.optString("provider")
-        val model = json.optString("model")
-        val rotations = json.optInt("rotationCount", _freeTierPoolStatus.value.rotationCount)
-        val message = json.optString("message")
-        val status = json.optString("status")
-        val reason = json.optString("reason")
-        val summary =
-            listOf(message, status, reason.takeIf { it.isNotBlank() }?.let { "neden: $it" })
-                .filterNotNull()
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
-                .ifBlank { _freeTierPoolStatus.value.summary }
-        _freeTierPoolStatus.value =
-            FreeTierPoolStatus(
-                enabled = true,
-                activeLabel = label.ifBlank { _freeTierPoolStatus.value.activeLabel },
-                activeProvider = provider.ifBlank { _freeTierPoolStatus.value.activeProvider },
-                activeModel = model.ifBlank { _freeTierPoolStatus.value.activeModel },
-                rotationCount =
-                    if (kind ==
-                        "free_tier_rotate"
-                    ) {
-                        maxOf(rotations, _freeTierPoolStatus.value.rotationCount + 1)
-                    } else {
-                        rotations
-                    },
-                summary = summary,
-            )
     }
 
     var harnessTelemetry by mutableStateOf<com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary?>(null)
@@ -1979,175 +1394,6 @@ class ChatViewModel(
             return "Oturum ${Pricing.formatUsd(c)} (${Pricing.formatTry(c * settings.usdTry)})$hit"
         }
 
-    // ---- Model choices ----
-
-    fun modelOptions(): List<ModelRef> {
-        val keys = LinkedHashSet<String>()
-        keys += settings.modelCatalog
-        keys +=
-            listOf(
-                "gemini/gemini-4-neon",
-                "gemini/gemini-2.5-pro",
-                "gemini/gemini-2.5-flash",
-                "gemini/gemini-2.5-flash-lite",
-                "deepseek/deepseek-chat",
-                "deepseek/deepseek-reasoner",
-            )
-        if (settings.openrouterKey.isNotBlank()) keys += "openrouter/" + settings.openrouterModel
-        if (settings.anthropicKey.isNotBlank()) {
-            keys +=
-                listOf(
-                    "anthropic/claude-sonnet-4-6",
-                    "anthropic/claude-opus-4-6",
-                    "anthropic/claude-sonnet-4-5-20250929",
-                    "anthropic/claude-opus-4-5-20251101",
-                    "anthropic/claude-haiku-4-5-20251001",
-                )
-        }
-        if (settings.qwenKey.isNotBlank()) {
-            keys +=
-                listOf(
-                    "qwen/qwen3-coder-plus",
-                    "qwen/qwen3-coder-flash",
-                    "qwen/qwen3-max",
-                )
-        }
-        if (settings.nvidiaNimKey.isNotBlank() || settings.nvidiaNimCatalog.isNotEmpty()) {
-            keys +=
-                (settings.nvidiaNimCatalog + com.suarez.coder.llm.NvidiaNimProvider.CURATED_MODELS)
-                    .distinct()
-                    .map { "nvidia_nim/$it" }
-        }
-        if (settings.amdTokenLabKey.isNotBlank() || settings.amdTokenLabCatalog.isNotEmpty()) {
-            keys +=
-                (settings.amdTokenLabCatalog + com.suarez.coder.llm.AmdTokenLabProvider.CURATED_MODELS)
-                    .distinct()
-                    .map { "amd_tokenlab/$it" }
-        }
-        if (settings.awsBedrockKey.isNotBlank() || settings.awsBedrockCatalog.isNotEmpty()) {
-            keys +=
-                (settings.awsBedrockCatalog + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS)
-                    .distinct()
-                    .map { "aws_bedrock/$it" }
-        }
-        if (settings.azureAiKey.isNotBlank() || settings.azureAiCatalog.isNotEmpty()) {
-            keys +=
-                (settings.azureAiCatalog + com.suarez.coder.llm.ModelPresetRegistry.AZURE_AI_CURATED_MODELS)
-                    .distinct()
-                    .map { "azure_ai/$it" }
-        }
-        settings.roleRoutingMatrix.bindings.values.forEach { b ->
-            b.toModelRef()?.let { keys += it.key }
-        }
-        keys +=
-            listOf(
-                agent.singleRef(Provider.GEMINI).key,
-                agent.singleRef(Provider.DEEPSEEK).key,
-                agent.singleRef(Provider.ANTHROPIC).key,
-                agent.singleRef(Provider.QWEN).key,
-                agent.singleRef(Provider.NVIDIA_NIM).key,
-                agent.singleRef(Provider.AMD_TOKENLAB).key,
-                agent.singleRef(Provider.AWS_BEDROCK).key,
-                agent.singleRef(Provider.AZURE_AI).key,
-                settings.architectModel,
-                settings.editorModel,
-            )
-        return keys.mapNotNull { ModelRef.parse(it) }.sortedWith(compareBy({ it.provider.ordinal }, { it.model }))
-    }
-
-    fun modelOptionsFor(provider: Provider): List<String> {
-        val fromOptions = modelOptions().filter { it.provider == provider }.map { it.model }
-        val extra =
-            when (provider) {
-                Provider.NVIDIA_NIM -> settings.nvidiaNimCatalog + com.suarez.coder.llm.NvidiaNimProvider.CURATED_MODELS
-                Provider.AMD_TOKENLAB -> settings.amdTokenLabCatalog + com.suarez.coder.llm.AmdTokenLabProvider.CURATED_MODELS
-                Provider.ANTHROPIC -> listOf("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001")
-                Provider.QWEN -> listOf("qwen3-coder-plus", "qwen3-coder-flash", "qwen3-max")
-                Provider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
-                Provider.GEMINI -> listOf("gemini-4-neon", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
-                Provider.OPENROUTER -> listOf(settings.openrouterModel)
-                Provider.AWS_BEDROCK -> settings.awsBedrockCatalog + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS
-                Provider.AZURE_AI -> settings.azureAiCatalog + com.suarez.coder.llm.ModelPresetRegistry.AZURE_AI_CURATED_MODELS
-            }
-        return (listOf(settings.modelFor(provider)) + fromOptions + extra)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-    }
-
-    fun selectSingle(ref: ModelRef) {
-        settings.provider = ref.provider
-        settings.setModelFor(ref.provider, ref.model)
-        settings.roleBindingFor(com.suarez.coder.data.AgentRole.AGENT)?.let { existing ->
-            settings.setRoleBinding(
-                com.suarez.coder.data.AgentRole.AGENT,
-                existing.copy(provider = ref.provider, modelId = ref.model),
-            )
-        }
-        refreshSettings()
-    }
-
-    fun priceLabel(ref: ModelRef): String {
-        val p = if (ref.provider == Provider.AMD_TOKENLAB && agent.isFreeModel(ref)) {
-            com.suarez.coder.cost.Price(0.0, 0.0, 0.0)
-        } else {
-            agent.price(ref.model)
-        }
-        return String.format(java.util.Locale.US, "$%.2f / $%.2f 1M", p.input, p.output) + if (agent.supportsVision(ref)) " · 🖼" else ""
-    }
-
-    fun selectArchitect(ref: ModelRef) {
-        settings.architectModel = ref.key
-        settings.roleBindingFor(com.suarez.coder.data.AgentRole.ARCHITECT)?.let { existing ->
-            settings.setRoleBinding(
-                com.suarez.coder.data.AgentRole.ARCHITECT,
-                existing.copy(provider = ref.provider, modelId = ref.model),
-            )
-        }
-        refreshSettings()
-    }
-
-    fun selectEditor(ref: ModelRef) {
-        settings.editorModel = ref.key
-        settings.roleBindingFor(com.suarez.coder.data.AgentRole.IMPLEMENTER)?.let { existing ->
-            settings.setRoleBinding(
-                com.suarez.coder.data.AgentRole.IMPLEMENTER,
-                existing.copy(provider = ref.provider, modelId = ref.model),
-            )
-        }
-        refreshSettings()
-    }
-
-    fun setArchitectMode(on: Boolean) {
-        settings.architectMode = on
-        refreshSettings()
-    }
-
-    fun setThinking(level: String) {
-        settings.thinkingLevel = level
-        refreshSettings()
-    }
-
-    fun setSmartRouting(on: Boolean) {
-        settings.smartRouting = on
-        refreshSettings()
-    }
-
-    fun setEconomy(on: Boolean) {
-        settings.economyMode = on
-        refreshSettings()
-    }
-
-    /** Deletes the active Gemini cache; the result is shown as a notice. */
-    fun clearCache() {
-        if (running) return
-        viewModelScope.launch {
-            val msg = runCatching { agent.clearCache() }.getOrElse { "Önbellek silinemedi: ${it.message}" }
-            messages += ChatMessage.Notice("🧹 $msg")
-            save()
-        }
-    }
-
     // ---- Sending ----
     // Functions of this section: ChatViewModelSending.kt
 
@@ -2294,66 +1540,6 @@ class ChatViewModel(
     fun refreshCloudTools() = skillsCtl.refreshCloudTools()
 
     fun installCloudTool(t: com.suarez.coder.cloudtools.CloudWorkflowTemplates.CloudTool) = skillsCtl.installCloudTool(t)
-
-    /** "Revize Et": the rendered preview goes into the image attachments, ready for a short instruction. */
-    fun attachPreview(file: File) {
-        if (attachments.size >= ImagePrep.MAX_IMAGES) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val path = runCatching { ImagePrep.prepare(getApplication(), android.net.Uri.fromFile(file)) }.getOrNull() ?: return@launch
-            withContext(Dispatchers.Main) { attachments += path }
-        }
-    }
-
-    /** Saves a cloud output to Downloads/Coder (Android 10+), else opens the share sheet. Returns a message. */
-    fun saveAsset(file: File): String {
-        val ctx = getApplication<Application>()
-        return try {
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                val values =
-                    android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Coder")
-                    }
-                val uri =
-                    ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: return shareAsset(file)
-                ctx.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                "İndirilenler/Coder klasörüne kaydedildi: ${file.name}"
-            } else {
-                shareAsset(file)
-            }
-        } catch (e: Exception) {
-            "Kaydedilemedi: ${e.message}"
-        }
-    }
-
-    fun shareAsset(file: File): String {
-        val ctx = getApplication<Application>()
-        val uri =
-            androidx.core.content.FileProvider
-                .getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-        val send =
-            android.content
-                .Intent(android.content.Intent.ACTION_SEND)
-                .setType("application/octet-stream")
-                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        ctx.startActivity(
-            android.content.Intent
-                .createChooser(send, file.name)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        return "Paylaşım menüsü açıldı."
-    }
-
-    /** "/blender-3d rest": tells the agent to load that skill first. */
-    internal fun expandSkillCommand(text: String): String {
-        val m = Regex("^/([a-z0-9][a-z0-9-]*)\\b\\s*(.*)$", RegexOption.DOT_MATCHES_ALL).find(text.trim()) ?: return text
-        val name = m.groupValues[1]
-        val skill = skills.firstOrNull { it.name == name && it.enabled } ?: return text
-        return m.groupValues[2].ifBlank { skill.description } +
-            "\n\n(Önce load_skill(\"$name\") ile \"$name\" yeteneğini yükle ve talimatlarına uy.)"
-    }
 
     // ---- Self-improvement manager ----
 
@@ -2980,59 +2166,6 @@ class ChatViewModel(
 
     // ---- Orchestrator ----
     // Functions of this section: ChatViewModelOrchestrator.kt
-
-    // ---- Project profiles ----
-
-    fun activateProfile(id: String) {
-        settings.activateProfile(id)
-        // Yeni profil/repo: eski projeden kalan dal/commit referansı taşınamaz.
-        settings.contextRef = ""
-        val target = currentDefaultTarget().copy()
-        setSessionTarget(currentSessionId, target)
-        if (runs[currentSessionId] == null) configureAgentTarget(agent, target)
-        afterProfileChange()
-    }
-
-    /**
-     * Repo + dal seçimi (ProfileSheet): eşleşen profil varsa dalı güncellenir, yoksa yeni profil
-     * oluşturulur; profil etkinleştirilir ve eski projeden kalan `contextRef` mutlaka sıfırlanır.
-     */
-    fun selectRepoAndBranch(
-        repo: String,
-        branch: String,
-    ) {
-        val cleanRepo = repo.trim()
-        if (cleanRepo.isBlank()) return
-        val cleanBranch = branch.trim()
-        val existing = settings.profiles().firstOrNull { it.repo.equals(cleanRepo, ignoreCase = true) }
-        val profile = existing?.copy(branch = cleanBranch) ?: ProjectProfile(repo = cleanRepo, branch = cleanBranch)
-        settings.upsertProfile(profile)
-        settings.contextRef = ""
-        activateProfile(profile.id)
-        // activateProfile sonrası da garanti: bağlam referansı boş kalmalı.
-        settings.contextRef = ""
-        agent.context.invalidate()
-        agent.invalidateSnapshot()
-        refreshSettings()
-    }
-
-    fun saveProfile(p: ProjectProfile) {
-        settings.upsertProfile(p)
-        afterProfileChange()
-    }
-
-    fun deleteProfile(id: String) {
-        settings.deleteProfile(id)
-        afterProfileChange()
-    }
-
-    private fun afterProfileChange() {
-        profiles = settings.profiles()
-        agent.context.invalidate()
-        agent.invalidateSnapshot()
-        refreshSettings()
-        triggerAutoNpuIndexIfNeeded()
-    }
 
     // ---- Cost dashboard ----
     // Functions of this section: ChatViewModelOps.kt
