@@ -1062,6 +1062,7 @@ class VpsHttpServer(
         spec: VpsJobSpec,
         jobId: String,
     ) {
+        job.scheduler = jobScheduler
         val jobSecrets =
             ArrayList<String>().apply {
                 if (spec.githubToken.isNotBlank()) add(spec.githubToken)
@@ -1142,6 +1143,7 @@ class VpsHttpServer(
 
     private fun launchAutopilotJob(job: VpsJobRegistry.Job) {
         val spec = job.spec
+        job.scheduler = jobScheduler
         job.coroutine =
             jobScheduler.submit(
                 id = job.id,
