@@ -212,6 +212,39 @@ class FastVerifyWiringTest {
     }
 
     @Test
+    fun `planner fast path applies only to prompts with one to three named targets`() {
+        assertTrue(FastVerifyWiring.shouldSkipPlanner("Update Alpha.kt, Beta.kt, and Gamma.kt"))
+        assertTrue(FastVerifyWiring.shouldSkipPlanner("Fix com.example.AlphaTest, BetaSpec, and GammaTests"))
+        assertTrue(FastVerifyWiring.shouldSkipPlanner("Edit ./src/Foo.kt and testFastPath"))
+        assertFalse(FastVerifyWiring.shouldSkipPlanner("Update Alpha.kt, Beta.kt, Gamma.kt, and Delta.kt"))
+        assertFalse(FastVerifyWiring.shouldSkipPlanner("Fix a failing test without naming its target"))
+    }
+
+    @Test
+    fun `prompt-named test paths do not count toward automatic swarm targets`() {
+        val promptTestPath = "vps-runner/src/test/kotlin/com/suarez/coder/vps/verify/PromptTest.kt"
+        val plan =
+            """
+            core/src/main/kotlin/com/suarez/coder/core/alpha/Alpha.kt
+            core/src/main/kotlin/com/suarez/coder/core/alpha/Beta.kt
+            vps-runner/src/main/kotlin/com/suarez/coder/vps/swarm/Gamma.kt
+            $promptTestPath
+            """.trimIndent()
+
+        val activation =
+            FastVerifyWiring.resolveSwarmActivation(
+                spec = testSpec(parallelSwarmEnabled = false, readOnly = false).copy(prompt = "Fix $promptTestPath"),
+                plan = plan,
+                activeJobs = 1,
+                maxConcurrentJobs = 3,
+            )
+
+        assertFalse(activation.enabled)
+        assertEquals(3, activation.plannedFiles.size)
+        assertFalse(promptTestPath in activation.plannedFiles)
+    }
+
+    @Test
     fun `runner emits fast_verify on inner run_gradle and full suite on finalVerify plus swarm_decision`() =
         runBlocking {
             val llm = MockWebServer()
@@ -278,7 +311,7 @@ class FastVerifyWiringTest {
                         repo = "Suarez1907/coder",
                         baseBranch = "main",
                         newBranch = "feat/fast-verify-wiring-test",
-                        prompt = "Implement Sample.kt",
+                        prompt = "Implement Alpha.kt, Beta.kt, Sample.kt, and Gamma.kt",
                         enableCriticReview = false,
                         parallelSwarmEnabled = false,
                         bindings =

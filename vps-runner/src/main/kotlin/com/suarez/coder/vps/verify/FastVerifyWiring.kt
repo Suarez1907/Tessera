@@ -58,6 +58,19 @@ object FastVerifyWiring {
     private val urlStripRegex = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     private val plannedFileRegex =
         Regex("(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\\.[A-Za-z][A-Za-z0-9]{0,11})(?::\\d+(?:-\\d+)?)?")
+    private val namedFileRegex =
+        Regex(
+            "(?<![A-Za-z0-9_.-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\\.[A-Za-z][A-Za-z0-9]{0,11}|" +
+                "[A-Za-z0-9_.-]+\\.(?:kt|kts|java|py|js|jsx|ts|tsx|go|rs|cs|cpp|h|hpp|c|swift|rb|php|" +
+                "md|json|ya?ml|toml|xml|gradle|properties|sh|sql|txt|html|css))(?![A-Za-z0-9_])",
+        )
+    private val namedTestRegex =
+        Regex(
+            "(?<![A-Za-z0-9_$])(?:test[A-Z][A-Za-z0-9_$]*|" +
+                "(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*[A-Za-z_$][A-Za-z0-9_$]*(?:Test|Tests|Spec))(?![A-Za-z0-9_$])",
+        )
+    private val testSourceSets = setOf("test", "tests", "androidTest", "integrationTest", "testFixtures")
+    private val testFileSuffix = Regex(".*(?:Test|Tests|Spec)$")
 
     fun resolveFastVerifyGradle(
         configuredTask: String,
@@ -125,13 +138,48 @@ object FastVerifyWiring {
     fun extractPlannedFiles(
         plan: String,
         prompt: String = "",
-    ): List<String> =
+    ): List<String> {
+        val promptTestPaths = extractPaths(prompt).filter(::isTestPath).toSet()
+        return (extractPaths(plan) + extractPaths(prompt))
+            .filterNot { it in promptTestPaths }
+            .distinct()
+    }
+
+    fun shouldSkipPlanner(prompt: String): Boolean {
+        val text = urlStripRegex.replace(prompt, " ")
+        val namedFiles =
+            namedFileRegex
+                .findAll(text)
+                .map {
+                    it.groupValues[1]
+                        .replace('\\', '/')
+                        .removePrefix("./")
+                        .substringAfterLast('/')
+                        .substringBeforeLast('.')
+                }
+                .toSet()
+        val namedTests =
+            namedTestRegex
+                .findAll(text)
+                .map { it.value.substringAfterLast('.') }
+                .toSet()
+        val targetCount = namedFiles.size + namedTests.count { it !in namedFiles }
+        return targetCount in 1..3
+    }
+
+    private fun extractPaths(text: String): List<String> =
         plannedFileRegex
-            .findAll(urlStripRegex.replace("$plan\n$prompt", " "))
+            .findAll(urlStripRegex.replace(text, " "))
             .map { it.groupValues[1].replace('\\', '/').removePrefix("./") }
             .filter { it.isNotBlank() && !it.contains("..") }
             .distinct()
             .toList()
+
+    private fun isTestPath(path: String): Boolean {
+        val parts = path.split('/')
+        return parts.any { it in testSourceSets } ||
+            testFileSuffix.matches(parts.lastOrNull().orEmpty().substringBeforeLast('.'))
+    }
 
     fun resolveSwarmActivation(
         spec: VpsJobSpec,

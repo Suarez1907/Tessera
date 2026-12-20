@@ -24,7 +24,7 @@ object SymbolDeletionGuard {
     )
 
     private val ktTopLevelPattern = Pattern.compile(
-        """^\s*(?:public\s+|internal\s+|private\s+|sealed\s+|data\s+|enum\s+|annotation\s+|inline\s+|value\s+)?(?:class|object|interface)\s+([A-Za-z0-9_]+)""",
+        """^(?:(?:public|internal|private|sealed|data|enum|annotation|inline|value)\s+)*(?:class|object|interface)\s+([A-Za-z0-9_]+)""",
         Pattern.MULTILINE,
     )
 

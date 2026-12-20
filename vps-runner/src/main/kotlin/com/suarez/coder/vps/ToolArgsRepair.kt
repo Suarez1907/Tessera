@@ -6,7 +6,10 @@ import org.json.JSONObject
  * P21a: repairs malformed JSON tool-call arguments emitted by small/cheap models.
  *
  * Handled: markdown code fences, trailing commas, raw control characters (newlines) inside strings,
- * unambiguous single-quoted keys/values, and missing closing quotes/braces/brackets.
+ * and unambiguous single-quoted keys/values.
+ *
+ * Not repaired: a string or block cut off by truncation (open string, unclosed `{`/`[`). Closing them silently
+ * wrote half-finished code to disk, so those calls return [Result.Unrepairable] with [SPLIT_HINT].
  *
  * Behind `TESSERA_TOOL_ARGS_REPAIR=on` (default OFF). With the flag off, [parseArguments] is
  * byte-for-byte the legacy behavior. Any unexpected exception falls back to the legacy behavior.
@@ -69,7 +72,12 @@ object ToolArgsRepair {
         runCatching { JSONObject(trimmed) }.getOrNull()?.let { return Result.Repaired(it, repaired = false) }
 
         val body = stripFences(trimmed)
-        val normalized = normalize(body) ?: return Result.Unrepairable(DEFAULT_HINT)
+        val normalized =
+            try {
+                normalize(body) ?: return Result.Unrepairable(DEFAULT_HINT)
+            } catch (_: TruncatedArgsException) {
+                return Result.Unrepairable(SPLIT_HINT)
+            }
         val obj =
             runCatching { JSONObject(normalized) }.getOrNull()
                 ?: return Result.Unrepairable(DEFAULT_HINT)
@@ -79,6 +87,14 @@ object ToolArgsRepair {
     private const val DEFAULT_HINT =
         "Tool arguments were not valid JSON and the tool was NOT run. " +
             "Resend the call with a single strict JSON object (double-quoted keys, \\n-escaped newlines, no code fences)."
+
+    /** Shown when the arguments end inside an open string or block: the output was cut off, not mis-quoted. */
+    private const val SPLIT_HINT =
+        "Tool arguments were cut off mid-string or mid-block, so the tool was NOT run. " +
+            "Split the change into smaller patch_file calls, each with a short, complete old_text/new_text pair, " +
+            "and do not resend one large content value."
+
+    private class TruncatedArgsException : RuntimeException(null, null, false, false)
 
     private fun stripFences(s: String): String {
         val open = s.indexOf("```")
@@ -125,8 +141,8 @@ object ToolArgsRepair {
             }
             i++
         }
+        if (stack.isNotEmpty()) throw TruncatedArgsException()
         dropTrailingComma(out)
-        while (stack.isNotEmpty()) out.append(stack.removeLast())
         return out.toString()
     }
 
@@ -174,8 +190,7 @@ object ToolArgsRepair {
             }
             i++
         }
-        out.append('"') // truncated string: close it
-        return s.length
+        throw TruncatedArgsException()
     }
 
     /** A `'` ends a single-quoted string only when followed by a JSON delimiter or end of input. */

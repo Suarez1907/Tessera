@@ -173,6 +173,18 @@ object Http {
         throw lastErr ?: IOException("HTTP error")
     }
 
+    /** Largest response body [executeOnce] reads into memory. */
+    const val MAX_BODY_BYTES: Long = 32L * 1024 * 1024
+
+    /** Reads the whole body as UTF-8, failing with an IOException once it passes [MAX_BODY_BYTES]. */
+    internal fun readCapped(response: Response): String {
+        val source = response.body?.source() ?: return ""
+        if (source.request(MAX_BODY_BYTES + 1)) {
+            throw IOException("Response body exceeds the ${MAX_BODY_BYTES / (1024 * 1024)} MB limit")
+        }
+        return source.readUtf8()
+    }
+
     private suspend fun executeOnce(
         request: Request,
         client: OkHttpClient,
@@ -197,7 +209,7 @@ object Http {
                             response.use {
                                 val body =
                                     try {
-                                        it.body?.string() ?: ""
+                                        readCapped(it)
                                     } catch (e: IOException) {
                                         if (cont.isActive) cont.resumeWithException(e)
                                         return

@@ -25,6 +25,7 @@ class VpsJobRegistry(
 ) {
     companion object {
         const val MAX_TERMINAL_JOBS = 50
+        internal const val PAUSE_TIMEOUT_NANOS = 30L * 60 * 1_000_000_000
 
         /** `GET /v2/jobs` varsayılan liste boyutu (P6: kalıcı geçmiş, 3'lük cap YOK). */
         const val MAX_LAST_ERROR_CHARS = 300
@@ -72,6 +73,9 @@ class VpsJobRegistry(
 
         val paused = AtomicBoolean(false)
         val cancelled = AtomicBoolean(false)
+        @Volatile
+        internal var pauseStartedNanos = 0L
+        internal var scheduler: VpsJobScheduler? = null
 
         /** Messages the user sent while the job runs; the worker reads them at the start of its next turn. */
         val inbox = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -86,6 +90,12 @@ class VpsJobRegistry(
         /** İş kuyruktan çıkıp çalışmaya başladı mı; kuyruktaki iş "resume" ile "running" görünmez. */
         @Volatile
         var started: Boolean = false
+
+        fun initializeNextEventId(id: Long) {
+            synchronized(monitor) {
+                if (events.isEmpty()) nextId = id.coerceAtLeast(1L)
+            }
+        }
 
         /** Kuyruktan çıkan iş: duraklatılmışsa "paused" kalır, değilse "running". */
         fun markStarted() {
@@ -185,7 +195,9 @@ class VpsJobRegistry(
                 id = jobId,
                 spec = spec,
                 onEvent = eventStore?.let { es -> { evt -> es.append(jobId, evt.id, evt.type, evt.data) } },
-            )
+            ).apply {
+                initializeNextEventId(eventStore?.nextEventId(jobId) ?: 1L)
+            }
         jobs[jobId] = job
         persist(job)
         notifyLifecycleChanged(job)
@@ -348,7 +360,7 @@ class VpsJobRegistry(
                     payload?.optString(key)?.trim()?.takeIf { it.isNotBlank() && it != "null" }
                 }
         if (!explicit.isNullOrBlank()) return explicit.take(MAX_LAST_ERROR_CHARS)
-        if (status in setOf("error", "cancelled", "canceled", "hard_stop", "stopped")) {
+        if (status in setOf("error", "cancelled", "canceled", "hard_stop", "stopped", "interrupted")) {
             val msg = payload?.optString("message")?.trim()?.takeIf { it.isNotBlank() && it != "null" }
             if (!msg.isNullOrBlank()) return msg.take(MAX_LAST_ERROR_CHARS)
             return "job_terminated_$status"
@@ -583,6 +595,7 @@ class VpsJobRegistry(
             job.status = when (type) {
                 "completed", "done" -> "completed"
                 "cancelled", "canceled" -> "cancelled"
+                "interrupted" -> "interrupted"
                 else -> "error"
             }
             job.emit(type, payload, isTerminal = true)
@@ -634,10 +647,12 @@ class VpsJobRegistry(
     data class ControlOutcome(val ok: Boolean, val status: String, val message: String = "")
 
     fun control(job: Job, action: String): ControlOutcome {
-        return when (action.trim().lowercase()) {
+        if (action.trim().equals("cancel", ignoreCase = true)) job.scheduler?.cancel(job.id)
+        val outcome = synchronized(job.monitor) { when (action.trim().lowercase()) {
             "pause" -> {
                 if (job.terminal) ControlOutcome(false, job.status, "İş zaten sonlandı.")
                 else {
+                    if (!job.paused.get()) job.pauseStartedNanos = System.nanoTime()
                     job.paused.set(true)
                     job.status = "paused"
                     job.emit("paused", JSONObject().put("message", "İş duraklatıldı."))
@@ -668,6 +683,28 @@ class VpsJobRegistry(
                 }
             }
             else -> ControlOutcome(false, job.status, "Bilinmeyen komut: $action")
+        } }
+        if (action.trim().equals("resume", ignoreCase = true)) job.scheduler?.wake()
+        return outcome
+    }
+
+    internal fun releasePausedSlot(job: Job): Boolean = synchronized(job.monitor) {
+        if (job.terminal || job.cancelled.get() || !job.paused.get()) return false
+        if (System.nanoTime() - job.pauseStartedNanos < PAUSE_TIMEOUT_NANOS) return false
+        if (job.scheduler?.releasePaused(job.id) != true) return false
+        job.started = false
+        job.status = "queued"
+        job.emit("slot_released", JSONObject().put("message", "Duraklatma zaman aşımı: çalıştırıcı slotu serbest bırakıldı."))
+        persist(job)
+        notifyLifecycleChanged(job)
+        true
+    }
+
+    internal fun reacquiredSlot(job: Job) = synchronized(job.monitor) {
+        if (!job.terminal) {
+            job.markStarted()
+            persist(job)
+            notifyLifecycleChanged(job)
         }
     }
 }
@@ -677,6 +714,7 @@ class VpsJobContext(
     private val job: VpsJobRegistry.Job,
     private val registry: VpsJobRegistry,
 ) {
+    internal var lessons: List<com.suarez.coder.vps.evolution.JobLesson> = emptyList()
     val jobId: String get() = job.id
     val spec: VpsJobSpec get() = job.spec
     val isCancelled: Boolean get() = job.cancelled.get()
@@ -698,9 +736,20 @@ class VpsJobContext(
 
     /** Her tur başında çağrılır: iptalde fırlatır, pause'da bekler. */
     suspend fun checkpoint() {
+        var released = false
         while (true) {
             if (job.cancelled.get()) throw CancellationException("İş iptal edildi ($jobId)")
-            if (!job.paused.get()) return
+            if (!job.paused.get()) {
+                if (!released) return
+                job.scheduler?.reacquire(jobId) { !job.paused.get() && !job.cancelled.get() }
+                registry.reacquiredSlot(job)
+                released = false
+                continue
+            }
+            if (!released && System.nanoTime() - job.pauseStartedNanos >= VpsJobRegistry.PAUSE_TIMEOUT_NANOS) {
+                released = registry.releasePausedSlot(job)
+                if (released) job.scheduler?.notifyPositions()
+            }
             delay(50L)
         }
     }

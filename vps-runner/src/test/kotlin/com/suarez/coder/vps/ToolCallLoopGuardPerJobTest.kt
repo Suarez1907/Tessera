@@ -23,7 +23,7 @@ class ToolCallLoopGuardPerJobTest {
 
         assertNull(jobA.check("read_file", args))
         assertNull(jobA.check("read_file", args))
-        assertEquals(ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING, jobA.check("read_file", args))
+        assertEquals(ToolCallLoopGuard.readLoopWarning(1), jobA.check("read_file", args))
 
         // A second job issuing the same call starts from zero.
         assertNull(jobB.check("read_file", args))

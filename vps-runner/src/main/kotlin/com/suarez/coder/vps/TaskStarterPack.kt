@@ -19,7 +19,11 @@ object TaskStarterPack {
     private val SYMBOL = Regex("""`([A-Za-z_][A-Za-z0-9_]{2,})\(?\)?`|\b([a-z][A-Za-z0-9]{3,})\(\)""")
     private val DECL = Regex("""^\s*(?:(?:private|internal|public|protected|override|suspend|inline|data|sealed|abstract|open|enum|static|final|async|export)\s+)*(?:fun|class|object|interface|func|def|function|struct|impl|enum class)\s+[`\w<>.,\s]+""")
 
-    data class Pack(val files: List<String>, val text: String)
+    /**
+     * [fullFiles] are the files shown whole (every line, nothing cut by the budget). Lines left out because the
+     * auto-prefetch block already shows them still count as shown, since both blocks go into the same prompt.
+     */
+    data class Pack(val files: List<String>, val text: String, val fullFiles: List<String> = emptyList())
 
     fun build(
         root: File,
@@ -35,6 +39,7 @@ object TaskStarterPack {
         val header = "## Başlangıç bağlamı (görevin andığı dosyalar; ön-getirilen satırlar çıkarıldı)\n"
         val out = StringBuilder()
         val used = ArrayList<String>()
+        val whole = ArrayList<String>()
         for (f in candidates) {
             val rel = f.relativeTo(root).invariantSeparatorsPath
             val lines = runCatching { f.readLines() }.getOrNull() ?: continue
@@ -50,9 +55,10 @@ object TaskStarterPack {
             if (!boundedBody.endsWith('\n')) out.append('\n')
             out.append("```\n")
             used += rel
+            if (lines.size <= WHOLE_FILE_LINES && boundedBody.length == body.length) whole += rel
         }
         if (used.isEmpty()) return Pack(emptyList(), "")
-        return Pack(used, header + out)
+        return Pack(used, header + out, whole)
     }
 
     /** A path as written in the prompt, or the single file in the repo ending with it. */

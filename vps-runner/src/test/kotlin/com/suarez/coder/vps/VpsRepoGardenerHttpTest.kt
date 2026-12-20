@@ -140,6 +140,22 @@ class VpsRepoGardenerHttpTest {
         dir.deleteRecursively()
     }
 
+    @Test fun runnerReleasesRunningStateWhenSetupFails() {
+        val dir = Files.createTempDirectory("gardener-runner-").toFile()
+        val runner = VpsRepoGardenerRunner(
+            ledger = GardenerLedger(),
+            workspacesRoot = dir,
+            clock = { error("clock unavailable") },
+        )
+        val config = com.suarez.coder.gardener.GardenerRunConfig(repo = "o/r")
+
+        assertTrue(runner.runOnce(config) is VpsRepoGardenerRunner.Outcome.Failed)
+        assertFalse(runner.isRunning())
+        assertEquals("", runner.currentRunId)
+        assertTrue(runner.runOnce(config) is VpsRepoGardenerRunner.Outcome.Failed)
+        dir.deleteRecursively()
+    }
+
     @Test fun runOnceSucceedsWhenWorkspacesRootDoesNotExistYet() {
         val parent = Files.createTempDirectory("gardener-runner-missing-root-").toFile()
         val missingRoot = File(parent, "not-yet-created/gardener-worktrees")

@@ -3,6 +3,8 @@ package com.suarez.coder.vps.evolution
 import com.suarez.coder.vps.chat.VpsJobLifecycle
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -195,24 +197,34 @@ object JobLessonExtractor {
 }
 
 /**
- * Append-only `job-lessons.jsonl` under a runner root. Each job appends at most one line, so a repeated call for the
- * same job writes nothing. [recent] collapses lines that share a [JobLesson.lessonId] into one lesson with a count.
+ * Bounded `job-lessons.jsonl` under a runner root. Each retained job is recorded at most once.
+ * [recent] collapses lines that share a [JobLesson.lessonId] into one lesson with a count.
  */
 class JobLessonLog(
     private val file: File,
 ) {
     private val lock = Any()
-    private var recordedJobIds: MutableSet<String>? = null
-
     /** Appends the lesson for a terminal [lifecycle]. Returns the lesson written, or null when there is none or the job is already logged. */
     fun record(lifecycle: VpsJobLifecycle): JobLesson? =
         synchronized(lock) {
             val lesson = JobLessonExtractor.extract(lifecycle) ?: return null
-            val seen = recordedJobIds ?: readAll().mapTo(HashSet()) { it.jobId }.also { recordedJobIds = it }
-            if (lesson.jobId in seen) return null
+            val retained = readAll()
+            if (retained.any { it.jobId == lesson.jobId }) return null
             file.parentFile?.mkdirs()
-            file.appendText(lesson.toJson().toString() + "\n", Charsets.UTF_8)
-            seen += lesson.jobId
+            val updated = (retained + lesson).takeLast(MAX_RECORDS)
+            val temp = Files.createTempFile(file.absoluteFile.parentFile.toPath(), ".job-lessons-", ".tmp")
+            try {
+                Files.newBufferedWriter(temp, Charsets.UTF_8).use { writer ->
+                    updated.forEach { writer.write(it.toJson().toString() + "\n") }
+                }
+                try {
+                    Files.move(temp, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                    Files.move(temp, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                Files.deleteIfExists(temp)
+            }
             lesson
         }
 
@@ -240,17 +252,23 @@ class JobLessonLog(
 
     private fun readAll(): List<JobLesson> {
         if (!file.isFile) return emptyList()
-        return file.useLines(Charsets.UTF_8) { lines ->
-            lines
-                .filter { it.isNotBlank() }
-                .mapNotNull { line -> runCatching { JobLesson.fromJson(JSONObject(line)) }.getOrNull() }
-                .toList()
+        val retained = java.util.ArrayDeque<JobLesson>()
+        file.useLines(Charsets.UTF_8) { lines ->
+            lines.forEach { line ->
+                val lesson = runCatching { JobLesson.fromJson(JSONObject(line)) }.getOrNull()
+                if (lesson != null) {
+                    if (retained.size == MAX_RECORDS) retained.removeFirst()
+                    retained.addLast(lesson)
+                }
+            }
         }
+        return retained.toList()
     }
 
     companion object {
         /** Path of the log below the runner root, the same place as the other job stores. */
         const val RELATIVE_PATH = ".tessera/evolution/job-lessons.jsonl"
         const val DEFAULT_LIMIT = 20
+        const val MAX_RECORDS = 500
     }
 }
