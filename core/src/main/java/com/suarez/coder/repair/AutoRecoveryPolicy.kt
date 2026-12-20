@@ -11,15 +11,18 @@ import com.suarez.coder.orchestrator.SecretScanner
  *
  * Sahte anahtar (SecretScanner), VpsFastCompile/derleme, CrossModelDiffVerifier, SymbolContractGuard
  * ve ağ/timeout engellerinde akışı DURDURMAK yerine hatayı aktif ajana geri besler:
- *  - İşçi en fazla [maxWorkerRounds] (2) turda kendisi dener.
+ *  - İşçi en fazla [maxWorkerRounds] (2) turda kendisi dener; derleme engelinde [maxBuildWorkerRounds] (6).
  *  - Çözemezse kilitli Mimar'a devredilir (en fazla [maxArchitectRounds] tur).
  *  - O da çözemezse veya [RedLineCheck] kırmızı çizgisi ihlal edilirse görünür raporla durur.
+ *  - Sayaçlar yalnızca ilerleme yokken tükenir: hata sayısı düşerse, hata imzası değişirse veya
+ *    geçen test sayısı artarsa sayaçlar sıfırlanır. Son durdurma kararı spin breaker ve bütçeye kalır.
  *
  * SecretScanner ve kırmızı çizgi kurallarına dokunmaz; yalnızca engel SONRASI akışı yönetir.
  */
 class AutoRecoveryPolicy(
     private val maxWorkerRounds: Int = 2,
     private val maxArchitectRounds: Int = 1,
+    private val maxBuildWorkerRounds: Int = 6,
     val ledger: AutoRecoveryLedger = AutoRecoveryLedger(),
 ) {
     enum class Kind { SECRET_SCAN, BUILD, CROSS_MODEL, SYMBOL_CONTRACT, OTHER }
@@ -30,6 +33,9 @@ class AutoRecoveryPolicy(
 
     private val workerRounds = HashMap<Kind, Int>()
     private var architectRounds = 0
+    private var lastSignature: String? = null
+    private var bestErrorCount: Int? = null
+    private var bestPassedTests: Int? = null
 
     companion object {
         private val NETWORK = listOf(
@@ -42,19 +48,23 @@ class AutoRecoveryPolicy(
         private val BUILD_HINTS = listOf(
             "derleme", "compile", "build", "unresolved reference",
         )
+        private val ERROR_LINE = Regex("(?i)^e: |error|failed|exception|unresolved")
+        private val DIGITS = Regex("[0-9]+")
 
-        /** Engeli tek ortak kaynaktan sınıflandırır: kırmızı çizgi değilse RECOVERABLE ve yönerge üretir. */
+        /**
+         * Agent'ın diff'i veya yapılandırması kırmızı çizgiye çarparsa HARD_STOP döner; aksi halde null.
+         * Doğrulama (Gradle/test/shell) çıktısı buradan geçmez: test adları ve git çıktısı yanlış pozitif üretir.
+         */
+        fun diffRedLineDecision(diffOrConfig: String): RecoveryDecision? =
+            RedLineCheck.from(diffOrConfig).violation()?.let { redLineStop(it) }
+
+        /**
+         * Engeli tek ortak kaynaktan sınıflandırır: kırmızı çizgi değilse RECOVERABLE ve yönerge üretir.
+         * [RedLineCheck.from] doğrulama çıktısı satırlarını (Gradle, test, git) atlar, böylece test adları ve git
+         * durumu iş durdurmaz (D3); ajanın diff/config metni için [diffRedLineDecision] kullanılır.
+         */
         fun classifyDecision(signal: String, redLines: RedLineCheck = RedLineCheck.from(signal)): RecoveryDecision {
-            redLines.violation()?.let { why ->
-                return RecoveryDecision(
-                    kind = ObstacleKind.HARD_RED_LINE,
-                    verdict = RecoveryVerdict.HARD_STOP,
-                    what = why,
-                    guidance = "Dur ve kullanıcıya sor: $why. Onay olmadan bu değişiklik uygulanmaz.",
-                    impact = "Hiçbir dosya, dal veya ayar değişmedi; plan güvenle duraklatıldı.",
-                    stopReason = "KIRMIZI ÇİZGİ: $why",
-                )
-            }
+            redLines.violation()?.let { return redLineStop(it) }
             val s = signal.lowercase()
             if (SecretScanner.looksLikeSecretSignal(signal) ||
                 "secretscanner" in s || "sahte anahtar" in s || "gizli anahtar" in s
@@ -141,6 +151,15 @@ class AutoRecoveryPolicy(
             Kind.OTHER -> "Engel"
         }
 
+        private fun redLineStop(why: String) = RecoveryDecision(
+            kind = ObstacleKind.HARD_RED_LINE,
+            verdict = RecoveryVerdict.HARD_STOP,
+            what = why,
+            guidance = "Dur ve kullanıcıya sor: $why. Onay olmadan bu değişiklik uygulanmaz.",
+            impact = "Hiçbir dosya, dal veya ayar değişmedi; plan güvenle duraklatıldı.",
+            stopReason = "KIRMIZI ÇİZGİ: $why",
+        )
+
         private fun secret(signal: String): RecoveryDecision {
             val findings = SecretScanner.scan(signal)
             val fake = findings.isEmpty() || findings.all { it.placeholder }
@@ -170,21 +189,29 @@ class AutoRecoveryPolicy(
         ) = RecoveryDecision(kind, RecoveryVerdict.RECOVERABLE, what, guidance, impact, placeholder = placeholder)
     }
 
-    /** Engel çıktısını sınıflandırıp sıradaki adımı seçer; her çağrı bir işçi turu tüketir. */
-    fun onBlocked(message: String): Decision {
+    /**
+     * Engel çıktısını sınıflandırıp sıradaki adımı seçer; her çağrı bir işçi turu tüketir.
+     * [errorCount] ve [passedTests] verilirse ilerleme ölçümünde kullanılır (bkz. sınıf belgesi).
+     */
+    fun onBlocked(message: String, errorCount: Int? = null, passedTests: Int? = null): Decision {
         val decision = classifyDecision(message)
         val kind = kindOf(decision, message)
         if (decision.hardStop) {
             return Decision(Action.STOP_WITH_REPORT, kind, 0, decision.stopReason ?: decision.what)
         }
+        if (observeProgress(message, errorCount, passedTests)) {
+            workerRounds.clear()
+            architectRounds = 0
+        }
+        val workerLimit = if (kind == Kind.BUILD) maxBuildWorkerRounds else maxWorkerRounds
         val round = (workerRounds[kind] ?: 0) + 1
         workerRounds[kind] = round
         return when {
-            round <= maxWorkerRounds -> Decision(
+            round <= workerLimit -> Decision(
                 Action.FEED_WORKER,
                 kind,
                 round,
-                "Otomatik kurtarma turu $round/$maxWorkerRounds (${label(kind)}): aşağıdaki engeli kök nedeninden çöz ve tekrar dene.\n" +
+                "Otomatik kurtarma turu $round/$workerLimit (${label(kind)}): aşağıdaki engeli kök nedeninden çöz ve tekrar dene.\n" +
                     "${decision.guidance}\n${message.take(2_000)}",
             )
             architectRounds < maxArchitectRounds -> {
@@ -193,22 +220,47 @@ class AutoRecoveryPolicy(
                     Action.ESCALATE_ARCHITECT,
                     kind,
                     round,
-                    "İşçi $maxWorkerRounds turda çözemedi (${label(kind)}); Mimar'dan kesin düzeltme talimatı isteniyor.\n" +
+                    "İşçi $workerLimit turda çözemedi (${label(kind)}); Mimar'dan kesin düzeltme talimatı isteniyor.\n" +
                         message.take(2_000),
                 )
             }
-            else -> Decision(Action.STOP_WITH_REPORT, kind, round, exhaustedReport(kind, message))
+            else -> Decision(Action.STOP_WITH_REPORT, kind, round, exhaustedReport(kind, message, workerLimit))
         }
+    }
+
+    /**
+     * Ilerleme var mi? Hata imzası değiştiyse, hata sayısı en iyi değerinin altına indiyse veya geçen
+     * test sayısı arttıysa true. İlk gözlemde taban yoktur, ilerleme sayılmaz.
+     */
+    private fun observeProgress(message: String, errorCount: Int?, passedTests: Int?): Boolean {
+        val signature = signatureOf(message)
+        val previousSignature = lastSignature
+        lastSignature = signature
+        val previousErrors = bestErrorCount
+        if (errorCount != null) bestErrorCount = minOf(errorCount, previousErrors ?: errorCount)
+        val previousPassed = bestPassedTests
+        if (passedTests != null) bestPassedTests = maxOf(passedTests, previousPassed ?: passedTests)
+        if (previousSignature == null) return false
+        if (signature != previousSignature) return true
+        if (errorCount != null && previousErrors != null && errorCount < previousErrors) return true
+        return passedTests != null && previousPassed != null && passedTests > previousPassed
+    }
+
+    /** Tekrar eden hatalarda aynı imzayı üretmek için satır numaraları ve süreler sayılardan arındırılır. */
+    private fun signatureOf(message: String): String {
+        val lines = message.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val errorLines = lines.filter { ERROR_LINE.containsMatchIn(it) }.ifEmpty { lines }
+        return errorLines.take(5).joinToString("|") { it.replace(DIGITS, "#") }.take(400)
     }
 
     /**
      * Stop message when worker and architect rounds are used up. It names the obstacle; the ledger's
      * "no recovery needed" text must never become the error of a failed job.
      */
-    private fun exhaustedReport(kind: Kind, message: String): String =
+    private fun exhaustedReport(kind: Kind, message: String, workerLimit: Int): String =
         buildString {
             append("Otomatik kurtarma tükendi (").append(label(kind)).append("): ")
-            append("işçi ").append(maxWorkerRounds).append(" tur, Mimar ").append(architectRounds)
+            append("işçi ").append(workerLimit).append(" tur, Mimar ").append(architectRounds)
             append(" tur denedi; engel çözülmedi.")
             val obstacle = message.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(6)
                 .joinToString(" | ").take(600)

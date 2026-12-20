@@ -783,6 +783,65 @@ class VpsLocalTools(
         require(query.isNotBlank()) { "Boş arama sorgusu" }
         val base = resolve(subPath)
         if (!base.exists()) return "Dizin bulunamadı: $subPath"
+        if (RIPGREP_AVAILABLE) rgSearchRipgrep(query, base)?.let { return it }
+        return rgSearchKotlin(query, base)
+    }
+
+    /**
+     * E6: real `rg` (ripgrep) when it is on PATH. Honors `.gitignore`, skips `.git`, caps at
+     * [MAX_RG_SEARCH_HITS]. Returns null (caller falls back) on invalid regex, timeout or any launch failure.
+     */
+    internal fun rgSearchRipgrep(
+        query: String,
+        base: File,
+    ): String? {
+        val target = base.canonicalFile.relativeTo(root.canonicalFile).path
+        val args =
+            mutableListOf(
+                "rg", "--line-number", "--no-heading", "--with-filename", "--color", "never",
+                "--max-filesize", "512K", "--hidden", "--glob", "!.git", "--max-columns", "400",
+                "--regexp", query, "--",
+            )
+        // An explicit path matters: with none, rg reads stdin, which this process never closes.
+        args += target.ifEmpty { "." }
+        val proc =
+            try {
+                ProcessBuilder(args).directory(root).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            } catch (_: Exception) {
+                return null
+            }
+        runCatching { proc.outputStream.close() }
+        val hits = ArrayList<String>()
+        var truncated = false
+        proc.inputStream.bufferedReader().use { reader ->
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (hits.size >= MAX_RG_SEARCH_HITS) {
+                    truncated = true
+                    break
+                }
+                // rg prints `path:line:text`; text may hold colons, so split on the first two only.
+                val parts = line.split(':', limit = 3)
+                if (parts.size < 3) continue
+                hits += "${parts[0].removePrefix("./")}:${parts[1]}: ${parts[2].trim().take(240)}"
+            }
+        }
+        if (truncated) proc.destroyForcibly()
+        val finished = proc.waitFor(RG_TIMEOUT_SEC, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            return null
+        }
+        if (!truncated && proc.exitValue() == 2 && hits.isEmpty()) return null
+        if (!truncated && proc.exitValue() == 1 && hits.isEmpty()) return "Eşleşme bulunamadı: $query"
+        val result = hits.joinToString("\n")
+        return if (truncated) "$result\n$RG_SEARCH_TRUNCATED_MARKER" else result
+    }
+
+    private fun rgSearchKotlin(
+        query: String,
+        base: File,
+    ): String {
         val regex = runCatching { Regex(query) }.getOrElse { Regex(Regex.escape(query)) }
         val hits = ArrayList<String>()
         var truncated = false
@@ -905,7 +964,8 @@ class VpsLocalTools(
         val before = f.readText()
         val after =
             when (val m = TolerantBlockMatcher.replaceOnce(before, oldBlock, newBlock)) {
-                is TolerantBlockMatcher.Result.NotFound -> throw IOException("patch_file: old_block bulunamadı ($path)")
+                is TolerantBlockMatcher.Result.NotFound ->
+                    throw IOException("patch_file: old_block bulunamadı ($path)" + nearbyContext(before, oldBlock))
                 is TolerantBlockMatcher.Result.Ambiguous ->
                     throw IOException("patch_file: old_block ${m.count} kez geçiyor; benzersiz bağlam ekle ($path)")
                 is TolerantBlockMatcher.Result.Applied -> m
@@ -913,6 +973,27 @@ class VpsLocalTools(
         f.writeText(after.text)
         staged.stage(path.trim().removePrefix("./"), before, after.text)
         return "patch_file OK: $path" + matchNote(after.strategy)
+    }
+
+    /**
+     * E8: when a hunk does not match, shows the file lines around the closest anchor (the longest non-blank
+     * line of [oldBlock] found verbatim after trimming), so the next `patch_file` call can be built from the real text.
+     */
+    internal fun nearbyContext(
+        content: String,
+        oldBlock: String,
+        radius: Int = 3,
+        maxChars: Int = 1_500,
+    ): String {
+        val fileLines = content.split('\n')
+        val anchor =
+            oldBlock.lines().map { it.trim() }.filter { it.length >= 3 }.maxByOrNull { it.length } ?: return ""
+        val idx = fileLines.indexOfFirst { it.contains(anchor) }
+        if (idx < 0) return ""
+        val from = (idx - radius).coerceAtLeast(0)
+        val to = (idx + oldBlock.lines().size + radius).coerceAtMost(fileLines.lastIndex)
+        val shown = (from..to).joinToString("\n") { "${it + 1}: ${fileLines[it]}" }.take(maxChars)
+        return "\nDosyadaki en yakın bağlam (satır ${from + 1}-${to + 1}):\n$shown"
     }
 
     fun deleteFile(path: String): String {
@@ -969,8 +1050,17 @@ class VpsLocalTools(
                 }
             return it(effectiveTask)
         }
+        val startedMs = System.currentTimeMillis() - 2_000L
         val result = commandRunner.run(cmd, buildRoot)
-        return GradleResult(result.exitCode, result.output)
+        if (result.exitCode == 0) return GradleResult(result.exitCode, result.output)
+        // E2: Gradle's console rarely names the failing test; the JUnit XML reports do.
+        val failures = runCatching { com.suarez.coder.vps.verify.JUnitFailureReader.read(root, startedMs) }.getOrDefault(emptyList())
+        if (failures.isEmpty()) return GradleResult(result.exitCode, result.output)
+        val summary =
+            failures.joinToString("\n", prefix = "JUnit failing tests:\n") { f ->
+                "- ${f.testClass}.${f.test}: ${f.message.lineSequence().firstOrNull().orEmpty().take(300)}"
+            }
+        return GradleResult(result.exitCode, result.output + "\n" + summary)
     }
 
     /** Evolution replay: moves the prepared worktree to an exact commit (detached), so a scenario starts where it did. */
@@ -1009,11 +1099,16 @@ class VpsLocalTools(
      */
     fun runShell(
         command: String,
-        timeoutSec: Int = DEFAULT_SHELL_TIMEOUT_SEC,
+        timeoutSec: Int? = null,
     ): CommandResult {
-        val cmd = command.trim()
-        require(cmd.isNotBlank()) { "Boş komut" }
-        val timeout = timeoutSec.coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
+        val original = command.trim()
+        require(original.isNotBlank()) { "Boş komut" }
+        // E1: a `cd /testbed` (or `/testbed/...`) prefix from a foreign prompt is meaningless in this worktree.
+        val stripped = stripForeignTestbedPrefix(original, root.canonicalFile.path)
+        val cmd = stripped.ifBlank { original }
+        val timeout = (timeoutSec ?: effectiveShellTimeoutSec(cmd)).coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
+        lastShellChangedWorkspace = false
+        val cwdNote = if (cmd != original) "note: leading /testbed path removed; actual repo cwd is ${root.canonicalFile.path}\n" else ""
         val checkedOutBranches =
             if (GIT_FETCH_REFSPEC_HINT_REGEX.containsMatchIn(cmd)) {
                 currentCheckedOutBranches()
@@ -1033,7 +1128,9 @@ class VpsLocalTools(
         }
         // Temp files go to the worktree, because `/tmp` is outside it and the path guard rejects it. Added last, so no
         // extra environment entry can point the temp variables elsewhere.
+        val fingerprintBefore = workspaceFingerprint()
         val raw = shellRunner.run(cmd, root, timeout, shellEnvironment + shellTmpEnvironment())
+        lastShellChangedWorkspace = fingerprintBefore != workspaceFingerprint()
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         val compressed =
@@ -1047,8 +1144,31 @@ class VpsLocalTools(
         rtkShellTokensSaved += compressed.estimatedTokensSaved
         rtkShellCalls++
         val capped = capCombinedOutput(compressed.output)
-        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$capped")
+        val hint = if (raw.exitCode == 126) shellExit126Hint(root.canonicalFile.path) else ""
+        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped")
     }
+
+    /** True when the last `run_shell` call changed the worktree (git status / file stat fingerprint differs). */
+    var lastShellChangedWorkspace: Boolean = false
+        private set
+
+    /**
+     * E5: cheap pre/post snapshot of the worktree. Combines `git status --porcelain -z` with size and mtime of every
+     * listed path, so edits made through the shell are seen even when the file was already dirty. Failures yield
+     * a stable value, so they never count as a change.
+     */
+    internal fun workspaceFingerprint(): String =
+        runCatching {
+            val status = commandRunner.run(listOf("git", "status", "--porcelain", "-z"), root)
+            if (status.exitCode != 0) return@runCatching "git:${status.exitCode}"
+            val sb = StringBuilder(status.output)
+            for (entry in status.output.split('\u0000')) {
+                if (entry.length < 4) continue
+                val f = File(root, entry.substring(3).trim())
+                sb.append('|').append(f.path).append(':').append(f.length()).append(':').append(f.lastModified())
+            }
+            sb.toString().hashCode().toString()
+        }.getOrDefault("unavailable")
 
     /** Fast worktree listing. Skips `.git`, `build`, `.gradle`, and `node_modules`. */
     fun listFiles(
@@ -3163,11 +3283,28 @@ class VpsLocalTools(
         const val DEFAULT_LIST_MAX = 200
         const val MAX_RG_SEARCH_HITS = 200
         const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
+        private const val RG_TIMEOUT_SEC = 30L
+        /** True when a real `rg` binary answers `--version` on PATH (checked once per JVM). */
+        internal val RIPGREP_AVAILABLE: Boolean by lazy {
+            runCatching {
+                val p = ProcessBuilder("rg", "--version").redirectErrorStream(true).start()
+                p.inputStream.readBytes()
+                p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0
+            }.getOrDefault(false)
+        }
         /** Whole diff the critic may review (split into parts of one context each); bigger is "incomplete review". */
         const val MAX_ADVERSARIAL_DIFF_CHARS = 400_000
         const val OUTPUT_CAP = 16_000
         const val OUTPUT_HEAD = 4_000
         const val OUTPUT_TAIL = 12_000
+        /** Chars kept from the cut middle for compiler `e:` lines and assertion/FAILED lines (E2). */
+        const val OMITTED_KEY_LINES_RESERVE = 1_000
+        /** Head budget reserved for the omission marker plus [OMITTED_KEY_LINES_RESERVE]. */
+        private const val OMITTED_MARKER_BUDGET = 1_200
+        private val LONG_BUILD_RUNNER_REGEX =
+            Regex("""(?:^|[\s;&|(`/])(?:gradlew|gradle|cargo|pytest|mvnw?)(?![\w.-])|\bgo\s+test\b|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b""")
+        private val TESTBED_CD_PREFIX_REGEX = Regex("""^\s*cd\s+["']?/testbed(?:/[^\s;&"']*)?["']?\s*&&\s*""")
+        private val TESTBED_PATH_PREFIX_REGEX = Regex("""^/testbed/(?=\S)""")
         const val MAX_VERIFY_WAIT_MS = 30_000
         private const val MAX_SCAN_CHARS = 500_000
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
@@ -3935,7 +4072,10 @@ class VpsLocalTools(
             return Regex("""\brm\b[^;&|]*(?:\s~(?:/|\s|$)|\s/(?:\s|$|\*))""").containsMatchIn(collapsed)
         }
 
-        /** Keeps the first [OUTPUT_HEAD] and last [OUTPUT_TAIL] characters so error tails survive. */
+        /**
+         * Keeps the first [head] and last [tail] characters so error tails survive. The omitted middle still
+         * contributes its Kotlin `e:` diagnostics and assertion/FAILED lines (E2), within a small reserved budget.
+         */
         fun capCombinedOutput(
             text: String,
             maxChars: Int = OUTPUT_CAP,
@@ -3943,15 +4083,59 @@ class VpsLocalTools(
             tail: Int = OUTPUT_TAIL,
         ): String {
             if (text.length <= maxChars) return text
-            val keepTail = tail.coerceAtMost(maxChars)
-            val tailText = text.takeLast(keepTail)
-            val marker = "\n…[omitted]…\n"
-            val keepHead = (maxChars - tailText.length - marker.length).coerceAtLeast(0).coerceAtMost(head)
-            val omitted = (text.length - keepHead - tailText.length).coerceAtLeast(0)
-            val marked = "\n…[$omitted chars omitted]…\n"
-            val headBudget = (maxChars - tailText.length - marked.length).coerceAtLeast(0)
-            return text.take(headBudget) + marked + tailText
+            val tailLen = tail.coerceAtMost(maxChars)
+            val tailText = text.takeLast(tailLen)
+            // Head shrinks just enough to leave room for the marker and the preserved key lines.
+            val headLen = minOf(head, (maxChars - tailLen - OMITTED_MARKER_BUDGET).coerceAtLeast(0))
+            val headText = text.take(headLen)
+            val omitted = text.length - headLen - tailLen
+            val keyLines = keyDiagnosticLines(text.substring(headLen, text.length - tailLen))
+            val keyBlock =
+                if (keyLines.isEmpty()) "" else "…[key lines from omitted section]…\n" + keyLines.joinToString("\n") + "\n"
+            return headText + "\n…[$omitted chars omitted]…\n" + keyBlock + tailText
         }
+
+        /** Kotlin compiler diagnostics and test failure lines found in a region that is about to be cut. */
+        internal fun keyDiagnosticLines(
+            region: String,
+            maxLines: Int = 20,
+            maxChars: Int = OMITTED_KEY_LINES_RESERVE,
+        ): List<String> {
+            val picked = ArrayList<String>()
+            var used = 0
+            for (line in region.lineSequence()) {
+                val t = line.trim()
+                if (t.isEmpty()) continue
+                val key = ToolOutputBudget.isCompilerDiagnostic(t) || t.contains("AssertionError") || t.contains("FAILED")
+                if (!key) continue
+                val clipped = t.take(300)
+                if (picked.size >= maxLines || used + clipped.length + 1 > maxChars) break
+                picked += clipped
+                used += clipped.length + 1
+            }
+            return picked
+        }
+
+        /** E3: `gradlew`, `gradle`, `cargo`, `pytest`, `mvn`, `go test`, `npm test` get the full 600s; everything else 60s. */
+        internal fun effectiveShellTimeoutSec(command: String): Int =
+            if (LONG_BUILD_RUNNER_REGEX.containsMatchIn(command.lowercase())) MAX_SHELL_TIMEOUT_SEC else DEFAULT_SHELL_TIMEOUT_SEC
+
+        /** E1: drops a leading `cd /testbed[/sub] &&` or `/testbed/` path when the repo is not under /testbed. */
+        internal fun stripForeignTestbedPrefix(
+            command: String,
+            workspace: String,
+        ): String {
+            if (workspace == "/testbed" || workspace.startsWith("/testbed/")) return command
+            val afterCd = TESTBED_CD_PREFIX_REGEX.replaceFirst(command, "")
+            if (afterCd != command) return afterCd
+            return TESTBED_PATH_PREFIX_REGEX.replaceFirst(command, "")
+        }
+
+        /** E1: actionable message for exit 126 (permission denied / not executable). */
+        internal fun shellExit126Hint(workspace: String): String =
+            "hint: exit 126 = komut çalıştırılamadı (izin yok veya çalıştırılabilir değil). " +
+                "Script ise `chmod +x <dosya>` ver ya da `bash <dosya>` ile çağır. " +
+                "Komutlar repo kökünde ($workspace) çalışır; mutlak /testbed yolu kullanma.\n"
 
         fun redactInlineEnvSecrets(text: String): String = INLINE_ENV_SECRET_REGEX.replace(text) { m -> "${m.groupValues[1]}=$REDACTED" }
 

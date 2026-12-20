@@ -183,7 +183,8 @@ class OpenAiCompatClient(
         val body = JSONObject()
             .put("model", model)
             .put("messages", buildMessages(system, history))
-        effectiveMaxTokens(options.maxOutputTokens, options)?.let { body.put("max_tokens", it) }
+        val capKey = ModelPresetRegistry.maxOutputParamName(model)
+        effectiveMaxTokens(options.maxOutputTokens, options)?.let { body.put(capKey, it) }
         if (!GeminiClient.isGemini4(model)) {
             options.temperature?.let { body.put("temperature", it) }
         }
@@ -235,9 +236,9 @@ class OpenAiCompatClient(
             body.remove("temperature")
             res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
-        if (res.code == 400 && options.maxOutputTokens != null && errorMessage(res.body).contains("max_tokens", ignoreCase = true)) {
+        if (res.code == 400 && options.maxOutputTokens != null && body.has(capKey) && errorMessage(res.body).contains(capKey, ignoreCase = true)) {
             // The model's own output limit is lower than the configured one: let the API use its maximum.
-            body.remove("max_tokens")
+            body.remove(capKey)
             res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code == 400 && body.has("reasoning") && errorMessage(res.body).contains("reasoning", ignoreCase = true)) {

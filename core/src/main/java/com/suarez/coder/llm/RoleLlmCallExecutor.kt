@@ -81,11 +81,27 @@ open class RoleLlmCallExecutor(
                 // Back off before the same provider is retried. delay() throws CancellationException when the
                 // caller cancels, which propagates out of this function without another call.
                 if (failures < maxAttemptsPerProvider && !providerTracker.isExhausted(key)) {
-                    delay(RetryPolicy.exponentialMs(failures, retryBaseBackoffMs, retryMaxBackoffMs))
+                    delay(retryDelayMs(lastFailure, failures))
                 }
             }
         }
         throw lastFailure ?: LlmException("$role LLM call failed: all provider tiers are exhausted")
+    }
+
+    /**
+     * Wait before retrying the same provider. A 429 with a Retry-After header waits for that long, capped at
+     * [RATE_LIMIT_RETRY_AFTER_CAP_MS], because the provider has named the moment its quota window reopens.
+     * Every other failure uses the exponential schedule.
+     */
+    internal fun retryDelayMs(
+        failure: Throwable?,
+        failures: Int,
+    ): Long {
+        val llm = failure as? LlmException
+        if (llm?.httpCode == 429) {
+            RetryPolicy.retryAfterMs(llm.retryAfter, RATE_LIMIT_RETRY_AFTER_CAP_MS)?.let { return it }
+        }
+        return RetryPolicy.exponentialMs(failures, retryBaseBackoffMs, retryMaxBackoffMs)
     }
 
     private fun statusFromMessage(message: String?): Int? {
@@ -101,6 +117,9 @@ open class RoleLlmCallExecutor(
         const val DEFAULT_ROLE_TIMEOUT_MS = 120_000L
         const val DEFAULT_RETRY_BASE_BACKOFF_MS = 500L
         const val DEFAULT_RETRY_MAX_BACKOFF_MS = 8_000L
+
+        /** Longest Retry-After wait honored for a 429 before the same provider is retried. */
+        const val RATE_LIMIT_RETRY_AFTER_CAP_MS = 90_000L
 
         /**
          * Only an explicit HTTP or status marker yields a status code: "HTTP 404", "HTTP/1.1 429",

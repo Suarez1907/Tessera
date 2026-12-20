@@ -27,6 +27,23 @@ class HarnessFlagOverrides(
         return parseEnv(env) ?: defaultValue
     }
 
+    /**
+     * An env lookup that serves the overrides first: a key this job overrides reads as `"on"` or `"off"` (the
+     * spelling every TESSERA_* switch accepts), any other key falls through to [base]. Components that read switches
+     * through an env lookup therefore see the job's settings without knowing about overrides.
+     */
+    fun wrap(base: (String) -> String?): (String) -> String? =
+        { key ->
+            val name = key.trim()
+            val override =
+                overrides[name] ?: overrides.entries.firstOrNull { it.key.trim().equals(name, ignoreCase = true) }?.value
+            when (override) {
+                null -> base(key)
+                true -> "on"
+                false -> "off"
+            }
+        }
+
     companion object {
         /** No overrides at all: every lookup falls through to env/default. */
         val EMPTY = HarnessFlagOverrides(emptyMap())

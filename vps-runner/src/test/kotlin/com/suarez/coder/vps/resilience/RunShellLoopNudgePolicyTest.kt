@@ -5,127 +5,86 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunShellLoopNudgePolicyTest {
-    private fun shellCalls(
+    private fun feed(
         policy: RunShellLoopNudgePolicy,
-        n: Int,
-    ): List<RunShellLoopNudgePolicy.Action> = (1..n).map { policy.onToolCall("run_shell") }
+        counts: IntRange,
+    ): List<RunShellLoopNudgePolicy.Action> = counts.map { policy.onGuardCount(it) }
 
     @Test
-    fun streakIncrementsOnRunShell() {
+    fun defaultThresholdsFollowTheGuardLimits() {
         val policy = RunShellLoopNudgePolicy()
-        assertEquals(0, policy.currentStreak())
-        repeat(5) {
-            assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("run_shell"))
-        }
-        assertEquals(5, policy.currentStreak())
+        assertEquals(12, policy.softNudgeThreshold)
+        assertEquals(18, policy.urgentNudgeThreshold)
+        assertEquals(24, policy.hardStopThreshold)
     }
 
     @Test
-    fun softNudgeExactlyAtTen() {
+    fun softNudgeFiresOnlyOnTheCallThatReachesTwelve() {
         val policy = RunShellLoopNudgePolicy()
-        val actions = shellCalls(policy, 10)
-        repeat(9) { assertTrue(actions[it] is RunShellLoopNudgePolicy.Action.CONTINUE) }
-        val tenth = actions[9]
-        assertTrue(tenth is RunShellLoopNudgePolicy.Action.SOFT_NUDGE)
-        assertTrue((tenth as RunShellLoopNudgePolicy.Action.SOFT_NUDGE).message.contains("read_file"))
-        assertEquals(10, policy.currentStreak())
+        val actions = feed(policy, 1..17)
+        assertTrue(actions.take(11).all { it is RunShellLoopNudgePolicy.Action.CONTINUE })
+        val twelfth = actions[11]
+        assertTrue(twelfth is RunShellLoopNudgePolicy.Action.SOFT_NUDGE)
+        assertTrue((twelfth as RunShellLoopNudgePolicy.Action.SOFT_NUDGE).message.contains("read_file"))
+        assertTrue(actions.drop(12).all { it is RunShellLoopNudgePolicy.Action.CONTINUE })
     }
 
     @Test
-    fun urgentNudgeExactlyAtEighteen() {
+    fun urgentNudgeFiresOnceAtEighteen() {
         val policy = RunShellLoopNudgePolicy()
-        val actions = shellCalls(policy, 18)
-        repeat(17) {
-            assertTrue(
-                "call ${it + 1} should not be urgent",
-                actions[it] is RunShellLoopNudgePolicy.Action.CONTINUE ||
-                    actions[it] is RunShellLoopNudgePolicy.Action.SOFT_NUDGE,
-            )
-        }
-        val eighteenth = actions[17]
+        feed(policy, 1..17)
+        val eighteenth = policy.onGuardCount(18)
         assertTrue(eighteenth is RunShellLoopNudgePolicy.Action.URGENT_NUDGE)
-        assertTrue(
-            (eighteenth as RunShellLoopNudgePolicy.Action.URGENT_NUDGE).message.contains("write_file"),
-        )
+        assertTrue((eighteenth as RunShellLoopNudgePolicy.Action.URGENT_NUDGE).message.contains("write_file"))
+        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onGuardCount(19))
     }
 
     @Test
-    fun hardStopExactlyAtTwentyFour() {
+    fun oneNudgePerThresholdAcrossTheWholeStreak() {
         val policy = RunShellLoopNudgePolicy()
-        val actions = shellCalls(policy, 24)
-        repeat(23) {
-            assertTrue(
-                "call ${it + 1} should not be hard stop",
-                actions[it] !is RunShellLoopNudgePolicy.Action.HARD_STOP,
-            )
-        }
-        assertTrue(actions[23] is RunShellLoopNudgePolicy.Action.HARD_STOP)
+        // Counts 1..24 are the whole streak up to the guard's hard stop.
+        val nudges = feed(policy, 1..24).filter { it !is RunShellLoopNudgePolicy.Action.CONTINUE }
+        assertEquals(2, nudges.size)
+        assertTrue(nudges[0] is RunShellLoopNudgePolicy.Action.SOFT_NUDGE)
+        assertTrue(nudges[1] is RunShellLoopNudgePolicy.Action.URGENT_NUDGE)
     }
 
     @Test
-    fun fileMutationResetsStreak() {
+    fun repeatedCallsAtTheSameCountDoNotRepeatTheNudge() {
+        // Non-shell tools leave the guard count unchanged, so the policy sees the same count again.
         val policy = RunShellLoopNudgePolicy()
-        shellCalls(policy, 12)
-        assertEquals(12, policy.currentStreak())
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("write_file"))
-        assertEquals(0, policy.currentStreak())
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("patch_file"))
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("edit_file"))
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("apply_patch"))
-        assertEquals(0, policy.currentStreak())
-        // Explicit isFileMutation flag also resets even for shell-named tools.
-        shellCalls(policy, 3)
-        assertEquals(3, policy.currentStreak())
-        assertEquals(
-            RunShellLoopNudgePolicy.Action.CONTINUE,
-            policy.onToolCall("run_shell", isFileMutation = true),
-        )
-        assertEquals(0, policy.currentStreak())
+        feed(policy, 1..12)
+        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onGuardCount(12))
+        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onGuardCount(12))
     }
 
     @Test
-    fun nonShellReadToolsDoNotIncrementStreak() {
+    fun guardResetRearmsTheNudges() {
         val policy = RunShellLoopNudgePolicy()
-        repeat(30) {
-            assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("read_file"))
-            assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("list_files"))
-            assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("rg_search"))
-        }
-        assertEquals(0, policy.currentStreak())
+        feed(policy, 1..18)
+        // The guard resets to 0 after a file edit.
+        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onGuardCount(0))
+        val nudgesAfterReset = feed(policy, 1..12).filter { it !is RunShellLoopNudgePolicy.Action.CONTINUE }
+        assertEquals(1, nudgesAfterReset.size)
+        assertTrue(nudgesAfterReset[0] is RunShellLoopNudgePolicy.Action.SOFT_NUDGE)
     }
 
     @Test
-    fun customThresholds() {
-        val policy =
-            RunShellLoopNudgePolicy(
-                softNudgeThreshold = 3,
-                urgentNudgeThreshold = 5,
-                hardStopThreshold = 7,
-            )
-        val actions = shellCalls(policy, 7)
-        assertTrue(actions[2] is RunShellLoopNudgePolicy.Action.SOFT_NUDGE)
-        assertTrue(actions[4] is RunShellLoopNudgePolicy.Action.URGENT_NUDGE)
-        assertTrue(actions[6] is RunShellLoopNudgePolicy.Action.HARD_STOP)
-    }
-
-    @Test
-    fun resetClearsStreak() {
+    fun jumpStraightToUrgentFiresUrgentOnce() {
         val policy = RunShellLoopNudgePolicy()
-        shellCalls(policy, 15)
-        policy.reset()
-        assertEquals(0, policy.currentStreak())
-        assertTrue(policy.onToolCall("run_shell") is RunShellLoopNudgePolicy.Action.CONTINUE)
+        assertTrue(policy.onGuardCount(20) is RunShellLoopNudgePolicy.Action.URGENT_NUDGE)
+        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onGuardCount(21))
     }
 
     @Test
-    fun failOpenOnBlankAndWeirdToolNames() {
-        val policy = RunShellLoopNudgePolicy()
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall(""))
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("   "))
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("\u0000\u0001"))
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall("RUN_SHELL"))
-        assertEquals(1, policy.currentStreak())
-        assertEquals(RunShellLoopNudgePolicy.Action.CONTINUE, policy.onToolCall(" run_shell "))
-        assertEquals(2, policy.currentStreak())
+    fun customThresholdsDeriveTheUrgentLevelAndNameTheLimit() {
+        val policy = RunShellLoopNudgePolicy(softNudgeThreshold = 4, hardStopThreshold = 8)
+        assertEquals(6, policy.urgentNudgeThreshold)
+        val actions = feed(policy, 1..8)
+        assertTrue(actions[3] is RunShellLoopNudgePolicy.Action.SOFT_NUDGE)
+        assertTrue(actions[5] is RunShellLoopNudgePolicy.Action.URGENT_NUDGE)
+        val soft = actions[3] as RunShellLoopNudgePolicy.Action.SOFT_NUDGE
+        assertTrue(soft.message.contains("stopped at 8 counted calls"))
+        assertEquals(2, actions.count { it !is RunShellLoopNudgePolicy.Action.CONTINUE })
     }
 }

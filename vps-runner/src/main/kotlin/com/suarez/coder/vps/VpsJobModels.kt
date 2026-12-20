@@ -381,7 +381,7 @@ data class VpsJobSpec(
                 releaseTag = o.optString("releaseTag").trim(),
                 evalOnly = o.optBoolean("evalOnly", false),
                 evalBaseSha = o.optString("evalBaseSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
-                evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
+                evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(4000),
                 evalFiles = parseEvalFiles(o.optJSONObject("evalFiles")),
                 l1RecentTurns = o.optInt("l1RecentTurns", DEFAULT_L1_RECENT_TURNS).coerceIn(MIN_L1_RECENT_TURNS, MAX_L1_RECENT_TURNS),
                 gear2MinFiles =

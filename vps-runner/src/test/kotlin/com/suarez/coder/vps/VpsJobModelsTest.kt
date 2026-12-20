@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -85,5 +86,14 @@ class VpsJobModelsTest {
         val s = spec(baseBody().put("allowAutoMerge", true).put("redLines", JSONObject().put("allowAutoMerge", true)))
         assertTrue(s.blockMain)
         assertTrue(s.copy(allowAutoMerge = true).blockMain)
+    }
+
+    @Test
+    fun evalVerifyCommand_3000karakterKorunur_5000karakterIse4000eKadarKesilir() {
+        val long = "a".repeat(3000) + "b".repeat(2000)
+        val kept = spec(baseBody().put("evalVerifyCommand", long)).evalVerifyCommand
+        assertEquals(4000, kept.length)
+        assertEquals(long.take(4000), kept)
+        assertEquals("a".repeat(3000), spec(baseBody().put("evalVerifyCommand", "a".repeat(3000))).evalVerifyCommand)
     }
 }

@@ -18,7 +18,13 @@ Usage: bench/run.py --agents claude-code,codex,tessera [--tasks bench/tasks] [--
 Tasks mined from another repository (for example Rust tasks, see mine_tasks.py) run with --repo pointing at a clone of
 that repository and --tasks at their directory.
 """
-import argparse, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.request
+import argparse, glob, json, os, queue, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mine_tasks import strip_assert_hints  # noqa: E402
+
+# Longest silence tolerated on the event stream before it is treated as dead. The wall-clock limit applies regardless.
+SSE_SOCKET_TIMEOUT = 30
 
 PROMPT_TEMPLATE = """You are working in a {stack} repository checked out in the current directory.
 
@@ -255,8 +261,38 @@ def run_cli_agent(spec, task, d, timeout, repo='.'):
     price_from_tokens(meta, spec.get('price_env'))
     if spec.get('model_env'):
         meta['model'] = os.environ.get(spec['model_env']) or spec.get('default_model')
-    meta.update(agent_exit=rc, seconds=round(time.time() - t0, 1), log_tail=(stdout + stderr)[-1500:])
+    seconds = round(time.time() - t0, 1)
+    meta.update(agent_exit=rc, seconds=seconds, agent_seconds=seconds, log_tail=(stdout + stderr)[-1500:])
     return meta
+
+
+def _event_secs(data):
+    """Epoch seconds of an event: the runner's own ms timestamp when the frame carries one, else local receive time."""
+    ts = data.get('ts') if isinstance(data, dict) else None
+    if isinstance(ts, (int, float)) and ts > 0:
+        return ts / 1000.0
+    return time.time()
+
+
+def cancel_remote_job(url, token, jid):
+    """Asks the runner to stop a job (POST /v2/jobs/{id}/control with action=cancel). Best effort: False on error."""
+    req = urllib.request.Request(f"{url}/v2/jobs/{jid}/control", data=json.dumps({'action': 'cancel'}).encode(),
+                                 headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}, method='POST')
+    try:
+        urllib.request.urlopen(req, timeout=30).read()
+        return True
+    except Exception:
+        return False
+
+
+def _pump_lines(resp, out):
+    """Copies the event stream into a queue, then None when it ends (or a read fails)."""
+    try:
+        for raw in resp:
+            out.put(raw)
+    except Exception:
+        pass
+    out.put(None)
 
 
 def run_tessera(task, timeout, extra=None, repo='.'):
@@ -283,38 +319,60 @@ def run_tessera(task, timeout, extra=None, repo='.'):
         body['githubToken'] = os.environ['GITHUB_TOKEN']
     hdr = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', 'Accept': 'application/json'}
     t0 = time.time()
+    deadline = t0 + timeout
     req = urllib.request.Request(url + '/v2/jobs', data=json.dumps(body).encode(), headers=hdr, method='POST')
     job = json.loads(urllib.request.urlopen(req, timeout=60).read())
     jid = job.get('jobId') or job.get('job_id') or job.get('id')
     passed, tele, steps, last, failed_tests = None, {}, 0, '', []
+    start_s = end_s = None  # first worker/turn event, and eval_result: the agent's own time, without the verify
     req = urllib.request.Request(f"{url}/v2/jobs/{jid}/events", headers={'Authorization': f'Bearer {token}', 'Accept': 'text/event-stream'})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        ev = None
-        for raw in resp:
-            line = raw.decode(errors='ignore').rstrip('\n')
-            if line.startswith('event:'):
-                ev = line[6:].strip().lower()
-            elif line.startswith('data:'):
-                try:
-                    data = json.loads(line[5:].strip())
-                except Exception:
-                    data = {}
-                if ev == 'eval_result':
-                    passed = bool(data.get('passed'))
-                    failed_tests = data.get('failedTests') or []
-                if ev in ('telemetry', 'usage') or 'estimatedUsd' in data:
-                    tele.update({k: data[k] for k in ('estimatedUsd', 'inputTokens', 'outputTokens', 'cachedTokens') if k in data})
-                if ev and ('step' in ev or 'turn' in ev or ev == 'tool'):
-                    steps += 1
-                last = ev or last
-                if ev in ('completed', 'done', 'failed', 'error', 'cancelled', 'canceled', 'hard_stop', 'watchdog_stagnation', 'stalled') or data.get('terminal'):
-                    break
-            if time.time() - t0 > timeout:
-                last = 'timeout'
+    # A reader thread does the blocking reads; this loop waits on its queue with the wall-clock limit. A socket read
+    # timeout is not resumable (the stream is dead after one), so it ends the stream instead of being retried.
+    lines = queue.Queue()
+    resp = urllib.request.urlopen(req, timeout=SSE_SOCKET_TIMEOUT)
+    threading.Thread(target=_pump_lines, args=(resp, lines), daemon=True).start()
+    ev, finished = None, False
+    while True:
+        left = deadline - time.time()
+        try:
+            raw = lines.get(timeout=left) if left > 0 else lines.get_nowait()
+        except queue.Empty:
+            last = 'timeout'
+            break
+        if raw is None:
+            last = 'stream_ended'
+            break
+        line = raw.decode(errors='ignore').rstrip('\n')
+        if line.startswith('event:'):
+            ev = line[6:].strip().lower()
+        elif line.startswith('data:'):
+            try:
+                data = json.loads(line[5:].strip())
+            except Exception:
+                data = {}
+            now = _event_secs(data)
+            if start_s is None and ev and ('worker' in ev or 'turn' in ev):
+                start_s = now
+            if ev == 'eval_result':
+                passed = bool(data.get('passed'))
+                failed_tests = data.get('failedTests') or []
+                end_s = now
+            if ev in ('telemetry', 'usage') or 'estimatedUsd' in data:
+                tele.update({k: data[k] for k in ('estimatedUsd', 'inputTokens', 'outputTokens', 'cachedTokens') if k in data})
+            if ev and ('step' in ev or 'turn' in ev or ev == 'tool'):
+                steps += 1
+            last = ev or last
+            if ev in ('completed', 'done', 'failed', 'error', 'cancelled', 'canceled', 'hard_stop', 'watchdog_stagnation', 'stalled') or data.get('terminal'):
+                finished = True
                 break
+    if not finished:
+        # Stopped watching before the job ended (wall-clock limit or a dead stream): stop it on the runner too.
+        cancel_remote_job(url, token, jid)
+    agent_seconds = round(end_s - start_s, 1) if start_s is not None and end_s is not None else None
     return dict(passed_remote=passed, cost_usd=tele.get('estimatedUsd'), input_tokens=tele.get('inputTokens'),
                 output_tokens=tele.get('outputTokens'), cached_tokens=tele.get('cachedTokens'), turns=steps,
-                agent_exit=last, seconds=round(time.time() - t0, 1), job_id=jid, failed_tests=failed_tests)
+                agent_exit=last, seconds=round(time.time() - t0, 1), agent_seconds=agent_seconds, job_id=jid,
+                failed_tests=failed_tests)
 
 
 def main():
@@ -326,30 +384,50 @@ def main():
     ap.add_argument('--timeout', type=int, default=2700)
     ap.add_argument('--out', default='bench/results.jsonl')
     ap.add_argument('--keep', action='store_true', help='keep workspaces for inspection')
+    ap.add_argument('--no-assert-hints', action='store_true',
+                    help='drop the exact hidden-test assert lines from the prompts (names and interface stay)')
+    ap.add_argument('--set', dest='set_file', default='',
+                    help='run only the task ids listed in FILE (one per line, # starts a comment), in that order')
+    ap.add_argument('--repeat', type=int, default=1,
+                    help='run each task N times; each result line carries run_index (1..N)')
     a = ap.parse_args()
+    if a.repeat < 1:
+        sys.exit('--repeat must be at least 1')
     repo = os.path.abspath(a.repo)
     agents = dict(DEFAULT_AGENTS)
     extra = os.path.join(os.path.dirname(__file__), 'agents.json')
     if os.path.exists(extra):
         agents.update(json.load(open(extra)))
     tasks = [json.load(open(f)) for f in sorted(glob.glob(os.path.join(a.tasks, '*.json')))]
+    if a.set_file:
+        by_id = {t['id']: t for t in tasks}
+        ids = read_set(a.set_file)
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            sys.exit(f"--set {a.set_file}: not in {a.tasks}: {', '.join(missing)}")
+        tasks = [by_id[i] for i in ids]
     if a.limit:
         tasks = tasks[:a.limit]
+    if a.no_assert_hints:
+        for t in tasks:
+            t['prompt'] = strip_assert_hints(t['prompt'])
     done = set()
     if os.path.exists(a.out):
         for l in open(a.out):
             try:
-                o = json.loads(l); done.add((o['agent'], o['task']))
+                o = json.loads(l); done.add((o['agent'], o['task'], o.get('run_index', 1)))
             except Exception:
                 pass
     root = tempfile.mkdtemp(prefix='bench-')
+    runs = [(t, k) for t in tasks for k in range(1, a.repeat + 1)]
     for name in [x.strip() for x in a.agents.split(',') if x.strip()]:
         spec = agents[name]
-        for t in tasks:
-            if (name, t['id']) in done:
+        for t, k in runs:
+            if (name, t['id'], k) in done:
                 continue
-            print(f"[{name}] {t['id']} ...", flush=True)
-            rec = dict(agent=name, task=t['id'], difficulty=t.get('difficulty'), at=int(time.time()))
+            label = f"[{name}] {t['id']}" + (f" run {k}/{a.repeat}" if a.repeat > 1 else '')
+            print(f"{label} ...", flush=True)
+            rec = dict(agent=name, task=t['id'], difficulty=t.get('difficulty'), at=int(time.time()), run_index=k)
             try:
                 if spec.get('kind') == 'tessera_vps':
                     meta = run_tessera(t, a.timeout, spec.get('spec'), repo)
@@ -369,8 +447,19 @@ def main():
                 rec.update(passed=False, error=f"{type(e).__name__}: {e}"[:500])
             with open(a.out, 'a') as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + '\n')
-            print(f"[{name}] {t['id']} passed={rec.get('passed')} cost={rec.get('cost_usd')} s={rec.get('seconds')}", flush=True)
+            print(f"{label} passed={rec.get('passed')} cost={rec.get('cost_usd')} s={rec.get('seconds')}", flush=True)
     shutil.rmtree(root, ignore_errors=True)
+
+
+def read_set(path):
+    """Task ids in a --set file: one per line, blank lines and # comments ignored, duplicates dropped."""
+    ids = []
+    with open(path) as f:
+        for line in f:
+            tid = line.split('#', 1)[0].strip()
+            if tid and tid not in ids:
+                ids.append(tid)
+    return ids
 
 
 if __name__ == '__main__':
