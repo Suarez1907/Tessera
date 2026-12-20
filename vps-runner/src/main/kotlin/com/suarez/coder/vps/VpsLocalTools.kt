@@ -634,21 +634,26 @@ class VpsLocalTools(
             val target =
                 commitShas[b]?.trim()?.takeIf { Regex("^[0-9a-fA-F]{40}$").matches(it) } ?: b
             val merge =
-                commandRunner.run(
-                    listOf(
-                        "git",
-                        "-c",
-                        "user.name=Tessera VPS",
-                        "-c",
-                        "user.email=vps@tessera.local",
-                        "merge",
-                        "--no-ff",
-                        "-m",
-                        "merge(swarm): $b",
-                        target,
-                    ),
-                    integrationDir,
-                )
+                try {
+                    commandRunner.run(
+                        listOf(
+                            "git",
+                            "-c",
+                            "user.name=Tessera VPS",
+                            "-c",
+                            "user.email=vps@tessera.local",
+                            "merge",
+                            "--no-ff",
+                            "-m",
+                            "merge(swarm): $b",
+                            target,
+                        ),
+                        integrationDir,
+                    )
+                } catch (e: Exception) {
+                    runCatching { commandRunner.run(listOf("git", "merge", "--abort"), integrationDir) }
+                    throw e
+                }
             if (merge.exitCode != 0) {
                 val unmerged =
                     runCatching { commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), integrationDir) }
@@ -687,14 +692,16 @@ class VpsLocalTools(
                     listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", worktreeDir.absolutePath),
                     mirror,
                 )
-                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
-                if (branchName.isNotBlank() && isSafeBranch(branchName)) {
+            }
+            if (worktreeDir.exists()) {
+                runCatching { worktreeDir.deleteRecursively() }
+            }
+            runCatching { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror) }
+            if (branchName.isNotBlank() && isSafeBranch(branchName)) {
+                runCatching {
                     commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", "refs/heads/$branchName"), mirror)
                 }
             }
-        }
-        if (worktreeDir.exists()) {
-            runCatching { worktreeDir.deleteRecursively() }
         }
     }
 
