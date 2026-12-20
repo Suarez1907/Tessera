@@ -40,6 +40,7 @@ import com.suarez.coder.proof.InvariantMiner
 import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.swarm.SwarmDagPlan
+import com.suarez.coder.memory.CoreEmbeddingBackend
 import com.suarez.coder.wheel.NpuVirtualMemoryMmu
 import com.suarez.coder.wheel.SemanticWheelBus
 import com.suarez.coder.wheel.WheelGear
@@ -682,13 +683,15 @@ class VpsWheelJobRunner(
 
         var freeRouter: FreeTierPoolRouter? = null
         var freeActiveEndpointId: String? = null
-        val backend = JvmCoreEmbeddingBackend()
-        val mmu = NpuVirtualMemoryMmu(embeddingManager = backend)
+        // ONNX MiniLM (384) when TESSERA_EMBEDDING_MODEL_DIR + SHA-256 are valid; otherwise JVM hash backend (768).
+        val backend = OnnxMiniLmEmbeddingBackend.sharedOrFallback(envProvider)
+        val targetDims = (backend as? OnnxMiniLmEmbeddingBackend)?.dims ?: CoreEmbeddingBackend.DEFAULT_TARGET_DIMS
+        val mmu = NpuVirtualMemoryMmu(embeddingManager = backend, targetDim = targetDims)
         // Per-job harness thresholds (D9). The env var is read once per job; unset, blank or invalid means the defaults.
         val envThresholds =
             envProvider(HARNESS_THRESHOLDS_ENV)?.takeIf { it.isNotBlank() }?.let { HarnessThresholds.fromJson(it) }
         val thresholds = envThresholds ?: HarnessThresholds.DEFAULT
-        val bus = SemanticWheelBus(embeddingManager = backend, memoryMmu = mmu, thresholds = thresholds)
+        val bus = SemanticWheelBus(embeddingManager = backend, targetDim = targetDims, memoryMmu = mmu, thresholds = thresholds)
         val gearCtl = WheelGearAndThinkingController()
         val watchdog =
             ExecutionWatchdog(
