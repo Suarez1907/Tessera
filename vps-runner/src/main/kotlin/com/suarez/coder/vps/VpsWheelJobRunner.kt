@@ -25,6 +25,7 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
 import com.suarez.coder.llm.OpenAiMessageSanitizer
+import com.suarez.coder.llm.RetryPolicy
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.orchestrator.SecretScanner
 import com.suarez.coder.prompt.AppendOnlyTail
@@ -76,6 +77,7 @@ import com.suarez.coder.vps.routing.ComplexityRouteDecision
 import com.suarez.coder.vps.routing.ComplexityRouter
 import com.suarez.coder.vps.routing.OverflowJobContext
 import com.suarez.coder.vps.routing.ComplexitySignals
+import com.suarez.coder.vps.routing.JobPinScope
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
@@ -176,7 +178,7 @@ class VpsWheelJobRunner(
     private val rateBudgetScheduler: ModelRateBudgetScheduler =
         ModelRateBudgetScheduler(
             cacheAwarePin = {
-                envProvider("TESSERA_CACHE_AWARE_PIN")?.trim()?.lowercase(java.util.Locale.ROOT) in setOf("on", "true", "1")
+                DefaultOnFlag.isActive(envProvider("TESSERA_CACHE_AWARE_PIN"))
             },
         ),
     private val blindEditPolicy: BlindEditPolicy = BlindEditPolicy.WARN,
@@ -588,7 +590,7 @@ class VpsWheelJobRunner(
     override suspend fun run(ctx: VpsJobContext) {
         activeJobCount.incrementAndGet()
         try {
-            JobRun(ctx).execute()
+            withContext(JobPinScope(ctx.jobId)) { JobRun(ctx).execute() }
         } finally {
             activeJobCount.decrementAndGet()
         }
@@ -2503,6 +2505,7 @@ class VpsWheelJobRunner(
                                 callWorker,
                                 guardChain,
                                 estimateCallInputTokens() + PreCallBudgetGuard.DEFAULT_OUTPUT_TOKEN_ESTIMATE,
+                                scope = ctx.jobId,
                             ).model
                     harness.preCallBudgetDecision(
                         spentUsd = telemetry.estimatedUsd,
@@ -5853,6 +5856,8 @@ class VpsWheelJobRunner(
             )
         // P32a: flag OFF (default) leaves the chain untouched. Overflow candidates go first, the existing chain follows.
         val overflowJob = currentCoroutineContext()[OverflowJobContext]
+        // Failover pins belong to this job only. Two jobs on the same runner never share a sticky model.
+        val pinScope = currentCoroutineContext()[JobPinScope]?.jobId.orEmpty()
         val overflowCandidates =
             if (BedrockOverflowPlanner.isEnabled(envProvider(BedrockOverflowPlanner.ENV_FLAG))) {
                 BedrockOverflowPlanner.plan(
@@ -5867,7 +5872,7 @@ class VpsWheelJobRunner(
         @Suppress("NAME_SHADOWING")
         val escalationCandidates =
             if (overflowCandidates.isEmpty()) escalationCandidates else overflowCandidates + escalationCandidates
-        val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens)
+        val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens, scope = pinScope)
         var activeBinding = budgetSelection.binding
         if (budgetSelection.routed) {
             sse?.invoke(
@@ -6026,6 +6031,9 @@ class VpsWheelJobRunner(
                 var currentRequest = buildRequest(body)
                 var transientRetries = 0
                 var rateLimitWaits = 0
+                // Tokens billed by attempts that returned no usable answer. Added to the answer that finally succeeds,
+                // so telemetry and cost count them once.
+                var emptyAttemptUsage = Usage()
                 val strippedParams = HashSet<String>(2)
                 val failedFailoverKeys = HashSet<String>()
                 val allStallCandidates =
@@ -6102,6 +6110,7 @@ class VpsWheelJobRunner(
                             failedBinding,
                             remaining,
                             estimatedTokens,
+                            scope = pinScope,
                         )
                     if (!failover.routed) {
                         revertOverflowToPrimary(failedBinding)
@@ -6110,9 +6119,19 @@ class VpsWheelJobRunner(
                     activeBinding = failover.binding
                     if (reasonCode == "instant_failover_429") {
                         // Stay on the failover model for a sticky window; flipping back drops its warm KV-cache.
-                        rateBudgetScheduler.pinFailover(failedBinding, activeBinding, minMs = watchdog.thresholds.stickyRoutePinMs)
+                        rateBudgetScheduler.pinFailover(
+                            failedBinding,
+                            activeBinding,
+                            minMs = watchdog.thresholds.stickyRoutePinMs,
+                            scope = pinScope,
+                        )
                         if (!sameModelBinding(binding, failedBinding)) {
-                            rateBudgetScheduler.pinFailover(binding, activeBinding, minMs = watchdog.thresholds.stickyRoutePinMs)
+                            rateBudgetScheduler.pinFailover(
+                                binding,
+                                activeBinding,
+                                minMs = watchdog.thresholds.stickyRoutePinMs,
+                                scope = pinScope,
+                            )
                         }
                     }
                     url = resolveChatCompletionsUrl(activeBinding.baseUrl)
@@ -6359,7 +6378,8 @@ class VpsWheelJobRunner(
                                     reasonCode = reason,
                                     failureDescription = description,
                                     httpCode = if (rateLimited) 429 else res.code,
-                                    retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
+                                    // Same parser as the wait path: delta-seconds and HTTP-date both count.
+                                    retryAfterSec = RetryPolicy.retryAfterMs(res.retryAfter, Long.MAX_VALUE)?.let { (it + 999L) / 1_000L },
                                 )
                             ) {
                                 continue
@@ -6402,9 +6422,20 @@ class VpsWheelJobRunner(
                             activeBinding.model,
                             RateLimitObservation.fromHeaders(res.rateLimitHeaders),
                         )
-                        return@awaitWithSseHeartbeat parsed.response.copy(servedBy = activeBinding)
+                        return@awaitWithSseHeartbeat parsed.response.copy(
+                            usage = parsed.response.usage + emptyAttemptUsage,
+                            servedBy = activeBinding,
+                        )
                     }
-                    recordFreeResponse(res.code, res.rateLimitHeaders)
+                    // An empty or malformed 200 can still carry a usage block. The provider bills it, so count it.
+                    val billed = parsed.emptyUsage
+                    if (billed != null) {
+                        emptyAttemptUsage += billed
+                        recordFreeResponse(res.code, res.rateLimitHeaders, tokensUsed = billed.input + billed.output)
+                        rateBudgetScheduler.recordUsage(activeBinding.provider, activeBinding.model, billed.input, billed.output)
+                    } else {
+                        recordFreeResponse(res.code, res.rateLimitHeaders)
+                    }
                     if (parsed.retryable &&
                         tryScheduleTransientRetry(
                             httpCode = res.code,
@@ -6432,7 +6463,11 @@ class VpsWheelJobRunner(
                 ?: return ParsedLlmBody(errorMessage = "LLM geçersiz JSON yanıtı ($role)", retryable = true)
         val rawMsg =
             json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?: return ParsedLlmBody(errorMessage = "LLM message eksik ($role)", retryable = true)
+                ?: return ParsedLlmBody(
+                    errorMessage = "LLM message eksik ($role)",
+                    retryable = true,
+                    emptyUsage = parseUsage(json.optJSONObject("usage")).takeIf { it.input > 0L || it.output > 0L },
+                )
         dropNullReasoningContent(rawMsg)
         val content = rawMsg.opt("content")
         val text =
@@ -6453,7 +6488,11 @@ class VpsWheelJobRunner(
             }
         val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
         if (text.isBlank() && toolCalls.isEmpty()) {
-            return ParsedLlmBody(errorMessage = "LLM boş yanıt ($role)", retryable = true)
+            return ParsedLlmBody(
+                errorMessage = "LLM boş yanıt ($role)",
+                retryable = true,
+                emptyUsage = parseUsage(json.optJSONObject("usage")).takeIf { it.input > 0L || it.output > 0L },
+            )
         }
         val usage = parseUsage(json.optJSONObject("usage"))
         return ParsedLlmBody(
@@ -6470,6 +6509,8 @@ class VpsWheelJobRunner(
         val response: LlmResponse? = null,
         val errorMessage: String = "",
         val retryable: Boolean = false,
+        /** Usage reported with an unusable 200 body (no choices or empty text). Null when the body had none. */
+        val emptyUsage: Usage? = null,
     )
 
     // ---------------------------------------------------------------- yardımcılar

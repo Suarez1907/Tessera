@@ -25,14 +25,16 @@ class BedrockOverflowPlannerTest {
     ) = BedrockOverflowPlanner.plan(primary, configured, { env[it] }, gate)
 
     @Test
-    fun flagParsing_defaultOff() {
-        assertFalse(BedrockOverflowPlanner.isEnabled(null))
-        assertFalse(BedrockOverflowPlanner.isEnabled(""))
-        assertFalse(BedrockOverflowPlanner.isEnabled("off"))
-        assertFalse(BedrockOverflowPlanner.isEnabled("0"))
+    fun flagParsing_defaultOn() {
+        assertTrue(BedrockOverflowPlanner.isEnabled(null))
+        assertTrue(BedrockOverflowPlanner.isEnabled(""))
         assertTrue(BedrockOverflowPlanner.isEnabled("on"))
         assertTrue(BedrockOverflowPlanner.isEnabled(" TRUE "))
         assertTrue(BedrockOverflowPlanner.isEnabled("1"))
+        assertFalse(BedrockOverflowPlanner.isEnabled("off"))
+        assertFalse(BedrockOverflowPlanner.isEnabled(" OFF "))
+        assertFalse(BedrockOverflowPlanner.isEnabled("false"))
+        assertFalse(BedrockOverflowPlanner.isEnabled("0"))
     }
 
     @Test
