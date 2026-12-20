@@ -1146,11 +1146,12 @@ class VpsWheelJobRunner(
                     }.getOrDefault(emptyList())
                 telemetry.graphNeighborhoodHits = graphHits.size
                 val graphBlock = knowledgeGraph.renderCompactNeighborhood(graphHits)
+                val autoPrefetch = AutoContextPrefetchWiring.prefetchForWorker(workdir, spec.prompt)
                 val starterPack =
                     if (spec.readOnly) {
                         TaskStarterPack.Pack(emptyList(), "")
                     } else {
-                        runCatching { TaskStarterPack.build(workdir, spec.prompt, hintPaths) }
+                        runCatching { TaskStarterPack.build(workdir, spec.prompt, hintPaths, prefetchedFiles = autoPrefetch.files) }
                             .getOrDefault(TaskStarterPack.Pack(emptyList(), ""))
                             .let { it.copy(text = secretMasker.mask(it.text)) }
                     }
@@ -1163,7 +1164,6 @@ class VpsWheelJobRunner(
 
                 // ---- P16F: AutoContextPrefetcher — prompt'ta anılan dosya/sembolleri işçiye hazır ver ----
                 // Yalnızca >= 1 eşleşme varsa eklenir; hata olursa iş düşmez, blok boş kalır.
-                val autoPrefetch = AutoContextPrefetchWiring.prefetchForWorker(workdir, spec.prompt)
                 if (autoPrefetch.matchedFiles >= 1) {
                     ctx.emit(
                         "status",
@@ -2393,9 +2393,12 @@ class VpsWheelJobRunner(
             if (activeFreeRouter != null && freeActiveEndpointId != null) {
                 freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
+            val routeDecision = if (spec.complexityRouting) routeWorkerTurn(turn, freeTierCtx != null) else null
+            val routedWorker = routeDecision?.takeIf { it.routed }?.selected
+            val callWorker = routedWorker ?: roles.outer
             val promptMessages =
                 toolResultHistory.view(
-                    compactWorkerPromptIfNeeded(workerMessages),
+                    compactWorkerPromptIfNeeded(workerMessages, callWorker.model, freeTierCtx != null),
                     cacheWarm = affinityDecision.isWarm,
                 ) { type, payload ->
                     if (type == "tool_result_compaction" && payload.optInt("compactedCount", 0) > 0) {
@@ -2424,9 +2427,6 @@ class VpsWheelJobRunner(
                             .put("cause", report.suspectedCause.orEmpty()),
                     )
                 }
-            val routeDecision = if (spec.complexityRouting) routeWorkerTurn(turn, freeTierCtx != null) else null
-            val routedWorker = routeDecision?.takeIf { it.routed }?.selected
-            val callWorker = routedWorker ?: roles.outer
             // Provider-specific reasoning keys from another provider would break the call, so strip them on switch.
             val providerSwitched =
                 spec.complexityRouting &&
@@ -2693,7 +2693,7 @@ class VpsWheelJobRunner(
             return finalVerify(workerMessages)
         }
 
-        /** P33b: opt-in (`TESSERA_TOOL_RESULT_COMPACTION=on`) view that shortens older tool results. Per job. */
+        /** P33b: view that shortens older tool results. Per job. */
         private val toolResultHistory = ToolResultHistoryCompactor()
         private var lastCompactedTurn: Int = -1
         private var cachedCompactionDigest: JSONObject? = null
@@ -2711,11 +2711,10 @@ class VpsWheelJobRunner(
         }
 
         /**
-         * Keeps the append-only ledger intact; applies hysteresis (32K high-watermark, 18K target,
-         * 3-turn cooldown, 60K emergency ceiling) and reuses the exact cached digest between compactions
+         * Keeps the append-only ledger intact; applies tail-only hysteresis and reuses the exact cached digest between compactions
          * so KV-cache stays warm across turns.
          */
-        private fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail): List<JSONObject> {
+        private fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail, model: String, freeTier: Boolean): List<JSONObject> {
             val prefixCount = workerMessages.prefixCount.coerceAtMost(workerMessages.size)
             val prefix = workerMessages.take(prefixCount)
             val activePrompt =
@@ -2724,22 +2723,13 @@ class VpsWheelJobRunner(
                 } else {
                     workerMessages
                 }
-            val effectiveChars = activePrompt.sumOf { it.toString().length }
-            val effectiveTokens = TurnContextCompactor.estimateTokens(effectiveChars)
-            if (!TurnContextCompactor.shouldCompact(
-                    effectiveTokens = effectiveTokens,
-                    currentTurn = turn,
-                    lastCompactedTurn = lastCompactedTurn,
-                    highWatermarkTokens = thresholds.compactorHighWatermarkTokens,
-                    cooldownTurns = thresholds.compactorCooldownTurns,
-                )
-            ) {
+            val contextWindow = if (freeTier) 0 else com.suarez.coder.llm.ModelPresetRegistry.resolve(model).contextWindow
+            val budget = TurnContextCompactor.budgetForContextWindow(contextWindow)
+            if (!TurnContextCompactor.shouldCompactTail(activePrompt, prefixCount, turn, lastCompactedTurn, budget)) {
                 return activePrompt
             }
-            val prefixChars = prefix.sumOf { it.toString().length }
-            val remainingBudget = (thresholds.compactorTargetTokens - TurnContextCompactor.estimateTokens(prefixChars)).coerceAtLeast(1)
             val entries = workerMessages.drop(prefixCount).map(TurnEntry::fromChatMessage)
-            val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = remainingBudget)
+            val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = budget.target)
             if (!result.compacted) return activePrompt
             resetReadStateAfterCompaction()
             ctx.emit("context_compacted", result.toEventJson().put("round", turn))
@@ -3077,8 +3067,6 @@ class VpsWheelJobRunner(
             }
             startSpeculativeCritic()
             // ---- Kör Denetçi: Gradle doğrulaması ----
-            // Default task ise final kapsam etkilenen modüllerden çözülür; özel
-            // gradleTask aynen korunur. Final kapıda --tests filtresi kullanılmaz.
             val finalGradleTask =
                 if (godot != null) {
                     "godot"
@@ -3087,7 +3075,9 @@ class VpsWheelJobRunner(
                         configuredTask = gradleTask,
                         changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
                         isFinalGate = true,
-                        resolveFinalTask = ::resolveFinalGradleTask,
+                        resolveFinalTask = { task, paths ->
+                            resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
+                        },
                         repoRoot = workdir,
                     ).task
                 } else {
@@ -4188,7 +4178,7 @@ class VpsWheelJobRunner(
             hiddenEvalEmitted = true
             // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
             // Hidden tests arrive with the job and overwrite whatever the agent wrote at those paths.
-            for ((path, content) in spec.evalFiles) runCatching { tools.writeFile(path, content) }
+            val hiddenWriteErrors = writeHiddenEvalFiles(tools, spec.evalFiles)
             val verifyCmd =
                 spec.evalVerifyCommand.ifBlank {
                     "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q"
@@ -4211,8 +4201,7 @@ class VpsWheelJobRunner(
                 }
             ctx.emit(
                 "eval_result",
-                JSONObject()
-                    .put("passed", verify.exitCode == 0)
+                hiddenEvalOutcome(verify.exitCode, hiddenWriteErrors.map { tools.redactSensitiveText(it, sensitiveValues) })
                     .put("stopReason", stopReason)
                     .put("verifyExit", verify.exitCode)
                     .put("changedFiles", tools.changedPaths().size)
@@ -6544,7 +6533,7 @@ class VpsWheelJobRunner(
                         explicitTests = testsFilter,
                         changedPaths = runCatching { tools.changedPaths() }.getOrDefault(emptyList()),
                         isFinalGate = false,
-                        resolveFinalTask = ::resolveFinalGradleTask,
+                        resolveFinalTask = { task, paths -> resolveFinalGradleTask(task, paths) },
                         repoRoot = tools.root,
                     )
                 if (fastRes.narrowed) emitEvent?.invoke("fast_verify", fastRes.toSsePayload())
@@ -7122,18 +7111,88 @@ class VpsWheelJobRunner(
         "${binding.provider.ifBlank { "default" }}|${binding.baseUrl}|${binding.model}"
 
     /**
-     * Final pre-PR Gradle kapsamı: yalnızca varsayılan görev dinamik çözülür; özel
-     * görevler aynen korunur. Boş değişen listesi varsayılan göreve düşer.
+     * Final pre-PR Gradle kapsamı: varsayılan görev etkilenen modüllerden çözülür.
+     * Eval işlerinde mevcut, istemde adı geçen test sınıflarıyla da sınırlandırılır.
      */
     internal fun resolveFinalGradleTask(
         configuredTask: String,
         changedPaths: List<String>,
-    ): String =
-        if (configuredTask.trim() == DEFAULT_GRADLE_TASK) {
-            VpsLocalTools.resolveAffectedGradleTask(changedPaths, DEFAULT_GRADLE_TASK)
+        evalOnly: Boolean = false,
+        prompt: String = "",
+        repoRoot: File? = null,
+    ): String {
+        val tasks = if (configuredTask.trim() == DEFAULT_GRADLE_TASK) {
+            VpsLocalTools.resolveAffectedGradleTask(changedPaths, DEFAULT_GRADLE_TASK, evalOnly)
         } else {
             configuredTask
         }
+        if (!evalOnly) return tasks
+        if (!tasks.trim().split(Regex("\\s+")).all { it.matches(Regex("[:A-Za-z0-9_.-]+")) } ||
+            !com.suarez.coder.vps.verify.GradleTestTaskPolicy.isTestTask(tasks)
+        ) return tasks
+        val requestedTests = Regex("""(?<![A-Za-z0-9_])((?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Z][A-Za-z0-9_]*(?:Test|Tests)|Test[A-Z][A-Za-z0-9_]*))(?:\.(?:kt|java))?\b""")
+            .findAll(prompt)
+            .map { it.groupValues[1] }
+            .distinct()
+            .toList()
+        if (requestedTests.isEmpty()) return tasks
+        val taskList = tasks.trim().split(Regex("\\s+"))
+        val testPaths = if (repoRoot == null) {
+            changedPaths
+        } else {
+            val names = requestedTests.map { it.substringAfterLast('.') }.toSet()
+            taskList.flatMap { task ->
+                val module = task.substringBeforeLast(':', "").removePrefix(":")
+                val src = File(File(repoRoot, module), "src")
+                if (!src.canonicalFile.toPath().startsWith(repoRoot.canonicalFile.toPath())) return@flatMap emptyList()
+                src.walkTopDown()
+                    .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                    .filter {
+                        !java.nio.file.Files.isSymbolicLink(it.toPath()) &&
+                            it.isFile && it.extension in setOf("kt", "java") && it.nameWithoutExtension in names
+                    }
+                    .map { it.relativeTo(repoRoot).invariantSeparatorsPath }
+                    .filter { Regex("""(?:^|/)src/test[^/]*/""").containsMatchIn(it) }
+                    .toList()
+            }
+        }
+        val tests = if (repoRoot == null) requestedTests else requestedTests.filter { test ->
+            testPaths.any { it.substringAfterLast('/').substringBeforeLast('.') == test.substringAfterLast('.') }
+        }
+        if (tests.isEmpty()) return tasks
+        return taskList.joinToString(" ") { task ->
+            val module = task.substringBeforeLast(':').removePrefix(":")
+            val selected = if (taskList.size == 1) {
+                tests
+            } else {
+                tests.filter { test ->
+                    val name = test.substringAfterLast('.')
+                    val matchingPaths = testPaths.filter { path ->
+                        path.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.') == name
+                    }
+                    matchingPaths.isEmpty() || matchingPaths.any { it.replace('\\', '/').removePrefix("./").startsWith("$module/") }
+                }
+            }
+            task + selected.joinToString("") { " --tests $it" }
+        }
+    }
+
+    internal fun writeHiddenEvalFiles(tools: VpsLocalTools, files: Map<String, String>): List<String> =
+        files.mapNotNull { (path, content) ->
+            runCatching {
+                val file = tools.resolve(path)
+                require(file.relativeTo(tools.root.canonicalFile).invariantSeparatorsPath.split('/').none { it == ".git" }) {
+                    "Git metadata path is not allowed"
+                }
+                file.parentFile?.mkdirs()
+                file.writeText(content)
+            }.exceptionOrNull()?.let { "$path: ${it.message.orEmpty()}" }
+        }
+
+    internal fun hiddenEvalOutcome(verifyExit: Int, hiddenWriteErrors: List<String>): JSONObject =
+        JSONObject()
+            .put("passed", verifyExit == 0 && hiddenWriteErrors.isEmpty())
+            .put("hiddenWriteErrors", JSONArray(hiddenWriteErrors))
 
     private fun currentChangedPathsForFinalVerify(
         tools: VpsLocalTools,
