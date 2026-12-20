@@ -218,18 +218,30 @@ class HarnessWiring(
         model: String,
         estimateInputTokens: () -> Int,
         estimatedOutputTokens: Int = PreCallBudgetGuard.DEFAULT_OUTPUT_TOKEN_ESTIMATE,
+        /** B14: fraction of the input served from the prompt cache on the previous turn. 0.0 gives no discount. */
+        cacheHitRatio: Double = 0.0,
+        /**
+         * B14/B16: the models the call may run on. One entry prices that model. More than one (an unpriced model in a
+         * capped job) prices the highest tier among them.
+         */
+        pricedModels: List<String> = listOf(model),
     ): PreCallBudgetGuard.Decision? =
         try {
             if (!PreCallBudgetGuard.isEnabled(envProvider(PreCallBudgetGuard.ENV_FLAG))) {
                 null
             } else {
-                val price = Pricing.defaultFor(model)
+                val price =
+                    if (pricedModels.size <= 1) {
+                        Pricing.defaultFor(pricedModels.firstOrNull() ?: model)
+                    } else {
+                        Pricing.highestTier(pricedModels)
+                    }
                 PreCallBudgetGuard.checkBeforeCall(
                     spentUsd = spentUsd,
                     maxBudgetUsd = maxBudgetUsd,
                     estimatedInputTokens = estimateInputTokens(),
                     estimatedOutputTokens = estimatedOutputTokens,
-                    inputUsdPer1M = price.input,
+                    inputUsdPer1M = Pricing.effectiveInputPrice(price, cacheHitRatio),
                     outputUsdPer1M = price.output,
                 )
             }

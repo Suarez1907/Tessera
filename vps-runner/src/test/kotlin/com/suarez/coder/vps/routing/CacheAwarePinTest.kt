@@ -109,6 +109,37 @@ class CacheAwarePinTest {
     }
 
     @Test
+    fun pinsAreScopedToTheJobThatCreatedThem() {
+        val s = scheduler()
+        s.pinFailover(primary, cachedFallback, minTurns = 3, minMs = 60_000L, scope = "job-a")
+
+        assertTrue(s.isPinned(primary, scope = "job-a"))
+        assertFalse(s.isPinned(primary, scope = "job-b"))
+        // Job B is not redirected by job A's pin and keeps the primary.
+        assertEquals(primary, s.selectCandidate(primary, listOf(cachedFallback), 25_000, scope = "job-b").binding)
+        assertEquals(cachedFallback, s.selectCandidate(primary, listOf(cachedFallback), 25_000, scope = "job-a").binding)
+    }
+
+    @Test
+    fun oneRecentPrimaryFailureDoesNotPullTheJobBackEarly() {
+        val s = scheduler()
+        s.recordFailure(primary.provider, primary.model, httpStatus = 429, retryAfterSec = 5)
+        s.pinFailover(primary, bedrock, minTurns = 0, minMs = 120_000L)
+
+        // Primary cooldown (5 s) is over, but the primary failed only 10 s ago.
+        nowMs += 10_000L
+        val stillPinned = s.selectCandidate(primary, listOf(bedrock), 25_000)
+        assertEquals(bedrock, stillPinned.binding)
+        assertEquals("sticky_failover_429", stillPinned.reason)
+
+        // Quiet for the full recovery window: the job goes back to the warm primary.
+        nowMs += 50_000L
+        val back = s.selectCandidate(primary, listOf(bedrock), 25_000)
+        assertEquals(primary, back.binding)
+        assertEquals("cache_aware_return", back.reason)
+    }
+
+    @Test
     fun pinToBedrockDeepseekReturnsToWarmPrimaryAfterCooldown() {
         val deepseek = bedrock.copy(model = "deepseek.v3.2")
         val s = scheduler()

@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class VpsLocalToolsTest {
     @Test
@@ -79,9 +81,9 @@ class VpsLocalToolsTest {
     }
 
     @Test
-    fun resolveAffectedGradleTask_unrelatedPathsFallBackToDefault() {
+    fun resolveAffectedGradleTask_docsOnlyRunsNoGradle() {
         assertEquals(
-            "testDebugUnitTest",
+            VpsLocalTools.NO_GRADLE_MODULE_TASK,
             VpsLocalTools.resolveAffectedGradleTask(listOf("docs/readme.md")),
         )
     }
@@ -166,5 +168,69 @@ class VpsLocalToolsTest {
                 listOf("vps-runner/src/main/kotlin/A.kt"),
             ),
         )
+    }
+
+    @Test
+    fun evalFinalVerificationUsesChangedModulesAndNamedTests() {
+        val runner = VpsWheelJobRunner()
+        val core = listOf("core/src/main/java/A.kt")
+        assertEquals(":core:test", runner.resolveFinalGradleTask("testDebugUnitTest", core, true))
+        assertEquals(
+            ":core:test --tests ExampleTest --tests com.example.OtherTests",
+            runner.resolveFinalGradleTask(
+                "testDebugUnitTest", core, true,
+                "Run ExampleTest.kt, ExampleTest and com.example.OtherTests.",
+            ),
+        )
+        assertEquals(
+            ":core:test --tests CoreTest :vps-runner:test --tests RunnerTest",
+            runner.resolveFinalGradleTask(
+                "testDebugUnitTest", core + listOf(
+                    "vps-runner/src/main/kotlin/B.kt", "core/src/test/CoreTest.kt", "vps-runner/src/test/RunnerTest.kt",
+                ), true,
+                "CoreTest and RunnerTest",
+            ),
+        )
+        assertEquals(
+            ":core:test --tests TestUnknown :vps-runner:test --tests TestUnknown",
+            runner.resolveFinalGradleTask(
+                "testDebugUnitTest", core + "vps-runner/src/main/kotlin/B.kt", true, "TestUnknown",
+            ),
+        )
+        assertEquals(
+            ":core:test :vps-runner:test",
+            runner.resolveFinalGradleTask("testDebugUnitTest", core, false, "ExampleTest"),
+        )
+        assertEquals(
+            ":core:compileKotlin",
+            runner.resolveFinalGradleTask(":core:compileKotlin", core, true, "ExampleTest"),
+        )
+        assertEquals(
+            ":core:test --tests ExampleTest",
+            runner.resolveFinalGradleTask(":core:test", core, true, "ExampleTest"),
+        )
+    }
+
+    @Test
+    fun evalFinalVerificationDoesNotFilterToHiddenTestsNotYetInstalled() {
+        val root = Files.createTempDirectory("eval-final-tests").toFile()
+        try {
+            val runner = VpsWheelJobRunner()
+            val core = listOf("core/src/main/java/A.kt")
+            val hidden = setOf("core/src/test/kotlin/HiddenTest.kt")
+            assertEquals(
+                ":core:test",
+                runner.resolveFinalGradleTask("testDebugUnitTest", core, true, "HiddenTest", root),
+            )
+            val test = File(root, hidden.single())
+            test.parentFile.mkdirs()
+            test.writeText("class HiddenTest")
+            assertEquals(
+                ":core:test --tests HiddenTest",
+                runner.resolveFinalGradleTask("testDebugUnitTest", core, true, "HiddenTest", root),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

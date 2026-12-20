@@ -104,7 +104,7 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
             Param("wheel.gear2Files", 5, Type.INT, 3, 2.0, 8.0, description = "Vites 2 dosya eşiği", measured = true),
             Param("wheel.gear3Files", 5, Type.INT, 6, 4.0, 16.0, description = "Vites 3 dosya eşiği", measured = true),
             Param("npu.l1Entries", 5, Type.INT, 64, 16.0, 256.0, description = "L1 bellek boyutu"),
-            Param("vps.spinBreakerEnforce", 5, Type.BOOL, false, description = "Döngü kesici müdahale etsin (yalnızca kayıt değil)", measured = true),
+            Param("vps.spinBreakerEnforce", 5, Type.BOOL, true, description = "Döngü kesici müdahale etsin (yalnızca kayıt değil)", measured = true),
             Param("vps.spinBreakerThreshold", 5, Type.INT, 3, 2.0, 6.0, description = "Döngü kesici: ilerlemesiz tur eşiği", measured = true),
             Param("vps.l1RecentTurns", 5, Type.INT, 3, 2.0, 8.0, description = "Tam metin tutulan son tur sayısı (VPS)", measured = true),
             Param("swarm.maxBranches", 5, Type.INT, 2, 2.0, 3.0, description = "Paralel alt görev sayısı", measured = true),

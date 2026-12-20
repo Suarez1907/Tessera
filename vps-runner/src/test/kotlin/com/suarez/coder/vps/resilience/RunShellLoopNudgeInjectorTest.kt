@@ -1,114 +1,99 @@
 package com.suarez.coder.vps.resilience
 
-import com.suarez.coder.vps.harness.HarnessFlagOverrides
+import com.suarez.coder.vps.VpsWheelJobRunner
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunShellLoopNudgeInjectorTest {
-    private val flagName = RunShellLoopNudgeInjector.ENV_FLAG
+    private fun injector(): RunShellLoopNudgeInjector = RunShellLoopNudgeInjector(RunShellLoopNudgePolicy())
 
-    private fun envOf(value: String?): (String) -> String? = { key -> if (key == flagName) value else null }
-
-    private fun injectorOn(): RunShellLoopNudgeInjector =
-        RunShellLoopNudgeInjector.createIfEnabled(envProvider = envOf("1"))
-            ?: error("flag ON must produce an injector")
-
-    private fun runShell(
+    /** Feeds guard counts 1..n, as the runner does after each run_shell call. */
+    private fun runShellCalls(
         injector: RunShellLoopNudgeInjector,
         n: Int,
         output: String = "exit=0",
-    ): List<RunShellLoopNudgeInjector.Outcome> = (1..n).map { injector.onToolResult("run_shell", false, output) }
+    ): List<RunShellLoopNudgeInjector.Outcome> = (1..n).map { injector.onToolResult(it, output) }
 
     @Test
-    fun flagOffYieldsNoInjector() {
-        assertNull(RunShellLoopNudgeInjector.createIfEnabled(envProvider = envOf(null)))
-        assertNull(RunShellLoopNudgeInjector.createIfEnabled(envProvider = envOf("")))
-        assertNull(RunShellLoopNudgeInjector.createIfEnabled(envProvider = envOf("0")))
-        assertNull(RunShellLoopNudgeInjector.createIfEnabled(envProvider = envOf("false")))
-        assertNull(RunShellLoopNudgeInjector.createIfEnabled(envProvider = envOf("maybe")))
-    }
+    fun softNudgeIsAppendedOnlyOnTheTwelfthCall() {
+        val injector = injector()
+        val outcomes = runShellCalls(injector, 13, output = "RESULT")
 
-    @Test
-    fun flagOffOverrideBeatsEnvAndFlagOnOverrideWorks() {
-        val offOverride = HarnessFlagOverrides(mapOf(flagName to false))
-        assertNull(RunShellLoopNudgeInjector.createIfEnabled(offOverride, envOf("1")))
-
-        val onOverride = HarnessFlagOverrides(mapOf(flagName to true))
-        assertNotNull(RunShellLoopNudgeInjector.createIfEnabled(onOverride, envOf(null)))
-    }
-
-    @Test
-    fun flagOnEnvAcceptsTruthyValues() {
-        listOf("1", "true", "on", "yes").forEach { value ->
-            assertNotNull("value $value", RunShellLoopNudgeInjector.createIfEnabled(envProvider = envOf(value)))
-        }
-    }
-
-    @Test
-    fun flagOnSoftNudgeInjectedExactlyAtTen() {
-        val injector = injectorOn()
-        val outcomes = runShell(injector, 10, output = "RESULT")
-
-        outcomes.take(9).forEach { outcome ->
+        outcomes.take(11).forEach { outcome ->
             assertNull(outcome.nudge)
             assertEquals("RESULT", outcome.modelOutput)
         }
-        val tenth = outcomes[9]
-        assertNotNull(tenth.nudge)
-        assertEquals(RunShellLoopNudgeInjector.Nudge.Level.SOFT, tenth.nudge!!.level)
-        assertEquals(10, tenth.nudge!!.streak)
-        assertTrue(tenth.modelOutput.startsWith("RESULT\n\nSOFT NUDGE:"))
-        assertTrue(tenth.modelOutput.endsWith(tenth.nudge!!.message))
+        val twelfth = outcomes[11]
+        assertEquals(RunShellLoopNudgeInjector.Nudge.Level.SOFT, twelfth.nudge!!.level)
+        assertEquals(12, twelfth.nudge!!.streak)
+        assertTrue(twelfth.modelOutput.startsWith("RESULT\n\nSOFT NUDGE:"))
+        assertTrue(twelfth.modelOutput.endsWith(twelfth.nudge!!.message))
+        // The thirteenth call must not repeat the nudge.
+        assertNull(outcomes[12].nudge)
+        assertEquals("RESULT", outcomes[12].modelOutput)
     }
 
     @Test
-    fun flagOnUrgentNudgeInjectedExactlyAtEighteen() {
-        val injector = injectorOn()
-        val outcomes = runShell(injector, 18)
+    fun urgentNudgeIsAppendedOnlyOnTheEighteenthCall() {
+        val injector = injector()
+        val outcomes = runShellCalls(injector, 24)
 
-        assertEquals(RunShellLoopNudgeInjector.Nudge.Level.SOFT, outcomes[16].nudge!!.level)
+        assertEquals(RunShellLoopNudgeInjector.Nudge.Level.SOFT, outcomes[11].nudge!!.level)
+        assertNull(outcomes[16].nudge)
         val eighteenth = outcomes[17]
         assertEquals(RunShellLoopNudgeInjector.Nudge.Level.URGENT, eighteenth.nudge!!.level)
         assertEquals(18, eighteenth.nudge!!.streak)
         assertTrue(eighteenth.modelOutput.contains("URGENT NUDGE:"))
+        // Calls 19 to 24 get no further nudges; the guard's hard stop handles the rest.
+        assertTrue(outcomes.drop(18).all { it.nudge == null })
+        assertEquals(2, outcomes.count { it.nudge != null })
     }
 
     @Test
-    fun hardStopIsNeverInjectedAndOutputIsUnchanged() {
-        val injector = injectorOn()
-        val outcomes = runShell(injector, 24)
-
-        val twentyFourth = outcomes[23]
-        assertNull(twentyFourth.nudge)
-        assertEquals("exit=0", twentyFourth.modelOutput)
-        assertTrue(outcomes.none { it.modelOutput.contains("HARD_STOP") })
+    fun nudgeNamesTheGuardHardStopLimit() {
+        val outcomes = runShellCalls(injector(), 18)
+        assertTrue(outcomes[11].modelOutput.contains("stopped at 24 counted calls"))
+        assertTrue(outcomes[17].modelOutput.contains("stopped at 24 counted calls"))
     }
 
     @Test
-    fun fileEditResetsStreakSoNudgeStartsOver() {
-        val injector = injectorOn()
-        runShell(injector, 9)
+    fun buildAndTestRunsNeverTriggerTheNudge() {
+        val guard = VpsWheelJobRunner.RunShellLoopGuard()
+        val injector = injector()
+        repeat(40) { i ->
+            val command = if (i % 2 == 0) "./gradlew :vps-runner:test" else "cd vps-runner && gradle test"
+            guard.onToolCall(toolName = "run_shell", didEditFile = false, command = command, exitCode = 0)
+            val outcome = injector.onToolResult(guard.consecutiveShellCalls, "BUILD OK")
+            assertNull(outcome.nudge)
+            assertEquals("BUILD OK", outcome.modelOutput)
+        }
+    }
 
-        val edit = injector.onToolResult("write_file", true, "wrote 1 file")
+    @Test
+    fun fileEditResetsTheGuardCountSoNudgeStartsOver() {
+        val injector = injector()
+        runShellCalls(injector, 11)
+
+        val edit = injector.onToolResult(0, "wrote 1 file")
         assertNull(edit.nudge)
         assertEquals("wrote 1 file", edit.modelOutput)
 
-        val afterEdit = runShell(injector, 9)
+        val afterEdit = runShellCalls(injector, 11)
         assertTrue(afterEdit.all { it.nudge == null })
-
-        val tenthAfterEdit = injector.onToolResult("run_shell", false, "exit=0")
-        assertEquals(RunShellLoopNudgeInjector.Nudge.Level.SOFT, tenthAfterEdit.nudge!!.level)
-        assertEquals(10, tenthAfterEdit.nudge!!.streak)
+        val twelfthAfterEdit = injector.onToolResult(12, "exit=0")
+        assertEquals(RunShellLoopNudgeInjector.Nudge.Level.SOFT, twelfthAfterEdit.nudge!!.level)
+        assertEquals(12, twelfthAfterEdit.nudge!!.streak)
     }
 
     @Test
-    fun nonShellToolsDoNotAdvanceTheStreak() {
-        val injector = injectorOn()
+    fun nonShellToolsLeaveTheOutputAloneWhileTheCountIsLow() {
+        val guard = VpsWheelJobRunner.RunShellLoopGuard()
+        val injector = injector()
         repeat(50) {
-            val outcome = injector.onToolResult("read_file", false, "file body")
+            guard.onToolCall(toolName = "read_file", didEditFile = false)
+            val outcome = injector.onToolResult(guard.consecutiveShellCalls, "file body")
             assertNull(outcome.nudge)
             assertEquals("file body", outcome.modelOutput)
         }

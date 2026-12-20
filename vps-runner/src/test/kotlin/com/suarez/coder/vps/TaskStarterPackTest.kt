@@ -36,6 +36,26 @@ class TaskStarterPackTest {
     }
 
     @Test
+    fun onlyFilesShownWholeAreReportedAsFullFiles() {
+        val root = tmp.root
+        write(root, "core/src/main/java/x/Small.kt", "package x\n\nfun small() = 1\n")
+        val big = buildString { append("package x\n\nclass Big {\n"); repeat(600) { append("    fun f$it() = $it\n") }; append("}\n") }
+        write(root, "core/src/main/java/x/Big.kt", big)
+        val pack = TaskStarterPack.build(root, "`core/src/main/java/x/Small.kt` ve `core/src/main/java/x/Big.kt` dosyalarını düzelt")
+        assertEquals(listOf("core/src/main/java/x/Small.kt"), pack.fullFiles)
+        assertTrue(pack.files.contains("core/src/main/java/x/Big.kt"))
+    }
+
+    @Test
+    fun aFileCutByTheBudgetIsNotAFullFile() {
+        val root = tmp.root
+        write(root, "core/src/main/java/x/Mid.kt", buildString { repeat(300) { append("val v$it = $it\n") } })
+        val pack = TaskStarterPack.build(root, "`core/src/main/java/x/Mid.kt` düzelt", budgetChars = 600)
+        assertTrue(pack.files.contains("core/src/main/java/x/Mid.kt"))
+        assertTrue(pack.fullFiles.isEmpty())
+    }
+
+    @Test
     fun nothingNamedMeansNoPack() {
         assertTrue(TaskStarterPack.build(tmp.root, "README'yi güncelle").text.isEmpty())
     }
@@ -44,5 +64,37 @@ class TaskStarterPackTest {
     fun pathsOutsideTheRepoAreIgnored() {
         write(tmp.root, "a.kt", "x")
         assertTrue(TaskStarterPack.build(tmp.newFolder("r"), "../a.kt dosyasını oku").files.isEmpty())
+    }
+
+    @Test
+    fun packIsBoundedAndOmitsOnlyActuallyPrefetchedLines() {
+        val content = (1..200).joinToString("\n") { if (it == 100) "class Widget" else "line $it " + "x".repeat(90) }
+        write(tmp.root, "src/Widget.kt", content)
+        val prefetch = AutoContextPrefetcher.prefetch(tmp.root, "src/Widget.kt Widget", PrefetchConfig(maxTotalChars = 20_000))
+        val pack = TaskStarterPack.build(tmp.root, "src/Widget.kt Widget", prefetchedFiles = prefetch.files)
+        assertTrue(pack.text.length <= 14_000)
+        assertTrue(pack.text.contains("1: line 1 "))
+        assertFalse(pack.text.contains("100: class Widget"))
+        assertTrue(prefetch.renderedBlock.contains("100| class Widget"))
+        assertTrue(pack.text.contains("142: line 142 "))
+    }
+
+    @Test
+    fun omittedPrefetchEntryDoesNotRemoveStarterPackContent() {
+        write(tmp.root, "src/Widget.kt", "class Widget\n")
+        val prefetch = AutoContextPrefetcher.prefetch(tmp.root, "src/Widget.kt", PrefetchConfig(maxTotalChars = 1))
+        assertTrue(prefetch.files.isEmpty())
+        assertTrue(TaskStarterPack.build(tmp.root, "src/Widget.kt", prefetchedFiles = prefetch.files).text.contains("class Widget"))
+    }
+
+    @Test
+    fun oversizedFileIsTruncatedWithinWholePackBudget() {
+        write(tmp.root, "src/Large.kt", (1..300).joinToString("\n") { "line $it " + "x".repeat(100) })
+        val pack = TaskStarterPack.build(tmp.root, "src/Large.kt")
+        assertEquals(listOf("src/Large.kt"), pack.files)
+        assertTrue(pack.text.length <= TaskStarterPack.DEFAULT_BUDGET_CHARS)
+        assertTrue(pack.text.contains("1: line 1 "))
+        assertFalse(pack.text.contains("300: line 300 "))
+        assertTrue(pack.text.endsWith("```\n"))
     }
 }

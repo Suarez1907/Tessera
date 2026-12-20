@@ -149,5 +149,107 @@ class AssertHintsTest(unittest.TestCase):
         self.assertEqual(strip_assert_hints(plain), plain)
 
 
+class SetAndRepeatTest(unittest.TestCase):
+    """The CLI end to end: a throwaway repo, three tasks, and the noop agent (no keys, no network)."""
+
+    def setUp(self):
+        import subprocess
+        import tempfile
+        self.d = tempfile.mkdtemp()
+        self.repo = os.path.join(self.d, 'repo')
+        self.tasks = os.path.join(self.d, 'tasks')
+        self.out = os.path.join(self.d, 'results.jsonl')
+        os.makedirs(self.repo)
+        os.makedirs(self.tasks)
+        git = lambda *a: subprocess.run(['git', *a], cwd=self.repo, check=True, capture_output=True)
+        git('init', '-q')
+        git('config', 'user.email', 't@t')
+        git('config', 'user.name', 't')
+        open(os.path.join(self.repo, 'README'), 'w').write('base\n')
+        git('add', '.')
+        git('commit', '-qm', 'base')
+        self.base = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True,
+                                   check=True).stdout.strip()
+        for tid in ('demo-a', 'demo-b', 'demo-c'):
+            with open(os.path.join(self.tasks, tid + '.json'), 'w') as f:
+                json.dump(dict(id=tid, base_sha=self.base, fix_sha=self.base, prompt='p', verify='true',
+                               hidden_test_files=[], difficulty=1), f)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def _cli(self, *extra):
+        import subprocess
+        import sys
+        cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'run.py'),
+               '--repo', self.repo, '--tasks', self.tasks, '--agents', 'noop', '--out', self.out, *extra]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+
+    def _rows(self):
+        if not os.path.exists(self.out):
+            return []
+        return [json.loads(l) for l in open(self.out) if l.strip()]
+
+    def _set_file(self, text):
+        path = os.path.join(self.d, 'set.txt')
+        open(path, 'w').write(text)
+        return path
+
+    def test_set_limits_the_run_to_listed_ids_in_file_order(self):
+        r = self._cli('--set', self._set_file('demo-c\n\ndemo-a  # the first one\ndemo-c\n'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([(row['task'], row['run_index']) for row in self._rows()], [('demo-c', 1), ('demo-a', 1)])
+
+    def test_set_with_an_unknown_id_fails_before_anything_runs(self):
+        r = self._cli('--set', self._set_file('demo-a\ndemo-zz\n'))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('demo-zz', r.stderr)
+        self.assertEqual(self._rows(), [])
+
+    def test_repeat_runs_each_task_n_times_with_run_index(self):
+        r = self._cli('--set', self._set_file('demo-a\ndemo-b\n'), '--repeat', '3')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = self._rows()
+        self.assertEqual(sorted((row['task'], row['run_index']) for row in rows),
+                         sorted((t, k) for t in ('demo-a', 'demo-b') for k in (1, 2, 3)))
+
+    def test_repeat_default_is_one_run_with_run_index_1(self):
+        r = self._cli('--set', self._set_file('demo-b\n'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([row['run_index'] for row in self._rows()], [1])
+
+    def test_rerun_with_a_higher_repeat_only_adds_the_missing_runs(self):
+        self.assertEqual(self._cli('--set', self._set_file('demo-a\n'), '--repeat', '2').returncode, 0)
+        self.assertEqual(self._cli('--set', self._set_file('demo-a\n'), '--repeat', '3').returncode, 0)
+        self.assertEqual(sorted(row['run_index'] for row in self._rows()), [1, 2, 3])
+
+    def test_repeat_must_be_at_least_one(self):
+        r = self._cli('--set', self._set_file('demo-a\n'), '--repeat', '0')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self._rows(), [])
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class ParseCodexJsonlTest(unittest.TestCase):
+    """P2-9: per-turn usage is summed; a running total counts once."""
+
+    def test_per_turn_usage_is_summed(self):
+        stream = "\n".join([
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 10, "cached_input_tokens": 40}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 150, "output_tokens": 20, "cached_input_tokens": 90}}),
+        ])
+        got = rb.parse_codex_jsonl(stream)
+        self.assertEqual((got['input_tokens'], got['output_tokens'], got['cached_tokens']), (250, 30, 130))
+
+    def test_running_total_counts_its_largest_value_once(self):
+        stream = "\n".join([
+            json.dumps({"msg": {"info": {"total_token_usage": {"input_tokens": 100, "output_tokens": 10}}}}),
+            json.dumps({"msg": {"info": {"total_token_usage": {"input_tokens": 250, "output_tokens": 30}}}}),
+            "not json",
+        ])
+        got = rb.parse_codex_jsonl(stream)
+        self.assertEqual((got['input_tokens'], got['output_tokens'], got['cached_tokens']), (250, 30, None))

@@ -19,12 +19,16 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
@@ -48,6 +52,7 @@ class VpsLocalTools(
     private val envProvider: (String) -> String? = System::getenv,
     private val shellRunner: ShellRunner = DefaultShellRunner,
     private val toolLookup: (String) -> Boolean = VpsToolkitProbe::onPath,
+    private val lspClient: com.suarez.coder.vps.lsp.HotSandboxLspClient? = null,
 ) {
     data class CommandResult(
         val exitCode: Int,
@@ -142,14 +147,12 @@ class VpsLocalTools(
     var lastPrNodeId: String = ""
         private set
 
-    var rtkShellBytesSaved: Long = 0L
-        private set
+    val rtkShellBytesSaved = AtomicLong(0L)
+    val rtkShellTokensSaved = AtomicLong(0L)
+    val rtkShellCalls = AtomicLong(0L)
 
-    var rtkShellTokensSaved: Long = 0L
-        private set
-
-    var rtkShellCalls: Int = 0
-        private set
+    /** Paths whose whole content this instance has seen (a full read or its own write). write_file needs one. */
+    private val fullyKnownPaths: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
 
     private var isolatedToolRef: String? = null
 
@@ -190,6 +193,11 @@ class VpsLocalTools(
     @Volatile
     var shellEnvironment: Map<String, String> = emptyMap()
 
+    /** Optional CodeGraph index for this worktree. Inert unless [com.suarez.coder.vps.codegraph.CodeGraphCli.startIndexInBackground] runs. */
+    val codeGraph: com.suarez.coder.vps.codegraph.CodeGraphCli by lazy {
+        com.suarez.coder.vps.codegraph.CodeGraphCli.create(root, envProvider)
+    }
+
     /**
      * `TMPDIR`, `TEMP` and `TMP` for `run_shell`: the worktree's `.tessera/tmp` directory, created on first use.
      * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks.
@@ -217,6 +225,57 @@ class VpsLocalTools(
             throw SecurityException("Worktree sınırı dışına çıkılamaz: $path")
         }
         return target
+    }
+
+    /**
+     * Definition of the symbol at [path] `line` (1-based, as read_file shows it) and [character] (0-based column).
+     * Sends the worker's current file text, so unsaved edits count. Never throws: failures are one-line messages.
+     */
+    fun findDefinition(
+        path: String,
+        line: Int,
+        character: Int,
+    ): String {
+        val client = lspClient ?: return "LSP unavailable: HOT_SANDBOX_URL is not set; use rg_search instead."
+        val f = runCatching { resolve(path) }.getOrNull()
+        if (f == null || !f.isFile) return "LSP: no such file $path; use rg_search instead."
+        val text = runCatching { f.readText() }.getOrNull() ?: return "LSP: $path is not readable; use rg_search instead."
+        val content = text.takeIf { it.length <= LSP_MAX_CONTENT_CHARS }
+        return when (
+            val outcome =
+                client.definition(relative(f), (line - 1).coerceAtLeast(0), character.coerceAtLeast(0), content)
+        ) {
+            is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Found -> outcome.text.take(LSP_OUTPUT_MAX_CHARS)
+            is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Failed -> outcome.message
+        }
+    }
+
+    /**
+     * Usages of the symbol at [path] `line` (1-based) and [character] (0-based column), declaration excluded, capped at 200.
+     * Same input handling as [findDefinition]. Never throws: failures are one-line messages.
+     */
+    fun findReferences(
+        path: String,
+        line: Int,
+        character: Int,
+    ): String {
+        val client = lspClient ?: return "LSP unavailable: HOT_SANDBOX_URL is not set; use rg_search instead."
+        val f = runCatching { resolve(path) }.getOrNull()
+        if (f == null || !f.isFile) return "LSP: no such file $path; use rg_search instead."
+        val text = runCatching { f.readText() }.getOrNull() ?: return "LSP: $path is not readable; use rg_search instead."
+        val content = text.takeIf { it.length <= LSP_MAX_CONTENT_CHARS }
+        return when (
+            val outcome =
+                client.references(relative(f), (line - 1).coerceAtLeast(0), character.coerceAtLeast(0), content)
+        ) {
+            is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Found -> outcome.text.take(LSP_OUTPUT_MAX_CHARS)
+            is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Failed -> outcome.message
+        }
+    }
+
+    /** Records that the model already has the whole of [path] in context (e.g. a swarm prefetch), so write_file may replace it. */
+    fun markFullyKnown(path: String) {
+        runCatching { relative(resolve(path)) }.getOrNull()?.let { fullyKnownPaths += it }
     }
 
     private fun relative(file: File): String =
@@ -634,21 +693,26 @@ class VpsLocalTools(
             val target =
                 commitShas[b]?.trim()?.takeIf { Regex("^[0-9a-fA-F]{40}$").matches(it) } ?: b
             val merge =
-                commandRunner.run(
-                    listOf(
-                        "git",
-                        "-c",
-                        "user.name=Tessera VPS",
-                        "-c",
-                        "user.email=vps@tessera.local",
-                        "merge",
-                        "--no-ff",
-                        "-m",
-                        "merge(swarm): $b",
-                        target,
-                    ),
-                    integrationDir,
-                )
+                try {
+                    commandRunner.run(
+                        listOf(
+                            "git",
+                            "-c",
+                            "user.name=Tessera VPS",
+                            "-c",
+                            "user.email=vps@tessera.local",
+                            "merge",
+                            "--no-ff",
+                            "-m",
+                            "merge(swarm): $b",
+                            target,
+                        ),
+                        integrationDir,
+                    )
+                } catch (e: Exception) {
+                    runCatching { commandRunner.run(listOf("git", "merge", "--abort"), integrationDir) }
+                    throw e
+                }
             if (merge.exitCode != 0) {
                 val unmerged =
                     runCatching { commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), integrationDir) }
@@ -687,14 +751,16 @@ class VpsLocalTools(
                     listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", worktreeDir.absolutePath),
                     mirror,
                 )
-                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
-                if (branchName.isNotBlank() && isSafeBranch(branchName)) {
+            }
+            if (worktreeDir.exists()) {
+                runCatching { worktreeDir.deleteRecursively() }
+            }
+            runCatching { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror) }
+            if (branchName.isNotBlank() && isSafeBranch(branchName)) {
+                runCatching {
                     commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", "refs/heads/$branchName"), mirror)
                 }
             }
-        }
-        if (worktreeDir.exists()) {
-            runCatching { worktreeDir.deleteRecursively() }
         }
     }
 
@@ -783,6 +849,65 @@ class VpsLocalTools(
         require(query.isNotBlank()) { "Boş arama sorgusu" }
         val base = resolve(subPath)
         if (!base.exists()) return "Dizin bulunamadı: $subPath"
+        if (RIPGREP_AVAILABLE) rgSearchRipgrep(query, base)?.let { return it }
+        return rgSearchKotlin(query, base)
+    }
+
+    /**
+     * E6: real `rg` (ripgrep) when it is on PATH. Honors `.gitignore`, skips `.git`, caps at
+     * [MAX_RG_SEARCH_HITS]. Returns null (caller falls back) on invalid regex, timeout or any launch failure.
+     */
+    internal fun rgSearchRipgrep(
+        query: String,
+        base: File,
+    ): String? {
+        val target = base.canonicalFile.relativeTo(root.canonicalFile).path
+        val args =
+            mutableListOf(
+                "rg", "--line-number", "--no-heading", "--with-filename", "--color", "never",
+                "--max-filesize", "512K", "--hidden", "--glob", "!.git", "--max-columns", "400",
+                "--regexp", query, "--",
+            )
+        // An explicit path matters: with none, rg reads stdin, which this process never closes.
+        args += target.ifEmpty { "." }
+        val proc =
+            try {
+                ProcessBuilder(args).directory(root).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            } catch (_: Exception) {
+                return null
+            }
+        runCatching { proc.outputStream.close() }
+        val hits = ArrayList<String>()
+        var truncated = false
+        proc.inputStream.bufferedReader().use { reader ->
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (hits.size >= MAX_RG_SEARCH_HITS) {
+                    truncated = true
+                    break
+                }
+                // rg prints `path:line:text`; text may hold colons, so split on the first two only.
+                val parts = line.split(':', limit = 3)
+                if (parts.size < 3) continue
+                hits += "${parts[0].removePrefix("./")}:${parts[1]}: ${parts[2].trim().take(240)}"
+            }
+        }
+        if (truncated) proc.destroyForcibly()
+        val finished = proc.waitFor(RG_TIMEOUT_SEC, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            return null
+        }
+        if (!truncated && proc.exitValue() == 2 && hits.isEmpty()) return null
+        if (!truncated && proc.exitValue() == 1 && hits.isEmpty()) return "Eşleşme bulunamadı: $query"
+        val result = hits.joinToString("\n")
+        return if (truncated) "$result\n$RG_SEARCH_TRUNCATED_MARKER" else result
+    }
+
+    private fun rgSearchKotlin(
+        query: String,
+        base: File,
+    ): String {
         val regex = runCatching { Regex(query) }.getOrElse { Regex(Regex.escape(query)) }
         val hits = ArrayList<String>()
         var truncated = false
@@ -790,17 +915,22 @@ class VpsLocalTools(
             if (base.isFile) {
                 listOf(base)
             } else {
+                // Like list_files, build outputs and dependency folders are pruned. The searched folder itself is kept.
                 base
                     .walkTopDown()
+                    .onEnter { dir -> dir == base || !isSkippedDir(dir) }
                     .filter { it.isFile && !it.path.contains("${File.separator}.git${File.separator}") && it.length() <= 512_000 }
                     .toList()
             }
         for (f in files.sortedBy { it.path }) {
             val text =
                 try {
+                    // Binary files have no searchable lines, and their NUL-heavy bytes would only add noise hits.
+                    if (isBinaryFile(f)) continue
                     f.readText()
-                } catch (t: Throwable) {
-                    throw IOException("rg_search could not read ${relative(f)}", t)
+                } catch (_: IOException) {
+                    // One unreadable file (a dangling link, no permission) must not fail the whole search.
+                    continue
                 }
             for ((idx, line) in text.lineSequence().withIndex()) {
                 if (!regex.containsMatchIn(line)) continue
@@ -823,9 +953,12 @@ class VpsLocalTools(
     ): String {
         val f = resolve(path)
         if (!f.isFile) throw IOException("Dosya bulunamadı: $path")
+        // A binary file has no lines to show; returning the placeholder keeps the model from reading NUL-filled garbage.
+        if (isBinaryFile(f)) return "Binary dosya metin olarak gösterilmez: $path (${f.length()} bayt)"
         val lines = f.readText().split('\n')
         val from = ((startLine ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
         val to = ((endLine ?: lines.size) - 1).coerceIn(from, (lines.size - 1).coerceAtLeast(0))
+        if (from == 0 && to == lines.lastIndex) fullyKnownPaths += relative(f)
         val output = lines.subList(from, to + 1).mapIndexed { i, l -> "${from + i + 1}: $l" }.joinToString("\n")
         return if (to == lines.lastIndex) "$output\n[EOF - line ${to + 1} of ${lines.size}]" else output
     }
@@ -884,11 +1017,20 @@ class VpsLocalTools(
         allowDestructiveShrink: Boolean = false,
     ): String {
         val f = resolve(path)
+        if (f.isDirectory) throw IOException("write_file: hedef bir dizin, dosya değil: $path")
         val before = if (f.isFile) f.readText() else null
         WriteFileShrinkGuard.rejectionReason(before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
         SymbolDeletionGuard.rejectionReason(path, before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
+        val key = relative(f)
+        if (before != null && key !in fullyKnownPaths) {
+            throw WriteGuardRejectedException(
+                "write_file rejected: $path was not read in full in this job, so its other lines would be lost. " +
+                    "Read the whole file (read_file without start_line/end_line) first, or change it with patch_file.",
+            )
+        }
         f.parentFile?.mkdirs()
         f.writeText(content)
+        fullyKnownPaths += key
         staged.stage(path.trim().removePrefix("./"), before, content)
         return "write_file OK: $path (${content.length} bayt)"
     }
@@ -902,10 +1044,13 @@ class VpsLocalTools(
         require(oldBlock.isNotEmpty()) { "old_block boş olamaz" }
         val f = resolve(path)
         if (!f.isFile) throw IOException("Dosya bulunamadı: $path")
+        // Reading and writing back a binary or non-UTF-8 file would silently rewrite its bytes.
+        if (isBinaryOrNonUtf8(f)) throw IOException("patch_file: dosya ikili veya UTF-8 olmayan; metin olarak düzenlenmez ($path)")
         val before = f.readText()
         val after =
             when (val m = TolerantBlockMatcher.replaceOnce(before, oldBlock, newBlock)) {
-                is TolerantBlockMatcher.Result.NotFound -> throw IOException("patch_file: old_block bulunamadı ($path)")
+                is TolerantBlockMatcher.Result.NotFound ->
+                    throw IOException("patch_file: old_block bulunamadı ($path)" + nearbyContext(before, oldBlock))
                 is TolerantBlockMatcher.Result.Ambiguous ->
                     throw IOException("patch_file: old_block ${m.count} kez geçiyor; benzersiz bağlam ekle ($path)")
                 is TolerantBlockMatcher.Result.Applied -> m
@@ -913,6 +1058,27 @@ class VpsLocalTools(
         f.writeText(after.text)
         staged.stage(path.trim().removePrefix("./"), before, after.text)
         return "patch_file OK: $path" + matchNote(after.strategy)
+    }
+
+    /**
+     * E8: when a hunk does not match, shows the file lines around the closest anchor (the longest non-blank
+     * line of [oldBlock] found verbatim after trimming), so the next `patch_file` call can be built from the real text.
+     */
+    internal fun nearbyContext(
+        content: String,
+        oldBlock: String,
+        radius: Int = 3,
+        maxChars: Int = 1_500,
+    ): String {
+        val fileLines = content.split('\n')
+        val anchor =
+            oldBlock.lines().map { it.trim() }.filter { it.length >= 3 }.maxByOrNull { it.length } ?: return ""
+        val idx = fileLines.indexOfFirst { it.contains(anchor) }
+        if (idx < 0) return ""
+        val from = (idx - radius).coerceAtLeast(0)
+        val to = (idx + oldBlock.lines().size + radius).coerceAtMost(fileLines.lastIndex)
+        val shown = (from..to).joinToString("\n") { "${it + 1}: ${fileLines[it]}" }.take(maxChars)
+        return "\nDosyadaki en yakın bağlam (satır ${from + 1}-${to + 1}):\n$shown"
     }
 
     fun deleteFile(path: String): String {
@@ -936,12 +1102,36 @@ class VpsLocalTools(
     @Volatile
     var gradleExecutable: String? = null
 
+    /** E10: the background compile started with the worktree; a real Gradle run waits for it first. */
+    @Volatile
+    internal var gradlePrewarm: GradlePrewarm? = null
+
+    /**
+     * E10: starts the best-effort prewarm compile. Skipped when the repo has no `gradlew`. Never throws.
+     * Returns true when a prewarm was started.
+     */
+    fun startGradlePrewarm(): Boolean =
+        runCatching {
+            val buildRoot = BuildRootDetector.gradleRoot(root) ?: return@runCatching false
+            if (!File(buildRoot, "gradlew").isFile) return@runCatching false
+            val cmd = buildGradleCommand(PREWARM_GRADLE_TASKS, GradleCacheConfig.buildArgs(enableConfigurationCache = null))
+            gradlePrewarm = GradlePrewarm(cmd, buildRoot)
+            true
+        }.getOrDefault(false)
+
+    /** E10: kills the prewarm if it is still running (the job ended or was cancelled). */
+    fun cancelGradlePrewarm() {
+        gradlePrewarm?.cancel()
+    }
+
     fun runGradle(
         task: String,
         extraArgs: List<String> = emptyList(),
         tests: String? = null,
         enableConfigurationCache: Boolean? = null,
     ): GradleResult {
+        // E10: never two Gradle builds in one worktree: the prewarm compile finishes (or is killed) first.
+        gradlePrewarm?.awaitFinished()
         val (effTask, effTests) = GradleTestTaskPolicy.sanitize(task, tests)
         val existingTokens =
             (effTask.trim().split(Regex("\\s+")) + extraArgs.flatMap { it.trim().split(Regex("\\s+")) })
@@ -969,8 +1159,17 @@ class VpsLocalTools(
                 }
             return it(effectiveTask)
         }
+        val startedMs = System.currentTimeMillis() - 2_000L
         val result = commandRunner.run(cmd, buildRoot)
-        return GradleResult(result.exitCode, result.output)
+        if (result.exitCode == 0) return GradleResult(result.exitCode, result.output)
+        // E2: Gradle's console rarely names the failing test; the JUnit XML reports do.
+        val failures = runCatching { com.suarez.coder.vps.verify.JUnitFailureReader.read(root, startedMs) }.getOrDefault(emptyList())
+        if (failures.isEmpty()) return GradleResult(result.exitCode, result.output)
+        val summary =
+            failures.joinToString("\n", prefix = "JUnit failing tests:\n") { f ->
+                "- ${f.testClass}.${f.test}: ${f.message.lineSequence().firstOrNull().orEmpty().take(300)}"
+            }
+        return GradleResult(result.exitCode, result.output + "\n" + summary)
     }
 
     /** Evolution replay: moves the prepared worktree to an exact commit (detached), so a scenario starts where it did. */
@@ -1009,11 +1208,18 @@ class VpsLocalTools(
      */
     fun runShell(
         command: String,
-        timeoutSec: Int = DEFAULT_SHELL_TIMEOUT_SEC,
+        timeoutSec: Int? = null,
     ): CommandResult {
-        val cmd = command.trim()
-        require(cmd.isNotBlank()) { "Boş komut" }
-        val timeout = timeoutSec.coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
+        val original = command.trim()
+        require(original.isNotBlank()) { "Boş komut" }
+        // E1: a `cd /testbed` (or `/testbed/...`) prefix from a foreign prompt is meaningless in this worktree.
+        val stripped = stripForeignTestbedPrefix(original, root.canonicalFile.path)
+        val cmd = stripped.ifBlank { original }
+        // E10: a `./gradlew` typed into run_shell must not overlap the prewarm compile either.
+        if (cmd.contains("gradlew")) gradlePrewarm?.awaitFinished()
+        val timeout = (timeoutSec ?: effectiveShellTimeoutSec(cmd)).coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
+        lastShellChangedWorkspace = false
+        val cwdNote = if (cmd != original) "note: leading /testbed path removed; actual repo cwd is ${root.canonicalFile.path}\n" else ""
         val checkedOutBranches =
             if (GIT_FETCH_REFSPEC_HINT_REGEX.containsMatchIn(cmd)) {
                 currentCheckedOutBranches()
@@ -1033,7 +1239,9 @@ class VpsLocalTools(
         }
         // Temp files go to the worktree, because `/tmp` is outside it and the path guard rejects it. Added last, so no
         // extra environment entry can point the temp variables elsewhere.
+        val fingerprintBefore = workspaceFingerprint()
         val raw = shellRunner.run(cmd, root, timeout, shellEnvironment + shellTmpEnvironment())
+        lastShellChangedWorkspace = fingerprintBefore != workspaceFingerprint()
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         val compressed =
@@ -1043,12 +1251,35 @@ class VpsLocalTools(
                 exitCode = raw.exitCode,
                 config = RtkOutputCompressor.Config(onEmpty = ""),
             )
-        rtkShellBytesSaved += compressed.bytesSaved
-        rtkShellTokensSaved += compressed.estimatedTokensSaved
-        rtkShellCalls++
+        rtkShellBytesSaved.addAndGet(compressed.bytesSaved.toLong())
+        rtkShellTokensSaved.addAndGet(compressed.estimatedTokensSaved.toLong())
+        rtkShellCalls.incrementAndGet()
         val capped = capCombinedOutput(compressed.output)
-        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$capped")
+        val hint = if (raw.exitCode == 126) shellExit126Hint(root.canonicalFile.path) else ""
+        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped")
     }
+
+    /** True when the last `run_shell` call changed the worktree (git status / file stat fingerprint differs). */
+    var lastShellChangedWorkspace: Boolean = false
+        private set
+
+    /**
+     * E5: cheap pre/post snapshot of the worktree. Combines `git status --porcelain -z` with size and mtime of every
+     * listed path, so edits made through the shell are seen even when the file was already dirty. Failures yield
+     * a stable value, so they never count as a change.
+     */
+    internal fun workspaceFingerprint(): String =
+        runCatching {
+            val status = commandRunner.run(listOf("git", "status", "--porcelain", "-z"), root)
+            if (status.exitCode != 0) return@runCatching "git:${status.exitCode}"
+            val sb = StringBuilder(status.output)
+            for (entry in status.output.split('\u0000')) {
+                if (entry.length < 4) continue
+                val f = File(root, entry.substring(3).trim())
+                sb.append('|').append(f.path).append(':').append(f.length()).append(':').append(f.lastModified())
+            }
+            sb.toString().hashCode().toString()
+        }.getOrDefault("unavailable")
 
     /** Fast worktree listing. Skips `.git`, `build`, `.gradle`, and `node_modules`. */
     fun listFiles(
@@ -1076,6 +1307,7 @@ class VpsLocalTools(
                 .walkTopDown()
                 .onEnter { dir -> dir == base || !isSkippedDir(dir) }
                 .filter { it.isFile && !isInsideSkippedDir(it) }
+                .takeWhile { hits.size < cap }
                 .forEach { accept(it) }
         }
         val shown = hits.sorted().take(cap)
@@ -1103,6 +1335,7 @@ class VpsLocalTools(
         require(patches.isNotEmpty()) { "patches boş olamaz" }
         val f = resolve(path)
         if (!f.isFile) return "apply_patch ROLLBACK: dosya bulunamadı ($path)"
+        if (isBinaryOrNonUtf8(f)) return "apply_patch ROLLBACK: dosya ikili veya UTF-8 olmayan; dosya değişmedi ($path)"
         val original = f.readText()
         var current = original
         val tolerated = mutableListOf<String>()
@@ -1661,10 +1894,22 @@ class VpsLocalTools(
         if (parseAheadCount(listed.output) <= 0) {
             return RebaseResult(RebaseResult.Kind.UP_TO_DATE, summary = "FETCH_HEAD ($base) HEAD içinde; rebase gerekmedi")
         }
-        val rebase = commandRunner.run(listOf("git", "rebase", "FETCH_HEAD"), root)
+        // --autostash stashes the worker's uncommitted edits and re-applies them after the rebase.
+        val rebase = commandRunner.run(listOf("git", "rebase", "--autostash", "FETCH_HEAD"), root)
         if (rebase.exitCode != 0) {
+            if (isDirtyTreeRebaseOutput(rebase.output)) {
+                // Git refused before touching anything: this is not a conflict and there are no conflict files.
+                return RebaseResult(
+                    RebaseResult.Kind.ERROR,
+                    summary =
+                        "git rebase FETCH_HEAD ($base) başlatılamadı: çalışma ağacında commit edilmemiş değişiklikler " +
+                            "var ve otomatik stash uygulanamadı. Çatışma yok; değişiklikler korundu.\n" +
+                            rebase.output.trim().take(1_000),
+                )
+            }
             val unmerged = commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), root)
             commandRunner.run(listOf("git", "rebase", "--abort"), root)
+            val restoredStash = popLeftoverAutostash()
             val files = parseConflictPaths(rebase.output, unmerged.output)
             val summary =
                 buildString {
@@ -1672,6 +1917,10 @@ class VpsLocalTools(
                     if (files.isNotEmpty()) {
                         append("\nÇatışan dosyalar: ")
                         append(files.joinToString(", "))
+                    }
+                    if (restoredStash != null) {
+                        append("\n")
+                        append(restoredStash)
                     }
                     val tail = rebase.output.trim()
                     if (tail.isNotBlank()) {
@@ -1694,6 +1943,38 @@ class VpsLocalTools(
             summary = "rebase FETCH_HEAD ($base) temiz",
             codeFilesChanged = codeChanged,
         )
+    }
+
+    /** True when git refused the rebase because the working tree has uncommitted changes (not a real conflict). */
+    internal fun isDirtyTreeRebaseOutput(output: String): Boolean {
+        val text = output.lowercase()
+        return text.contains("unstaged changes") ||
+            text.contains("uncommitted changes") ||
+            text.contains("please commit or stash")
+    }
+
+    /**
+     * After a failed autostash rebase and `git rebase --abort`, a leftover "autostash" entry at stash@{0} means the
+     * worker's edits were not re-applied. Pops it back so the edits return to the working tree. Returns a summary
+     * line when something was restored or could not be restored, or null when there was nothing to do.
+     * Only stash@{0} is touched, and only when its message is "autostash", so other stashes are never popped.
+     */
+    private fun popLeftoverAutostash(): String? {
+        val top =
+            commandRunner.run(listOf("git", "stash", "list", "--format=%gs"), root)
+                .output
+                .lineSequence()
+                .firstOrNull()
+                ?.trim()
+                .orEmpty()
+        if (top.isEmpty() || !top.contains("autostash", ignoreCase = true)) return null
+        val pop = commandRunner.run(listOf("git", "stash", "pop", "stash@{0}"), root)
+        return if (pop.exitCode == 0) {
+            "Otomatik stash geri uygulandı (git stash pop); yerel düzenlemeler korundu."
+        } else {
+            "UYARI: otomatik stash geri uygulanamadı (git stash pop exit=${pop.exitCode}); stash listede bırakıldı. " +
+                pop.output.trim().take(400)
+        }
     }
 
     // ---------------------------------------------------------------- commit + push + draft PR
@@ -1997,6 +2278,7 @@ class VpsLocalTools(
         visualProofMarkdown: String = "",
         draftPr: Boolean = true,
         localVerifiedMarker: Boolean = false,
+        gradleOutputCapChars: Int = com.suarez.coder.policy.HarnessThresholds.DEFAULT.gradleOutputCapChars,
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -2118,7 +2400,7 @@ class VpsLocalTools(
                 appendLine(diffStat.take(4_000))
                 appendLine()
                 appendLine("## Gradle")
-                appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(2_000))
+                appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(gradleOutputCapChars))
                 appendLine()
                 appendLine(
                     securityChecklist.trim().ifBlank {
@@ -3163,14 +3445,53 @@ class VpsLocalTools(
         const val DEFAULT_LIST_MAX = 200
         const val MAX_RG_SEARCH_HITS = 200
         const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
+        private const val RG_TIMEOUT_SEC = 30L
+        /** True when a real `rg` binary answers `--version` on PATH (checked once per JVM). */
+        internal val RIPGREP_AVAILABLE: Boolean by lazy {
+            runCatching {
+                val p = ProcessBuilder("rg", "--version").redirectErrorStream(true).start()
+                p.inputStream.readBytes()
+                p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0
+            }.getOrDefault(false)
+        }
         /** Whole diff the critic may review (split into parts of one context each); bigger is "incomplete review". */
         const val MAX_ADVERSARIAL_DIFF_CHARS = 400_000
         const val OUTPUT_CAP = 16_000
         const val OUTPUT_HEAD = 4_000
         const val OUTPUT_TAIL = 12_000
+        /** Chars kept from the cut middle for compiler `e:` lines and assertion/FAILED lines (E2). */
+        const val OMITTED_KEY_LINES_RESERVE = 1_000
+        /** Head budget reserved for the omission marker plus [OMITTED_KEY_LINES_RESERVE]. */
+        private const val OMITTED_MARKER_BUDGET = 1_200
+        private val LONG_BUILD_RUNNER_REGEX =
+            Regex("""(?:^|[\s;&|(`/])(?:gradlew|gradle|cargo|pytest|mvnw?)(?![\w.-])|\bgo\s+test\b|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b""")
+        private val TESTBED_CD_PREFIX_REGEX = Regex("""^\s*cd\s+["']?/testbed(?:/[^\s;&"']*)?["']?\s*&&\s*""")
+        private val TESTBED_PATH_PREFIX_REGEX = Regex("""^/testbed/(?=\S)""")
         const val MAX_VERIFY_WAIT_MS = 30_000
         private const val MAX_SCAN_CHARS = 500_000
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
+
+        /** Leading bytes checked for a NUL. Git uses the same heuristic to call a file binary. */
+        private const val BINARY_SNIFF_BYTES = 8_000
+
+        /** True when the first [BINARY_SNIFF_BYTES] bytes of [file] contain a NUL byte. */
+        internal fun isBinaryFile(file: File): Boolean =
+            file.inputStream().use { it.readNBytes(BINARY_SNIFF_BYTES) }.any { it == 0.toByte() }
+
+        /** True for binary files and for text that is not valid UTF-8, because a read/write round trip would corrupt it. */
+        internal fun isBinaryOrNonUtf8(file: File): Boolean {
+            if (isBinaryFile(file)) return true
+            return try {
+                Charsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(file.readBytes()))
+                false
+            } catch (_: CharacterCodingException) {
+                true
+            }
+        }
         val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git", ".kotlin")
         internal val MIRROR_FETCH_REFSPECS: List<String> = listOf("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 
@@ -3665,7 +3986,11 @@ class VpsLocalTools(
                 ""
             }
 
-        /** Rejects filesystem operands which resolve outside the assigned job worktree. */
+        /**
+         * Rejects filesystem operands which resolve outside the assigned job worktree.
+         * Heredoc bodies and the search pattern / sed script / echo text of rg, grep, sed, awk and echo are data, not
+         * operands, so `rg "/v2/jobs"` passes. Every other word, quoted or not, is still checked: `cat "/etc/passwd"` is blocked.
+         */
         internal fun shellWorktreeBlockReason(
             command: String,
             worktreeRoot: File,
@@ -3673,18 +3998,21 @@ class VpsLocalTools(
             val root = worktreeRoot.canonicalFile
             val rootPrefix = root.path + File.separator
             val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/-])/[^\\s;&|<>()'\"`]+""")
-            for (tokens in splitShellCommandSegments(command)) {
-                val leadingEnvCount = tokens.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size
-                for ((tokenIndex, rawToken) in tokens.withIndex()) {
+            for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
+                val words = tokens.map { it.text }
+                val leadingEnvCount = words.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size
+                val dataIndexes = searchPatternOperandIndexes(tokens, leadingEnvCount)
+                for ((tokenIndex, rawToken) in words.withIndex()) {
                     val token = rawToken.trim()
                     if (
                         token.isEmpty() ||
                         tokenIndex < leadingEnvCount ||
-                        WorktreeShellAllowlist.isDevNullRedirection(tokens, tokenIndex)
+                        tokenIndex in dataIndexes ||
+                        WorktreeShellAllowlist.isDevNullRedirection(words, tokenIndex)
                     ) {
                         continue
                     }
-                    val dockerHost = WorktreeShellAllowlist.dockerVolumeHost(tokens, tokenIndex)
+                    val dockerHost = WorktreeShellAllowlist.dockerVolumeHost(words, tokenIndex)
                     if (dockerHost != null) {
                         if (!WorktreeShellAllowlist.isDockerHostInsideWorktree(dockerHost, root)) {
                             return "Docker volume host yolu worktree dışında: $dockerHost"
@@ -3734,6 +4062,129 @@ class VpsLocalTools(
                 }
             }
             return null
+        }
+
+        private val SEARCH_COMMANDS = setOf("rg", "grep", "egrep", "fgrep", "ag")
+        private val SCRIPT_COMMANDS = setOf("sed", "awk", "gawk")
+        private val DATA_COMMANDS = setOf("echo", "printf")
+        private val SEARCH_PATTERN_OPTIONS = setOf("-e", "--regexp")
+        private val SEARCH_VALUE_OPTIONS =
+            setOf("-A", "-B", "-C", "-m", "-g", "-t", "-T", "--glob", "--type", "--max-count", "--context")
+        private val SCRIPT_PATTERN_OPTIONS = setOf("-e", "-F", "--field-separator")
+        private val SCRIPT_VALUE_OPTIONS = setOf("-f")
+        private val REDIRECT_OPERATOR_REGEX = Regex("""^[0-9&]*[<>]+&?$""")
+
+        /**
+         * Indexes of words that are search patterns, sed/awk scripts or echo/printf text, not filesystem operands.
+         * For rg/grep/sed/awk that is the first positional word and the value of a pattern option (-e, --regexp).
+         * For echo/printf every positional word. Redirection targets and all other words stay subject to the path check.
+         */
+        private fun searchPatternOperandIndexes(
+            tokens: List<ShellToken>,
+            exeIndex: Int,
+        ): Set<Int> {
+            val exe = tokens.getOrNull(exeIndex)?.text?.substringAfterLast('/')?.lowercase() ?: return emptySet()
+            val patternOpts: Set<String>
+            val valueOpts: Set<String>
+            val dataOnly: Boolean
+            when (exe) {
+                in SEARCH_COMMANDS -> {
+                    patternOpts = SEARCH_PATTERN_OPTIONS
+                    valueOpts = SEARCH_VALUE_OPTIONS
+                    dataOnly = false
+                }
+
+                in SCRIPT_COMMANDS -> {
+                    patternOpts = SCRIPT_PATTERN_OPTIONS
+                    valueOpts = SCRIPT_VALUE_OPTIONS
+                    dataOnly = false
+                }
+
+                in DATA_COMMANDS -> {
+                    patternOpts = emptySet()
+                    valueOpts = emptySet()
+                    dataOnly = true
+                }
+
+                else -> return emptySet()
+            }
+            val out = HashSet<Int>()
+            var havePositional = false
+            var redirectTarget = false
+            var nextIsPattern = false
+            var nextIsValue = false
+            for (i in exeIndex + 1 until tokens.size) {
+                val word = tokens[i].text
+                when {
+                    redirectTarget -> redirectTarget = false
+                    REDIRECT_OPERATOR_REGEX.matches(word) -> redirectTarget = true
+                    word.contains('<') || word.contains('>') -> Unit
+                    nextIsPattern -> {
+                        out += i
+                        nextIsPattern = false
+                        havePositional = true
+                    }
+
+                    nextIsValue -> nextIsValue = false
+                    word.startsWith("--") && word.contains('=') && word.substringBefore('=') in patternOpts -> {
+                        out += i
+                        havePositional = true
+                    }
+
+                    word.startsWith("-") && word.length > 1 -> {
+                        if (word in patternOpts) {
+                            nextIsPattern = true
+                        } else if (word in valueOpts) {
+                            nextIsValue = true
+                        }
+                    }
+
+                    dataOnly || !havePositional -> {
+                        out += i
+                        havePositional = true
+                    }
+                }
+            }
+            return out
+        }
+
+        private val HEREDOC_START_REGEX = Regex("""(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
+        private val HEREDOC_INTERPRETER_REGEX =
+            Regex("""(?<![\w./-])(sh|bash|zsh|dash|ksh|python\d?|node|ruby|perl|php|ssh|eval|source)(?![\w.-])""")
+
+        /**
+         * Removes heredoc bodies before the path check: their lines are data for the consuming command, not shell words.
+         * A body is kept when the consumer is an interpreter (the body is code), when the delimiter is unquoted and the
+         * body contains `$` or a backtick (substitutions still run), or when the heredoc is never closed.
+         */
+        internal fun stripHeredocBodies(command: String): String {
+            if (!command.contains("<<")) return command
+            val out = StringBuilder()
+            var pending: MutableList<String>? = null
+            var terminator = ""
+            var quoted = false
+            for (line in command.split('\n')) {
+                val body = pending
+                if (body != null) {
+                    if (line.trim() == terminator) {
+                        val inert = quoted || body.none { it.contains('$') || it.contains('`') }
+                        if (!inert) body.forEach { out.append(it).append('\n') }
+                        out.append(line).append('\n')
+                        pending = null
+                    } else {
+                        body.add(line)
+                    }
+                    continue
+                }
+                out.append(line).append('\n')
+                val m = HEREDOC_START_REGEX.find(line) ?: continue
+                if (HEREDOC_INTERPRETER_REGEX.containsMatchIn(line.substring(0, m.range.first))) continue
+                pending = mutableListOf()
+                terminator = m.groupValues[2]
+                quoted = m.groupValues[1].isNotEmpty()
+            }
+            pending?.forEach { out.append(it).append('\n') }
+            return out.toString()
         }
 
         /** True only when the repository has at least one GitHub Actions workflow definition. */
@@ -3852,18 +4303,29 @@ class VpsLocalTools(
             return positionals
         }
 
-        private fun splitShellCommandSegments(command: String): List<List<String>> {
-            val segments = ArrayList<List<String>>()
-            var curSegment = ArrayList<String>()
+        private data class ShellToken(
+            val text: String,
+            val quoted: Boolean,
+        )
+
+        private fun splitShellCommandSegments(command: String): List<List<String>> =
+            splitShellCommandSegmentsDetailed(command).map { seg -> seg.map { it.text } }
+
+        /** Like [splitShellCommandSegments], but records whether each word contained quoted text. */
+        private fun splitShellCommandSegmentsDetailed(command: String): List<List<ShellToken>> {
+            val segments = ArrayList<List<ShellToken>>()
+            var curSegment = ArrayList<ShellToken>()
             val curTok = StringBuilder()
+            var curQuoted = false
             var quote: Char = '\u0000'
             var i = 0
 
             fun flushTok() {
                 if (curTok.isNotEmpty()) {
-                    curSegment += curTok.toString()
+                    curSegment += ShellToken(curTok.toString(), curQuoted)
                     curTok.setLength(0)
                 }
+                curQuoted = false
             }
 
             fun flushSeg() {
@@ -3902,6 +4364,7 @@ class VpsLocalTools(
 
                     '\'', '"' -> {
                         quote = c
+                        curQuoted = true
                         i++
                     }
 
@@ -3935,7 +4398,10 @@ class VpsLocalTools(
             return Regex("""\brm\b[^;&|]*(?:\s~(?:/|\s|$)|\s/(?:\s|$|\*))""").containsMatchIn(collapsed)
         }
 
-        /** Keeps the first [OUTPUT_HEAD] and last [OUTPUT_TAIL] characters so error tails survive. */
+        /**
+         * Keeps the first [head] and last [tail] characters so error tails survive. The omitted middle still
+         * contributes its Kotlin `e:` diagnostics and assertion/FAILED lines (E2), within a small reserved budget.
+         */
         fun capCombinedOutput(
             text: String,
             maxChars: Int = OUTPUT_CAP,
@@ -3943,15 +4409,59 @@ class VpsLocalTools(
             tail: Int = OUTPUT_TAIL,
         ): String {
             if (text.length <= maxChars) return text
-            val keepTail = tail.coerceAtMost(maxChars)
-            val tailText = text.takeLast(keepTail)
-            val marker = "\n…[omitted]…\n"
-            val keepHead = (maxChars - tailText.length - marker.length).coerceAtLeast(0).coerceAtMost(head)
-            val omitted = (text.length - keepHead - tailText.length).coerceAtLeast(0)
-            val marked = "\n…[$omitted chars omitted]…\n"
-            val headBudget = (maxChars - tailText.length - marked.length).coerceAtLeast(0)
-            return text.take(headBudget) + marked + tailText
+            val tailLen = tail.coerceAtMost(maxChars)
+            val tailText = text.takeLast(tailLen)
+            // Head shrinks just enough to leave room for the marker and the preserved key lines.
+            val headLen = minOf(head, (maxChars - tailLen - OMITTED_MARKER_BUDGET).coerceAtLeast(0))
+            val headText = text.take(headLen)
+            val omitted = text.length - headLen - tailLen
+            val keyLines = keyDiagnosticLines(text.substring(headLen, text.length - tailLen))
+            val keyBlock =
+                if (keyLines.isEmpty()) "" else "…[key lines from omitted section]…\n" + keyLines.joinToString("\n") + "\n"
+            return headText + "\n…[$omitted chars omitted]…\n" + keyBlock + tailText
         }
+
+        /** Kotlin compiler diagnostics and test failure lines found in a region that is about to be cut. */
+        internal fun keyDiagnosticLines(
+            region: String,
+            maxLines: Int = 20,
+            maxChars: Int = OMITTED_KEY_LINES_RESERVE,
+        ): List<String> {
+            val picked = ArrayList<String>()
+            var used = 0
+            for (line in region.lineSequence()) {
+                val t = line.trim()
+                if (t.isEmpty()) continue
+                val key = ToolOutputBudget.isCompilerDiagnostic(t) || t.contains("AssertionError") || t.contains("FAILED")
+                if (!key) continue
+                val clipped = t.take(300)
+                if (picked.size >= maxLines || used + clipped.length + 1 > maxChars) break
+                picked += clipped
+                used += clipped.length + 1
+            }
+            return picked
+        }
+
+        /** E3: `gradlew`, `gradle`, `cargo`, `pytest`, `mvn`, `go test`, `npm test` get the full 600s; everything else 60s. */
+        internal fun effectiveShellTimeoutSec(command: String): Int =
+            if (LONG_BUILD_RUNNER_REGEX.containsMatchIn(command.lowercase())) MAX_SHELL_TIMEOUT_SEC else DEFAULT_SHELL_TIMEOUT_SEC
+
+        /** E1: drops a leading `cd /testbed[/sub] &&` or `/testbed/` path when the repo is not under /testbed. */
+        internal fun stripForeignTestbedPrefix(
+            command: String,
+            workspace: String,
+        ): String {
+            if (workspace == "/testbed" || workspace.startsWith("/testbed/")) return command
+            val afterCd = TESTBED_CD_PREFIX_REGEX.replaceFirst(command, "")
+            if (afterCd != command) return afterCd
+            return TESTBED_PATH_PREFIX_REGEX.replaceFirst(command, "")
+        }
+
+        /** E1: actionable message for exit 126 (permission denied / not executable). */
+        internal fun shellExit126Hint(workspace: String): String =
+            "hint: exit 126 = komut çalıştırılamadı (izin yok veya çalıştırılabilir değil). " +
+                "Script ise `chmod +x <dosya>` ver ya da `bash <dosya>` ile çağır. " +
+                "Komutlar repo kökünde ($workspace) çalışır; mutlak /testbed yolu kullanma.\n"
 
         fun redactInlineEnvSecrets(text: String): String = INLINE_ENV_SECRET_REGEX.replace(text) { m -> "${m.groupValues[1]}=$REDACTED" }
 
@@ -4028,14 +4538,19 @@ class VpsLocalTools(
             return out.toString()
         }
 
+        /** X1: returned by [resolveAffectedGradleTask] when the changes touch no Gradle module or build file. */
+        const val NO_GRADLE_MODULE_TASK = ""
+
         /**
          * Pure affected-module resolver. Empty input keeps [defaultTask]; app/root build
          * changes include `:app:testDebugUnitTest`; core/vps-runner-only changes avoid
-         * the expensive `:app` Robolectric suite entirely.
+         * the expensive `:app` Robolectric suite entirely. Changes that touch none of
+         * them (bench scripts, docs) return [NO_GRADLE_MODULE_TASK] so no Gradle run happens.
          */
         fun resolveAffectedGradleTask(
             changedPaths: List<String>,
             defaultTask: String = "testDebugUnitTest",
+            evalOnly: Boolean = false,
         ): String {
             val normalized =
                 changedPaths
@@ -4049,6 +4564,7 @@ class VpsLocalTools(
                         path.startsWith("build.gradle.") ||
                         path == "settings.gradle" || path == "settings.gradle.kts" ||
                         path.startsWith("settings.gradle.") ||
+                        path == "gradle.properties" || path == "gradlew" || path == "gradlew.bat" ||
                         path == "gradle" || path.startsWith("gradle/")
                 }
             val touchesCore = normalized.any { it == "core" || it.startsWith("core/") }
@@ -4062,9 +4578,55 @@ class VpsLocalTools(
                 }.joinToString(" ")
             }
             if (touchesCore && touchesVpsRunner) return ":core:test :vps-runner:test"
-            if (touchesCore) return ":core:test :vps-runner:test"
+            if (touchesCore) return if (evalOnly) ":core:test" else ":core:test :vps-runner:test"
             if (touchesVpsRunner) return ":vps-runner:test"
-            return defaultTask
+            // Source or build-like files outside a known module may still belong to a Gradle build (root `src/`,
+            // a root-level .kt): only changes that are clearly not Gradle input skip the run.
+            if (normalized.any { it.startsWith("src/") || isCodePath(it) }) return defaultTask
+            return NO_GRADLE_MODULE_TASK
+        }
+
+        /**
+         * X1: the changed `.py` files reduced to pytest targets: each file's top-level directory, or the file itself
+         * when it sits at the repo root. Null when no Python file changed.
+         */
+        fun pythonVerifyTargets(changedPaths: List<String>): List<String>? {
+            val py =
+                changedPaths
+                    .map { normalizeChangedPath(it) }
+                    .filter { it.endsWith(".py") && it.isNotBlank() }
+            if (py.isEmpty()) return null
+            return py.map { p -> if (p.contains('/')) p.substringBefore('/') else p }.distinct().sorted()
+        }
+
+        /**
+         * X1 branch choice: `python3 -m pytest -q <targets>` when a `.py` file changed and python3 is available.
+         * Null means there is nothing to run here.
+         */
+        fun pythonVerifyCommand(
+            changedPaths: List<String>,
+            python3Available: Boolean,
+        ): String? {
+            val targets = pythonVerifyTargets(changedPaths)?.takeIf { python3Available } ?: return null
+            return "python3 -m pytest -q " + targets.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        }
+
+        /** E10: the Gradle tasks the background prewarm compiles so the first real run finds warm caches. */
+        const val PREWARM_GRADLE_TASKS = ":core:compileKotlin :vps-runner:compileKotlin"
+
+        /** E10: starts a prewarm process with the same secret-stripped environment as [runProcessWithTimeout]. */
+        internal fun startGradlePrewarmProcess(
+            command: List<String>,
+            workdir: File,
+        ): Process {
+            val pb =
+                ProcessBuilder(command)
+                    .directory(workdir)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            pb.environment().keys.removeAll { isSecretEnvName(it) }
+            pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
+            return pb.start()
         }
 
         /**
@@ -4221,15 +4783,25 @@ class VpsLocalTools(
             return masked
         }
 
-        /** Kills [proc] and its descendants. Safe to call on a process that already exited. */
+        /**
+         * Kills [proc] and its descendants. Safe to call on a process that already exited.
+         *
+         * SIGKILL is delivered asynchronously. The children are waited for briefly (at most [TREE_KILL_WAIT_MS] in total),
+         * so a caller that checks right after this returns does not see a child that is still dying.
+         */
         internal fun destroyProcessTree(proc: Process) {
-            runCatching {
-                proc.toHandle().descendants().use { stream ->
-                    stream.forEach { child -> runCatching { child.destroyForcibly() } }
+            val children = runCatching { proc.toHandle().descendants().toList() }.getOrElse { emptyList() }
+            children.forEach { child -> runCatching { child.destroyForcibly() } }
+            runCatching { proc.destroyForcibly() }
+            val deadline = System.nanoTime() + TREE_KILL_WAIT_MS * 1_000_000L
+            for (child in children) {
+                while (runCatching { child.isAlive }.getOrDefault(false) && System.nanoTime() < deadline) {
+                    Thread.sleep(10)
                 }
             }
-            runCatching { proc.destroyForcibly() }
         }
+
+        private const val TREE_KILL_WAIT_MS = 2_000L
 
         private fun runProcessWithTimeout(
             args: List<String>,
@@ -4383,3 +4955,6 @@ class VpsLocalTools(
             )
     }
 }
+
+private const val LSP_MAX_CONTENT_CHARS = 400_000
+private const val LSP_OUTPUT_MAX_CHARS = 4_000

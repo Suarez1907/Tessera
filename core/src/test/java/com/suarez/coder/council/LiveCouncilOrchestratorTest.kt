@@ -207,9 +207,8 @@ class LiveCouncilOrchestratorTest {
         val verdict = job.await()
         assertNotNull(verdict)
 
-        // Seats after seat #2 in Tur 1 saw the intervention immediately
-        assertTrue(seenPrompts["nemotron-3-ultra-550b"]!!.first { it.contains("TUR 1") }.contains(interventionText))
-        assertTrue(seenPrompts["gemini-4-hydrogen"]!!.first { it.contains("TUR 1") }.contains(interventionText))
+        // Tur 1 runs seats in parallel (bounded), so which Tur 1 prompts already held the intervention depends on timing.
+        // Delivery is still guaranteed from Tur 2 on, which the assertions below check.
 
         // All Tur 2 debate prompts & ranking prompts & Chairman prompt saw the intervention
         config.seats.forEach { seat ->
@@ -270,8 +269,10 @@ class LiveCouncilOrchestratorTest {
         releaseSeat2.complete(Unit)
 
         val firstVerdict = job.await()!!
-        // Skipped remaining Tur 1 seats + Tur 2 completely
-        assertEquals(2, orchestrator.state.value.messages.count { it.kind == KonseyMessageKind.MEMBER_ROUND_1 })
+        // Seats already running when the chairman was requested finish their Tur 1 take; seats not yet started are skipped.
+        // Which seats those are depends on timing under bounded parallel Tur 1, so only the lower bound is fixed.
+        assertTrue(orchestrator.state.value.messages.count { it.kind == KonseyMessageKind.MEMBER_ROUND_1 } >= 2)
+        // Tur 2 is skipped completely.
         assertEquals(0, orchestrator.state.value.messages.count { it.kind == KonseyMessageKind.MEMBER_ROUND_2 })
         assertEquals(ConsensusState.DRAFT_VERDICT, firstVerdict.consensusState)
 

@@ -129,7 +129,8 @@ class VpsSwarmSubWorkerFailoverTest {
 
             assertTrue("alt görev 429'da düştü: ${outcome.error}", outcome.success)
             assertEquals("backup-planner", outcome.assignedModel)
-            assertEquals(listOf("primary-worker", "backup-planner"), requestedModels.toList())
+            // B5: Retry-After 1 is waited out once, so the primary is asked a second time before the backup takes the turn.
+            assertEquals(listOf("primary-worker", "primary-worker", "backup-planner"), requestedModels.toList())
             val routed = events.filter { it.first == "model_budget_routed" }.map { it.second }
             assertTrue("429 yedek modele yönlendirilmedi: $events", routed.any { it.optString("toModel") == "backup-planner" })
             assertTrue(routed.any { it.optString("reason") == "instant_failover_429" })

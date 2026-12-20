@@ -99,4 +99,23 @@ class SwarmCommandGuardTest {
         assertNull(SwarmCommandGuard.blockedReason("npm test"))
         assertFalse(SwarmCommandGuard.isAllowedProjectCommand("npm test && rm -rf build"))
     }
+
+    @Test
+    fun `chains are checked part by part and unsupported shell syntax fails closed`() {
+        assertFalse(SwarmCommandGuard.isBlocked("git status && npm test; pytest -q"))
+        assertFalse(SwarmCommandGuard.isBlocked("pytest -k 'pip install' && git status"))
+        assertTrue(SwarmCommandGuard.isBlocked("./gradlew test apt-get install foo"))
+        assertTrue(SwarmCommandGuard.isBlocked("./gradlew-fake apt-get install foo"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status && (pip install x)"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status || echo \$(whoami)"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status; bash -c 'echo ok'"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status |"))
+        assertTrue(SwarmCommandGuard.isBlocked("echo 'unterminated"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status > output"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status && # comment"))
+        assertTrue(SwarmCommandGuard.isBlocked("git status && { echo ok; }"))
+        assertTrue(SwarmCommandGuard.isBlocked("p?p install x"))
+        assertTrue(SwarmCommandGuard.isBlocked("PATH=/tmp git status"))
+        assertTrue(SwarmCommandGuard.isBlocked("/bin/bash -c 'echo ok'"))
+    }
 }

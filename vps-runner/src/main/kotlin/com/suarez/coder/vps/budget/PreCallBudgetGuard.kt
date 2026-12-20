@@ -127,12 +127,8 @@ object PreCallBudgetGuard {
      * Estimates the input tokens of one call from its message characters plus its serialized tool schema characters.
      * Tool definitions are sent on every call, so leaving them out understates the cost.
      */
-    fun estimateInputTokens(messageChars: Long, toolSchemaChars: Long): Int {
-        val messages = messageChars.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong())
-        val tools = toolSchemaChars.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong())
-        // Each part is clamped first, so the sum cannot overflow Long.
-        return estimateTokensFromChars((messages + tools).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-    }
+    fun estimateInputTokens(messageChars: Long, toolSchemaChars: Long): Int =
+        TokenEstimator.estimateInputTokens(messageChars, toolSchemaChars, anchor = null)
 
     /**
      * Estimates the token count of text from its character count, as `ceil(charCount / 3.5)`.
@@ -140,12 +136,8 @@ object PreCallBudgetGuard {
      * Uses integer arithmetic (`ceil(2 * chars / 7)`), so the result is the same on every platform. Negative counts
      * return `0`. Counts that would exceed [Int.MAX_VALUE] are capped at [Int.MAX_VALUE].
      */
-    fun estimateTokensFromChars(charCount: Int): Int {
-        if (charCount <= 0) return 0
-        val numerator = charCount.toLong() * 2L
-        val tokens = (numerator + 6L) / 7L
-        return tokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    }
+    fun estimateTokensFromChars(charCount: Int): Int =
+        TokenEstimator.tokensFromChars(charCount.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     private fun estimateCallUsd(
         inputTokens: Int,

@@ -80,11 +80,29 @@ class ProviderEscalationPolicy(
     }
 }
 
-/** Job-scoped provider exhaustion state. Create a new tracker for each job. */
+/**
+ * Job-scoped provider state: permanent exhaustion, and temporary cooldowns from a 429 Retry-After. Create a new
+ * tracker for each job. Share one tracker across role executors so a cooldown on one provider holds for every role.
+ */
 class ProviderEscalationTracker(
     private val policy: ProviderEscalationPolicy = ProviderEscalationPolicy(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val exhausted = ConcurrentHashMap.newKeySet<String>()
+    private val cooldownUntilMs = ConcurrentHashMap<String, Long>()
+
+    /** Keeps [provider] out of selection for [durationMs]. Overlapping cooldowns keep the later end time. */
+    fun markCooldown(
+        provider: String,
+        durationMs: Long,
+    ) {
+        if (durationMs <= 0L) return
+        val until = clockMs() + durationMs
+        cooldownUntilMs.merge(provider.trim(), until, ::maxOf)
+    }
+
+    /** Milliseconds until [provider] may be called again. 0 when it is not cooling down. */
+    fun cooldownRemainingMs(provider: String): Long = ((cooldownUntilMs[provider.trim()] ?: 0L) - clockMs()).coerceAtLeast(0L)
 
     fun recordFailure(
         provider: String,

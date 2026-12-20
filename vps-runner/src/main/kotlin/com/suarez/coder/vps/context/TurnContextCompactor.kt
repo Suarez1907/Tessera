@@ -1,6 +1,9 @@
 package com.suarez.coder.vps.context
 
+import com.suarez.coder.policy.HarnessThresholds
 import org.json.JSONObject
+import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -70,6 +73,30 @@ data class CompactionResult(
             )
 }
 
+/** One page recalled from the NPU L2 store. [storedAtMs] is when the page was written. */
+data class L2RecalledPage(val sourceLabel: String, val content: String, val storedAtMs: Long)
+
+/** Source of L2 pages for compaction. Implementations may throw; [TurnContextCompactor.compactWithL2Recall] falls back. */
+interface L2PageRecall {
+    suspend fun search(query: String, topK: Int): List<L2RecalledPage>
+
+    /** True when the file behind [sourceLabel] changed after [storedAtMs], so the stored excerpt no longer matches it. */
+    fun isStale(sourceLabel: String, storedAtMs: Long): Boolean
+}
+
+/**
+ * Whether a page labelled with a file path is out of date. Labels without a dot are tool names (`run_shell`), which
+ * are not file content, so they are never stale. A file that was deleted, or that resolves outside [workdir], is stale.
+ */
+internal fun isStaleFilePage(workdir: File, sourceLabel: String, storedAtMs: Long): Boolean {
+    if (!sourceLabel.contains('.')) return false
+    val root = workdir.canonicalFile
+    val file = File(root, sourceLabel).canonicalFile
+    if (!file.path.startsWith(root.path + File.separator)) return true
+    if (!file.isFile) return true
+    return file.lastModified() > storedAtMs
+}
+
 /** Aggressively replaces old, verbose turns with their durable paths, tool outcomes and error signatures. */
 object TurnContextCompactor {
     private const val CHARS_PER_TOKEN = 3.5
@@ -77,6 +104,16 @@ object TurnContextCompactor {
     private const val MAX_PATHS = 80
     private const val MAX_TOOLS = 60
     private const val MAX_ERRORS = 40
+
+    /** Recall limits: at most this many pages, and at most [L2_RECALL_BUDGET_CHARS] characters for the whole section. */
+    const val L2_RECALL_MAX_PAGES = 4
+    const val L2_RECALL_BUDGET_CHARS = 3_000
+    private const val L2_EXCERPT_MAX_LINES = 12
+    private const val L2_EXCERPT_LINE_CHARS = 160
+    private const val L2_QUERY_PROMPT_CHARS = 1_000
+    private const val L2_QUERY_ERROR_CHARS = 300
+    private const val L2_HEADER = "[L2 GERİ ÇAĞRILAN İLGİLİ KOD PARÇALARI — dosya satır aralıkları]"
+    private const val SUMMARY_CLOSE = "[/COMPACTED_OLD_TURNS]"
 
     private val errorPattern = Regex("error:|AssertionError|FAILED|Exception", RegexOption.IGNORE_CASE)
     private val exitCodePattern = Regex("(?:exit(?:\\s+code)?|exitCode)\\s*[:=]\\s*(-?\\d+)", RegexOption.IGNORE_CASE)
@@ -87,10 +124,34 @@ object TurnContextCompactor {
     private val urlPattern = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     private val lineSuffixPattern = Regex(":\\d+(?:-\\d+)?$")
 
-    const val DEFAULT_HIGH_WATERMARK_TOKENS = 32_000
-    const val DEFAULT_TARGET_TOKENS = 18_000
+    val DEFAULT_HIGH_WATERMARK_TOKENS = HarnessThresholds.DEFAULT.compactorHighWatermarkTokens
+    val DEFAULT_TARGET_TOKENS = HarnessThresholds.DEFAULT.compactorTargetTokens
     const val DEFAULT_EMERGENCY_TOKENS = 60_000
-    const val DEFAULT_COOLDOWN_TURNS = 3
+    val DEFAULT_COOLDOWN_TURNS = HarnessThresholds.DEFAULT.compactorCooldownTurns
+
+    data class Budget(val high: Int, val target: Int, val emergency: Int)
+
+    fun budgetForContextWindow(contextWindow: Int): Budget =
+        if (contextWindow >= 128_000) {
+            Budget(high = 60_000, target = 40_000, emergency = 80_000)
+        } else {
+            Budget(DEFAULT_HIGH_WATERMARK_TOKENS, DEFAULT_TARGET_TOKENS, DEFAULT_EMERGENCY_TOKENS)
+        }
+
+    fun shouldCompactTail(
+        messages: List<JSONObject>,
+        prefixCount: Int,
+        currentTurn: Int,
+        lastCompactedTurn: Int,
+        budget: Budget,
+    ): Boolean =
+        shouldCompact(
+            effectiveTokens = estimateTokens(messages.drop(prefixCount.coerceIn(0, messages.size)).sumOf { it.toString().length }),
+            currentTurn = currentTurn,
+            lastCompactedTurn = lastCompactedTurn,
+            highWatermarkTokens = budget.high,
+            emergencyTokens = budget.emergency,
+        )
 
     /**
      * Hysteresis + cooldown guard so context compaction does not thrash every turn and destroy KV-cache.
@@ -114,12 +175,40 @@ object TurnContextCompactor {
 
     fun estimateTokens(chars: Int): Int = ceil(max(0, chars) / CHARS_PER_TOKEN).toInt()
 
-    fun compact(
+    /**
+     * Like [compact], but also recalls the L2 pages most relevant to the job. The query is [jobPrompt] plus the latest
+     * error line in [turns]. Any failure in recall, or a recall that finds nothing usable, returns the plain [compact]
+     * result unchanged. Cancellation is still propagated.
+     */
+    suspend fun compactWithL2Recall(
         turns: List<TurnEntry>,
         keepRecentTurns: Int = 4,
         targetTokenBudget: Int = 18_000,
+        jobPrompt: String,
+        recall: L2PageRecall?,
     ): CompactionResult {
-        val beforeChars = turns.sumOf { it.content.length }
+        val plain = compact(turns, keepRecentTurns, targetTokenBudget)
+        if (!plain.compacted || recall == null) return plain
+        val section =
+            try {
+                val query = recallQuery(jobPrompt, turns)
+                if (query.isBlank()) "" else renderL2Excerpts(recall, query, recall.search(query, L2_RECALL_MAX_PAGES))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ""
+            }
+        if (section.isEmpty()) return plain
+        return compact(turns, keepRecentTurns, targetTokenBudget, l2Section = section)
+    }
+
+    fun compact(
+        turns: List<TurnEntry>,
+        keepRecentTurns: Int = 4,
+        targetTokenBudget: Int = DEFAULT_TARGET_TOKENS,
+        l2Section: String = "",
+    ): CompactionResult {
+        val beforeChars = turns.sumOf { it.rawMessage?.toString()?.length ?: it.content.length }
         val beforeTokens = estimateTokens(beforeChars)
         val keep = keepRecentTurns.coerceAtLeast(0)
         val tailStart = keptTailStart(turns, keep)
@@ -173,9 +262,10 @@ object TurnContextCompactor {
                 } else {
                     errors.take(MAX_ERRORS).forEach { appendLine("- $it") }
                 }
-                append("[/COMPACTED_OLD_TURNS]")
+                if (l2Section.isNotEmpty()) appendLine(l2Section)
+                append(SUMMARY_CLOSE)
             }
-        val afterChars = summaryBlock.length + keptTurns.sumOf { it.content.length }
+        val afterChars = summaryBlock.length + keptTurns.sumOf { it.rawMessage?.toString()?.length ?: it.content.length }
         return CompactionResult(
             compacted = true,
             compactedTurns = oldTurns.size,
@@ -185,6 +275,64 @@ object TurnContextCompactor {
             summaryBlock = summaryBlock,
             keptTurns = keptTurns,
         )
+    }
+
+    /** Job prompt plus the most recent error line in [turns]. Blank when neither exists. */
+    internal fun recallQuery(jobPrompt: String, turns: List<TurnEntry>): String {
+        val prompt = jobPrompt.trim().take(L2_QUERY_PROMPT_CHARS)
+        val error =
+            turns.asReversed().asSequence()
+                .flatMap { turn -> turn.content.lineSequence().map { it.trim() } }
+                .firstOrNull { it.isNotEmpty() && errorPattern.containsMatchIn(it) }
+                ?.take(L2_QUERY_ERROR_CHARS)
+                .orEmpty()
+        return listOf(prompt, error).filter { it.isNotEmpty() }.joinToString("\n")
+    }
+
+    /**
+     * Renders the recalled pages as short excerpts, each with its path and line range. Pages that are stale, empty or
+     * that fail to render are skipped. Stops at [L2_RECALL_MAX_PAGES] pages or [L2_RECALL_BUDGET_CHARS] characters.
+     * Returns "" when nothing usable is left.
+     */
+    private fun renderL2Excerpts(
+        recall: L2PageRecall,
+        query: String,
+        pages: List<L2RecalledPage>,
+    ): String {
+        val terms = queryTerms(query)
+        val body = StringBuilder()
+        var rendered = 0
+        for (page in pages) {
+            if (rendered >= L2_RECALL_MAX_PAGES) break
+            val entry =
+                runCatching {
+                    if (page.content.isBlank() || recall.isStale(page.sourceLabel, page.storedAtMs)) null
+                    else excerptEntry(page, terms)
+                }.getOrNull() ?: continue
+            if (L2_HEADER.length + 1 + body.length + entry.length > L2_RECALL_BUDGET_CHARS) break
+            body.append(entry)
+            rendered++
+        }
+        if (rendered == 0) return ""
+        return L2_HEADER + "\n" + body.toString().trimEnd()
+    }
+
+    /** Short lowercase words from the query, used to find the line in a page that matches the job. */
+    private fun queryTerms(query: String): List<String> =
+        Regex("[\\p{L}\\p{N}_.]{4,}").findAll(query.lowercase()).map { it.value }.distinct().take(16).toList()
+
+    /** One excerpt: the window around the first line that matches a query term, or the page head. */
+    private fun excerptEntry(page: L2RecalledPage, terms: List<String>): String? {
+        val lines = page.content.lines()
+        val hit = lines.indexOfFirst { line -> terms.any { line.lowercase().contains(it) } }
+        val from = if (hit < 0) 0 else (hit - 2).coerceAtLeast(0)
+        val to = (from + L2_EXCERPT_MAX_LINES).coerceAtMost(lines.size)
+        val window = lines.subList(from, to).map { it.trimEnd().take(L2_EXCERPT_LINE_CHARS) }
+        val trimmed = window.dropLastWhile { it.isBlank() }.dropWhile { it.isBlank() }
+        if (trimmed.isEmpty()) return null
+        val start = from + window.indexOfFirst { it.isNotBlank() } + 1
+        val end = start + trimmed.size - 1
+        return "- ${page.sourceLabel}:$start-$end\n```\n${trimmed.joinToString("\n")}\n```\n"
     }
 
     internal fun extractFilePaths(text: String): List<String> {

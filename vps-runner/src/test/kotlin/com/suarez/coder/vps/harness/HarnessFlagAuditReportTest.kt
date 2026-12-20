@@ -27,19 +27,30 @@ class HarnessFlagAuditReportTest {
     }
 
     @Test
-    fun `default all off`() {
+    fun `unset env enables only the default-on tool output budget`() {
         val snap = HarnessFlagAuditReport.snapshot(allOff)
-        assertTrue(snap.enabledFlags.isEmpty())
-        assertEquals(HarnessFlagAuditReport.FLAGS, snap.disabledFlags)
-        assertEquals("000000000000", snap.fingerprint)
-        assertEquals(HarnessFlagAuditReport.FlagSnapshot.EMPTY, snap)
+        assertEquals(listOf("TESSERA_TOOL_OUTPUT_BUDGET"), snap.enabledFlags)
+        assertEquals(HarnessFlagAuditReport.FLAGS.drop(1), snap.disabledFlags)
+        assertEquals(12, snap.fingerprint.length)
+        assertNotEquals("000000000000", snap.fingerprint)
     }
 
     @Test
-    fun `blank and unknown values count as disabled`() {
+    fun `explicit off disables the default-on flag and blank or unknown values keep it on`() {
+        val explicitOff = HarnessFlagAuditReport.snapshot { if (it == "TESSERA_TOOL_OUTPUT_BUDGET") "off" else null }
+        assertTrue(explicitOff.enabledFlags.isEmpty())
+        assertEquals(HarnessFlagAuditReport.FLAGS, explicitOff.disabledFlags)
+        assertEquals("000000000000", explicitOff.fingerprint)
+
+        val blank = HarnessFlagAuditReport.snapshot { if (it == "TESSERA_TOOL_OUTPUT_BUDGET") "" else null }
+        assertEquals(listOf("TESSERA_TOOL_OUTPUT_BUDGET"), blank.enabledFlags)
+    }
+
+    @Test
+    fun `blank and unknown values count as disabled for opt-in flags`() {
         val env =
             mapOf(
-                "TESSERA_TOOL_OUTPUT_BUDGET" to "",
+                "TESSERA_TOOL_OUTPUT_BUDGET" to "off",
                 "TESSERA_TOOL_ARGS_REPAIR" to "   ",
                 "TESSERA_SURGICAL_COMPILE_CARD" to "maybe",
                 "TESSERA_FUZZY_PATCH" to "0",
@@ -126,10 +137,11 @@ class HarnessFlagAuditReportTest {
     }
 
     @Test
-    fun `summary without enabled flags omits enabled list`() {
+    fun `summary without explicit enables lists only the default-on flag`() {
         val line = HarnessFlagAuditReport.summary(allOff)
-        assertEquals("flagAudit on=0/8 fp=000000000000", line)
-        assertFalse(line.contains("enabled="))
+        val fp = HarnessFlagAuditReport.snapshot(allOff).fingerprint
+        assertEquals("flagAudit on=1/8 fp=$fp enabled=TESSERA_TOOL_OUTPUT_BUDGET", line)
+        assertEquals("flagAudit on=0/8 fp=000000000000", HarnessFlagAuditReport.summary { "off" })
     }
 
     @Test

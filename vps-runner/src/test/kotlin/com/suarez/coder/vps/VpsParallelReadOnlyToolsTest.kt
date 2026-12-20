@@ -350,7 +350,7 @@ class VpsParallelReadOnlyToolsTest {
             assertEquals(8, finalReplies.size)
             assertTrue(
                 "8 paralel okumanın tamamı 3. turda loop-breaker olmalıydı",
-                finalReplies.all { it.second == VpsWheelJobRunner.LOOP_BREAKER_WARNING },
+                finalReplies.all { it.second.startsWith(ToolCallLoopGuard.READ_LOOP_BREAKER_PREFIX) },
             )
             assertEquals(
                 (0 until 8).map { "t3_$it" },

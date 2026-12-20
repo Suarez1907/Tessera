@@ -16,7 +16,7 @@ object WriteFileShrinkGuard {
         val newLines = lineCount(newContent)
         if (newLines >= existingLines * SHRINK_RATIO) return null
         return "write_file rejected: destructive shrink from $existingLines lines to $newLines lines. " +
-            "Use replace_in_file/apply_patch surgical edits instead of truncating the file. " +
+            "Use patch_file surgical edits instead of truncating the file. " +
             "Set allow_destructive_shrink=true only when this replacement is intentional."
     }
 

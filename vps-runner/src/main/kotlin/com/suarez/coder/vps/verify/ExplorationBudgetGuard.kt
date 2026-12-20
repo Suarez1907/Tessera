@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.verify
 
+import com.suarez.coder.policy.HarnessThresholds
 import org.json.JSONObject
 
 /**
@@ -303,8 +304,8 @@ class ExplorationBudgetGuard(
     }
 
     companion object {
-        const val DEFAULT_WARN_THRESHOLD = 20
-        const val DEFAULT_BLOCK_THRESHOLD = 40
+        val DEFAULT_WARN_THRESHOLD = HarnessThresholds.DEFAULT.explorationWarnSteps
+        val DEFAULT_BLOCK_THRESHOLD = HarnessThresholds.DEFAULT.explorationBlockSteps
 
         val EXPLORATION_TOOLS: Set<String> =
             setOf("read_file", "list_files", "rg_search", "find_files", "glob")

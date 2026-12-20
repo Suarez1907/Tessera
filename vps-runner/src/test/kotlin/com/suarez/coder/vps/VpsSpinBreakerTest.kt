@@ -15,9 +15,10 @@ class VpsSpinBreakerTest {
         )
 
     @Test
-    fun `defaults are shadow mode with clamped threshold`() {
+    fun `defaults enforce with clamped threshold`() {
         val s = spec("""{"repo":"o/r","baseBranch":"main","prompt":"x"}""")
-        assertFalse(s.spinBreakerEnforce)
+        // P1-14: SpinBreaker enforces unless a client turns it off explicitly.
+        assertTrue(s.spinBreakerEnforce)
         assertEquals(3, s.clampedSpinBreakerThreshold())
         assertEquals(2, s.clampedSpinBreakerMaxHandoffs())
         assertFalse(s.allowAutoMerge)
@@ -61,5 +62,11 @@ class VpsSpinBreakerTest {
         assertEquals(2, VpsWheelJobRunner.parseErrorCount("10 tests completed, 2 failed"))
         assertEquals(3, VpsWheelJobRunner.parseErrorCount("3 errors occurred"))
         assertEquals(null, VpsWheelJobRunner.parseErrorCount("all good"))
+    }
+
+    @Test
+    fun `an explicit false still gives shadow mode`() {
+        val s = spec("""{"repo":"o/r","baseBranch":"main","prompt":"x","spinBreakerEnforce":false}""")
+        assertFalse(s.spinBreakerEnforce)
     }
 }
