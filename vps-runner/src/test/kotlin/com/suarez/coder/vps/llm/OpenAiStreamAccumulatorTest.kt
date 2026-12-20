@@ -89,4 +89,13 @@ class OpenAiStreamAccumulatorTest {
         assertFalse(acc.toChatCompletion().has("usage"))
         assertTrue(acc.chunks == 1)
     }
+
+    @org.junit.Test
+    fun stream_rejection_matches_the_parameter_not_upstream() {
+        val r = com.suarez.coder.vps.VpsWheelJobRunner.STREAM_PARAM_REJECTED
+        org.junit.Assert.assertTrue(r.containsMatchIn("Unrecognized request argument supplied: stream"))
+        org.junit.Assert.assertTrue(r.containsMatchIn("{\"error\":{\"param\":\"stream_options\"}}"))
+        org.junit.Assert.assertFalse(r.containsMatchIn("upstream error from provider"))
+        org.junit.Assert.assertFalse(r.containsMatchIn("streaming quota exceeded"))
+    }
 }

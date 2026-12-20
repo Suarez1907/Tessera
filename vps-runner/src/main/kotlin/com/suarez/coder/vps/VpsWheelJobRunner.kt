@@ -6470,7 +6470,7 @@ class VpsWheelJobRunner(
                         }
 
                     if (res.code == 400) {
-                        if (body.optBoolean("stream") && !streamFallbackTried && res.body.contains("stream", ignoreCase = true)) {
+                        if (body.optBoolean("stream") && !streamFallbackTried && STREAM_PARAM_REJECTED.containsMatchIn(res.body)) {
                             streamFallbackTried = true
                             body.remove("stream")
                             body.remove("stream_options")
@@ -8018,6 +8018,12 @@ class VpsWheelJobRunner(
         internal const val MAX_CHECKLIST_NUDGES = 2
         val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
         const val LLM_RETRY_AFTER_CAP_MS: Long = 90_000L
+
+        /**
+         * B6: a 400 that names the `stream` / `stream_options` parameter itself. Whole-word match, so an unrelated
+         * "upstream error" never switches streaming off for a model.
+         */
+        internal val STREAM_PARAM_REJECTED = Regex("""(?i)(?<![a-z_])stream(?:_options)?(?![a-z_])""")
 
         /** X5: the single wait on a 429 that carries no Retry-After header, before any failover. */
         const val NO_RETRY_AFTER_429_WAIT_MS: Long = 5_000L
