@@ -2906,7 +2906,7 @@ class VpsWheelJobRunner(
                 if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                     legacyShellDecision = shellDecision
                 }
-                if (safeOut == LOOP_BREAKER_WARNING || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
+                if (safeOut.startsWith(ToolCallLoopGuard.READ_LOOP_BREAKER_PREFIX) || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
                 history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, modelOut)
                 val toolPayload =
                     JSONObject()
@@ -3653,7 +3653,7 @@ class VpsWheelJobRunner(
                     if (shellDecision.action.severity > batchShellDecision.action.severity) {
                         batchShellDecision = shellDecision
                     }
-                    if (safeOut == LOOP_BREAKER_WARNING || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
+                    if (safeOut.startsWith(ToolCallLoopGuard.READ_LOOP_BREAKER_PREFIX) || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
                     history += ChatMessage.ToolResult(tc.id, tc.name, modelOut)
                     // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
                     workerMessages +=
@@ -6355,7 +6355,7 @@ class VpsWheelJobRunner(
             }
 
             "read_file", "rg_search", BatchReadTools.READ_FILES, BatchReadTools.GREP -> {
-                if (safeOut == LOOP_BREAKER_WARNING ||
+                if (safeOut.startsWith(ToolCallLoopGuard.READ_LOOP_BREAKER_PREFIX) ||
                     safeOut.startsWith("ARAÇ HATASI") ||
                     safeOut.startsWith("ARAÇ ENGELLENDİ") ||
                     safeOut.startsWith("[UNCHANGED since step")
@@ -7437,7 +7437,7 @@ class VpsWheelJobRunner(
         /** Optional JSON object of [HarnessThresholds] overrides, read once per job (engel raporu D9). */
         const val HARNESS_THRESHOLDS_ENV = "TESSERA_HARNESS_THRESHOLDS"
         const val RUN_SHELL_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:run_shell]"
-        const val LOOP_BREAKER_WARNING = ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING
+        const val LOOP_BREAKER_WARNING = "${ToolCallLoopGuard.READ_LOOP_BREAKER_PREFIX}daha önce gösterildi; sonuç bağlamda mevcut.]"
         const val GRADLE_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:Gradle]"
         private const val GRADLE_FINGERPRINT_MAX_UNTRACKED = 500
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"

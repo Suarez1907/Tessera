@@ -75,20 +75,20 @@ class ToolArgsRepairTest {
     }
 
     @Test
-    fun closesMissingBracesAndBrackets() {
-        val o = repaired("""{"files":["a","b"],"opts":{"x":1""")
-        assertEquals(2, o.getJSONArray("files").length())
-        assertEquals(1, o.getJSONObject("opts").getInt("x"))
+    fun truncatedBlockIsUnrepairableInsteadOfSilentlyClosed() {
+        val r = ToolArgsRepair.repair("""{"files":["a","b"],"opts":{"x":1""")
+        assertTrue(r is ToolArgsRepair.Result.Unrepairable)
     }
 
     @Test
-    fun closesTruncatedString() {
-        assertEquals("abc", repaired("""{"content":"abc""").getString("content"))
+    fun truncatedStringIsUnrepairableInsteadOfSilentlyClosed() {
+        val r = ToolArgsRepair.repair("""{"content":"abc""")
+        assertTrue(r is ToolArgsRepair.Result.Unrepairable)
     }
 
     @Test
-    fun combinesSeveralDefects() {
-        val o = repaired("```json\n{'path': 'a.kt', \"content\": \"x\ny\",\n")
+    fun combinesSeveralDefectsWithoutTruncation() {
+        val o = repaired("```json\n{'path': 'a.kt', \"content\": \"x\ny\",}\n```")
         assertEquals("a.kt", o.getString("path"))
         assertEquals("x\ny", o.getString("content"))
     }

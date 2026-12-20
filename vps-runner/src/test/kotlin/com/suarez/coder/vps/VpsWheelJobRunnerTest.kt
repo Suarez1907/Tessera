@@ -838,7 +838,7 @@ class VpsWheelJobRunnerTest {
                 }
             }
             assertTrue(toolRepliesById["call_read_2"]!!.contains("val price = 1.0"))
-            assertEquals(VpsWheelJobRunner.LOOP_BREAKER_WARNING, toolRepliesById["call_read_3"])
+            assertTrue(toolRepliesById["call_read_3"]!!.startsWith(ToolCallLoopGuard.READ_LOOP_BREAKER_PREFIX))
 
             // 4) patch_file sonrası okuma sayacı sıfırlandığı için call_read_4 güncel içeriği okudu
             val t6Msgs = workerTurn6.getJSONArray("messages")
