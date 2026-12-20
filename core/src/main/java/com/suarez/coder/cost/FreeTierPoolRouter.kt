@@ -118,6 +118,7 @@ class FreeTierPoolRouter(
     private val tpmWindow = HashMap<String, ArrayDeque<Pair<Long, Long>>>()
     private val remainingRequests = HashMap<String, Int>()
     private val remainingTokens = HashMap<String, Int>()
+    private val remainingRecordedAtMs = HashMap<String, Long>()
 
     private var activeEndpointId: String? = null
     private var rotationCount: Int = 0
@@ -133,15 +134,18 @@ class FreeTierPoolRouter(
     }
 
     /** Ücretsiz (sıfır-marjinal) rotasyon adayları: etkin + izinli, önceliğe göre kararlı sıralı. */
+    @Synchronized
     fun rotationOrder(): List<FreePoolEndpoint> =
         endpoints
             .filter { it.enabled && isAllowedInFreeTier(it.provider, it.model) }
             .sortedBy { it.priority }
 
     /** Ücretli sağlayıcıların havuza sızıp sızmadığını denetler (sert guard için). */
+    @Synchronized
     fun rejectedEndpoints(): List<FreePoolEndpoint> = endpoints.filter { !isAllowedInFreeTier(it.provider, it.model) }
 
     /** En az bir geçerli ücretsiz uç yapılandırıldı mı? */
+    @Synchronized
     fun hasCandidate(): Boolean = rotationOrder().isNotEmpty()
 
     /**
@@ -149,6 +153,7 @@ class FreeTierPoolRouter(
      *
      * @param now enjekte edilebilir saat (deterministik test).
      */
+    @Synchronized
     fun select(now: Long = clock()): PoolSelection? {
         val order = rotationOrder()
         if (order.isEmpty()) return null
@@ -181,12 +186,14 @@ class FreeTierPoolRouter(
     }
 
     /** [select] gibi davranır, ancak uygun uç yoksa net bir [FreeTierPoolException] fırlatır. */
+    @Synchronized
     fun selectOrThrow(now: Long = clock()): PoolSelection = select(now) ?: throw FreeTierPoolException(noEndpointMessage(now))
 
     /**
      * Bir LLM yanıtını kaydeder: istek penceresine ekler, sağlayıcı hız-limit başlıklarını uygular
      * ve `429`/`5xx` için cooldown başlatır.
      */
+    @Synchronized
     fun recordResponse(
         endpointId: String,
         httpStatus: Int,
@@ -200,8 +207,14 @@ class FreeTierPoolRouter(
             tpmWindow.getOrPut(endpointId) { ArrayDeque() }.addLast(now to tokensUsed)
         }
         snapshot?.let {
-            it.remainingRequests?.let { r -> remainingRequests[endpointId] = r }
-            it.remainingTokens?.let { r -> remainingTokens[endpointId] = r }
+            it.remainingRequests?.let { r ->
+                remainingRequests[endpointId] = r
+                remainingRecordedAtMs[endpointId] = now
+            }
+            it.remainingTokens?.let { r ->
+                remainingTokens[endpointId] = r
+                remainingRecordedAtMs[endpointId] = now
+            }
             it.retryAfterSeconds?.let { sec -> applyCooldown(endpointId, now, sec) }
         }
         val cooldownSec =
@@ -215,6 +228,7 @@ class FreeTierPoolRouter(
     }
 
     /** Bir ucu doğrudan cooldown'a alır (ör. ağ hatası / auth hatası sonrası). */
+    @Synchronized
     fun markCooldown(
         endpointId: String,
         seconds: Long,
@@ -225,6 +239,7 @@ class FreeTierPoolRouter(
     }
 
     /** Bir sonraki uygun uca ne kadar süre kaldığını (ms) döner. Uygun uç varsa 0. Aday yoksa null. */
+    @Synchronized
     fun waitMsUntilNextAvailable(now: Long = clock()): Long? {
         val order = rotationOrder()
         if (order.isEmpty()) return null
@@ -234,13 +249,16 @@ class FreeTierPoolRouter(
         for (ep in order) {
             val cdWait = ((cooldownUntilMs[ep.id] ?: 0L) - now).coerceAtLeast(0L)
             val rpmWait = rpmWaitMs(ep, now)
-            val wait = maxOf(cdWait, rpmWait)
+            val exhausted = (remainingRequests[ep.id] ?: 1) <= 0 || (remainingTokens[ep.id] ?: 1) <= 0
+            val remWait = if (exhausted) ((remainingRecordedAtMs[ep.id] ?: now) + RATE_WINDOW_MS - now).coerceAtLeast(0L) else 0L
+            val wait = maxOf(cdWait, rpmWait, remWait)
             if (best == null || wait < best) best = wait
         }
         return best
     }
 
     /** Tüm uçların anlık durumu (görünürlük ve UI için). */
+    @Synchronized
     fun status(now: Long = clock()): PoolStatusSnapshot {
         val order = rotationOrder()
         val list =
@@ -276,6 +294,7 @@ class FreeTierPoolRouter(
     }
 
     /** Tüm uç anahtarlarını bellekten siler (iş sonu). */
+    @Synchronized
     fun wipeSecrets() {
         endpoints.forEach { it.wipeSecret() }
     }
@@ -397,6 +416,14 @@ class FreeTierPoolRouter(
             while (q.isNotEmpty() && q.peekFirst().first <= cutoff) q.pollFirst()
         }
         val cd = cooldownUntilMs[endpointId]
+        // Başlıktan gelen "kalan" değerleri pencere (ve varsa cooldown) dolunca geçersizdir; aksi halde
+        // 0 değeri uç noktayı kalıcı kilitler (select/recordResponse hiç çağrılmaz).
+        val recordedAt = remainingRecordedAtMs[endpointId]
+        if (recordedAt != null && now >= maxOf(recordedAt + RATE_WINDOW_MS, cd ?: 0L)) {
+            remainingRequests.remove(endpointId)
+            remainingTokens.remove(endpointId)
+            remainingRecordedAtMs.remove(endpointId)
+        }
         if (cd != null && cd <= now) cooldownUntilMs.remove(endpointId)
     }
 

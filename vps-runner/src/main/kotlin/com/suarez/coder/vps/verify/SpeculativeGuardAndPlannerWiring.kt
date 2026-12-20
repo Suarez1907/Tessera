@@ -51,9 +51,18 @@ class SpeculativeEditGuardSession(
 ) {
     private val inspectedFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** Paths whose edit was rejected because the file is unread; a targeted read on them must not be budget-blocked. */
+    private val blockedEditPaths: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     fun recordRead(path: String) {
-        normalizePath(path).takeIf { it.isNotBlank() }?.let { inspectedFiles += it }
+        normalizePath(path).takeIf { it.isNotBlank() }?.let {
+            inspectedFiles += it
+            blockedEditPaths -= it
+        }
     }
+
+    /** True when [path] has an edit blocked by this guard that still awaits a `read_file` on that exact path. */
+    fun hasBlockedEditAwaitingRead(path: String): Boolean = normalizePath(path).let { it.isNotBlank() && it in blockedEditPaths }
 
     fun recordWritten(path: String) {
         normalizePath(path).takeIf { it.isNotBlank() }?.let { inspectedFiles += it }
@@ -77,6 +86,7 @@ class SpeculativeEditGuardSession(
         // Blocked regardless of policy. patch_file keeps the policy behavior (WARN by default).
         val blockedOverwrite = blind && tool == WRITE_FILE_TOOL
         if (blind && (blockedOverwrite || policy == BlindEditPolicy.BLOCK)) {
+            blockedEditPaths += norm
             return EditGuardOutcome(
                 allowed = false,
                 blindEdit = true,
