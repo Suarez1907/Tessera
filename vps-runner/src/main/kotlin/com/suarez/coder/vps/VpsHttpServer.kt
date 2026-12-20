@@ -141,6 +141,7 @@ class VpsHttpServer(
                         }
                     },
             onLifecycleChanged = { job -> onJobLifecycleChanged(job) },
+            serverSecrets = listOf(token),
         )
 
     /** Ortak iş kuyruğu: POST /v2/jobs ve autopilot işleri aynı eşzamanlılık sınırına tabidir. */
@@ -279,8 +280,8 @@ class VpsHttpServer(
             route(exchange)
         } catch (_: IOException) {
             // İstemci koptu (SSE kapatma / 5G handoff): sessizce temizle.
-        } catch (t: Throwable) {
-            runCatching { sendJson(exchange, 500, JSONObject().put("ok", false).put("error", t.message ?: t.javaClass.simpleName)) }
+        } catch (_: Throwable) {
+            runCatching { sendJson(exchange, 500, JSONObject().put("ok", false).put("error", "Internal server error")) }
         } finally {
             exchange.close()
         }
@@ -467,7 +468,7 @@ class VpsHttpServer(
                     }
 
                     else -> {
-                        sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta: $path"))
+                        sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta"))
                     }
                 }
             }
@@ -703,8 +704,8 @@ class VpsHttpServer(
                 .put("mergeSha", result.sha)
                 .put("sha", result.sha)
                 .put("httpCode", result.httpCode)
-                .put("message", result.message)
-                .put("error", if (result.merged) JSONObject.NULL else result.message),
+                .put("message", VpsOutputRedactor.text(result.message, listOf(token, this.token)))
+                .put("error", if (result.merged) JSONObject.NULL else VpsOutputRedactor.text(result.message, listOf(token, this.token))),
         )
     }
 
@@ -754,8 +755,8 @@ class VpsHttpServer(
                 .put("releaseUrl", result.htmlUrl)
                 .put("htmlUrl", result.htmlUrl)
                 .put("httpCode", result.httpCode)
-                .put("message", result.message)
-                .put("error", if (result.published) JSONObject.NULL else result.message),
+                .put("message", VpsOutputRedactor.text(result.message, listOf(token, this.token)))
+                .put("error", if (result.published) JSONObject.NULL else VpsOutputRedactor.text(result.message, listOf(token, this.token))),
         )
     }
 
@@ -787,8 +788,8 @@ class VpsHttpServer(
             }
             health(exchange)
         } catch (_: IOException) {
-        } catch (t: Throwable) {
-            runCatching { sendJson(exchange, 500, JSONObject().put("ok", false).put("error", t.message ?: t.javaClass.simpleName)) }
+        } catch (_: Throwable) {
+            runCatching { sendJson(exchange, 500, JSONObject().put("ok", false).put("error", "Internal server error")) }
         } finally {
             exchange.close()
         }
@@ -847,7 +848,7 @@ class VpsHttpServer(
     private fun jobDetail(exchange: HttpExchange, jobId: String) {
         val detail = runCatching { registry.detailJson(jobId) }.getOrNull()
         if (detail == null) {
-            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı"))
             return
         }
         sendJson(exchange, 200, JSONObject().put("ok", true).put("job", detail))
@@ -1150,7 +1151,7 @@ class VpsHttpServer(
                     outcome = "cancelled" to JSONObject().put("message", "İş iptal edildi.")
                 } catch (t: Throwable) {
                     val rawMsg = t.message ?: t.javaClass.simpleName
-                    val safeMsg = VpsLocalTools.redactShellOutput(rawMsg, jobSecrets)
+                    val safeMsg = VpsOutputRedactor.text(rawMsg, jobSecrets + token)
                     outcome = "error" to JSONObject().put("message", safeMsg)
                 } finally {
                     jobSecrets.clear()
@@ -1523,10 +1524,10 @@ class VpsHttpServer(
     }
 
     private fun safeToolError(message: String): String =
-        VpsLocalTools
-            .redactShellOutput(
+        VpsOutputRedactor
+            .text(
                 message,
-                listOf("GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY")
+                listOf(token) + listOf("GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY")
                     .mapNotNull { envProvider(it)?.takeIf(String::isNotBlank) },
             ).take(1_000)
 
@@ -1680,7 +1681,7 @@ class VpsHttpServer(
         if (job == null) {
             val persisted = registry.readPersistedEvents(jobId, afterEventId = lastIdHeader, limit = limitParam)
             if (persisted == null) {
-                sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
+                sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı"))
                 return
             }
             exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
@@ -1744,7 +1745,7 @@ class VpsHttpServer(
     ) {
         val job = registry.jobs[jobId]
         if (job == null) {
-            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı"))
             return
         }
         val bodyObj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
@@ -1787,7 +1788,7 @@ class VpsHttpServer(
     ) {
         val job = registry.jobs[jobId]
         if (job == null) {
-            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı"))
             return
         }
         val text = (readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return).optString("text").trim()
@@ -1866,7 +1867,7 @@ class VpsHttpServer(
     ) {
         val match = CHAT_SESSION_PATH.matchEntire(path)
         if (match == null) {
-            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta: $path"))
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta"))
             return
         }
         val sessionId = match.groupValues[1]
@@ -1877,7 +1878,7 @@ class VpsHttpServer(
             "events" to "GET" -> streamChatEvents(exchange, sessionId)
             "cancel" to "POST" -> cancelChatTurn(exchange, sessionId)
             "confirm" to "POST" -> confirmChatTurn(exchange, sessionId)
-            else -> sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta: $path"))
+            else -> sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta"))
         }
     }
 

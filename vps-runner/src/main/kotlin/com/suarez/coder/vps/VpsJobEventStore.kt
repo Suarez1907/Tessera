@@ -395,9 +395,8 @@ class VpsJobEventStore(
         file: File,
     ): FileStats {
         if (!file.isFile) {
-            val fresh = FileStats(eventCount = 0, bytes = 0L)
-            fileStats[safeId] = fresh
-            return fresh
+            fileStats.remove(safeId)
+            return FileStats(eventCount = 0, bytes = 0L)
         }
         val currentBytes = file.length()
         val cached = fileStats[safeId]
