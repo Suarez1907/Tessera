@@ -10,6 +10,20 @@ object FailureRootCauseExtractor {
 
     const val MAX_LINES = 10
 
+    /**
+     * Kotlin `Redeclaration:` / `Conflicting overloads:` derleme hatası için kesin düzeltme ipucu.
+     * Aynı paket içinde aynı isimli bildirim iki kez tanımlandığında model yeni bir kopya eklemek yerine
+     * mevcut bildirimi yeniden kullanmalı veya yinelenen kopyayı silmelidir.
+     */
+    const val REDECLARATION_HINT =
+        "[Fix] Redeclaration: aynı paket içinde bu isimli bildirim zaten var. Yeni bir kopya EKLEME; " +
+            "mevcut bildirimi yeniden kullan veya yinelenen bildirimi sil/yeniden adlandır (önce mevcut tanımı grep ile bul)."
+
+    private val REDECLARATION_RE = Regex("""\b(Redeclaration|Conflicting overloads|Conflicting declarations)\s*:""")
+
+    /** Ham log bir Kotlin yeniden-bildirim (redeclaration) hatası içeriyor mu? */
+    fun isRedeclaration(rawLog: String): Boolean = REDECLARATION_RE.containsMatchIn(rawLog)
+
     data class Digest(
         val location: String,
         val errorType: String,
@@ -93,9 +107,12 @@ object FailureRootCauseExtractor {
                 .forEach { picked += it.take(160) }
         }
 
+        val redeclaration = isRedeclaration(rawLog)
         val finalLines = buildList {
             add("Kök Neden [$errorType] konum=$location test=$failingTest")
-            picked.take(MAX_LINES - 1).forEach { add(it) }
+            // İpucu başlığın hemen ardına konur: MAX_LINES kırpması onu asla düşürmez.
+            if (redeclaration) add(REDECLARATION_HINT)
+            picked.take(MAX_LINES - size).forEach { add(it) }
         }.take(MAX_LINES)
 
         return Digest(location, errorType, failingTest, expectedActual, finalLines)

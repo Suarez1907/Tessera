@@ -9,6 +9,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.Locale
 import java.util.TreeMap
 import java.util.TreeSet
@@ -249,6 +251,11 @@ class NpuVirtualMemoryMmu(
             waitersToWake.forEach { it.complete(Unit) }
         }
 
+        private fun wakeAllWaiters() {
+            val waiters = synchronized(lock) { waitQueue.toList().also { waitQueue.clear() } }
+            waiters.forEach { it.complete(Unit) }
+        }
+
         fun releaseFiles(workerId: WorkerId, files: Collection<String>) {
             val cleanWorker = workerId.trim().ifBlank { "worker" }
             val normalized = files.map(::normalizeLedgerPath).filter { it.isNotBlank() }.toSet()
@@ -284,6 +291,8 @@ class NpuVirtualMemoryMmu(
 
             var countedConflict = false
             while (true) {
+                // Proaktif iptal: iptal edilmiş bekleyen kilidi asla almaz; uyandırılmış olsa bile.
+                currentCoroutineContext().ensureActive()
                 var waiter: CompletableDeferred<Unit>? = null
                 synchronized(lock) {
                     val hasConflict = normalized.any { path ->
@@ -306,7 +315,10 @@ class NpuVirtualMemoryMmu(
                 try {
                     waiter!!.await()
                 } catch (t: Throwable) {
-                    synchronized(lock) { waitQueue.remove(waiter) }
+                    val wokenAlready = synchronized(lock) { !waitQueue.remove(waiter) }
+                    // Uyandırma sinyali bu (iptal edilen) bekleyene düştüyse sıradakileri uyandır;
+                    // böylece iptal bir sonraki işçiyi asla bloke etmez.
+                    if (wokenAlready) wakeAllWaiters()
                     throw t
                 }
             }
