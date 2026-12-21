@@ -267,6 +267,8 @@ fun CockpitScreen(
                         points = dailyHistory,
                     )
 
+                    CiRadarCard(vm)
+
                     HarnessMeshTelemetryCard(vm)
 
                     AgslEngineControlCard(vm, telemetryState)
@@ -287,6 +289,8 @@ fun CockpitScreen(
                     costData?.let { d ->
                         CostBreakdownSummaryCard(d, vm.settings.usdTry)
                     }
+
+                    CiRadarCard(vm)
 
                     HarnessMeshTelemetryCard(vm)
 

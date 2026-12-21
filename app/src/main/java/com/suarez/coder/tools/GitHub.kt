@@ -737,6 +737,17 @@ class GitHub(private val token: () -> String) {
         }.ifBlank { "(Sonuç yok)" }
     }
 
+    /** Plain authenticated GET returning the body; throws on non-2xx. Transport for the core CI radar client. */
+    suspend fun getText(path: String): String {
+        val r = call("GET", path)
+        if (r.code !in 200..299) throw ToolException("GitHub GET $path → HTTP ${r.code}")
+        return r.body
+    }
+
+    /** Read-only open-PR + CI radar (pure JVM client in :core); never merges. */
+    suspend fun openPullRequestsWithChecks(repo: String, limit: Int = 8): List<com.suarez.coder.github.OpenPullRequestWithChecks> =
+        com.suarez.coder.github.GitHub { path -> getText(path) }.listOpenPullRequestsWithChecks(repo, limit)
+
     suspend fun raw(method: String, path: String, body: String?): String {
         if (method.uppercase() != "GET") checkWrite("", null)
         val parsedBody: Any? = body?.takeIf { it.isNotBlank() }?.let {

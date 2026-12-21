@@ -149,6 +149,52 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var botsVersion by mutableStateOf(0)
         private set
 
+    /** Live open-PR + GitHub Actions radar shown in Kokpit and Botlar. Read-only; merges stay manual. */
+    var ciRadarPulls by mutableStateOf<List<com.suarez.coder.github.OpenPullRequestWithChecks>>(emptyList())
+        private set
+    var ciRadarLoading by mutableStateOf(false)
+        private set
+    var ciRadarStatus by mutableStateOf("")
+        private set
+
+    fun refreshCiRadar() {
+        val repo = repoNow()
+        if (repo.isBlank()) { ciRadarStatus = "Repo seçilmedi."; return }
+        if (settings.githubToken.isBlank()) { ciRadarStatus = "GitHub token yok."; return }
+        if (ciRadarLoading) return
+        ciRadarLoading = true
+        viewModelScope.launch {
+            val r = runCatching { withContext(Dispatchers.IO) { agent.tools.github.openPullRequestsWithChecks(repo) } }
+            r.onSuccess { ciRadarPulls = it; ciRadarStatus = "$repo · ${it.size} açık PR" }
+                .onFailure { ciRadarStatus = "Radar hatası: ${it.message?.take(120)}" }
+            ciRadarLoading = false
+        }
+    }
+
+    /** Queues @kodcu on the failing PR's head branch. Never merges (allowAutoMerge=false). */
+    fun queueKodcuForPr(pr: com.suarez.coder.github.OpenPullRequestWithChecks) {
+        val repo = repoNow()
+        val mission = com.suarez.coder.bots.CiRadarMission.build(repo, pr) ?: run {
+            ciRadarStatus = "PR #${pr.number} için @kodcu kuyruğa alınamaz."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            botQueueStore.enqueue(mission)
+            botMailbox.post(
+                toBotId = mission.botId,
+                fromBotId = "ci-radar",
+                body = "CI kırık: PR #${pr.number} (${pr.headBranch})",
+                missionId = mission.missionId,
+            )
+            withContext(Dispatchers.Main) {
+                createBotChatSession(mission.linkedChatId, mission.userIdea, mission.userIdea, repo)
+                ciRadarStatus = "@kodcu kuyrukta: PR #${pr.number} · ${pr.headBranch}"
+                botsVersion++
+            }
+            botPool.kick()
+        }
+    }
+
     /** Parallel bot pool; normal chat keeps running independently of it. */
     val botPool = BotRunnerPool(
         scope = viewModelScope,

@@ -300,6 +300,12 @@ fun BotsScreen(
                 )
             }
 
+            if (activeTab == "BOTS") {
+                item(key = "ci-radar") {
+                    CiRadarCard(vm)
+                }
+            }
+
             if (activeTab == "EVO") {
                 item(key = "evo-briefing") {
                     ProactiveBriefingCard(
