@@ -4,6 +4,7 @@ import com.suarez.coder.vps.VpsModelBinding
 import com.suarez.coder.vps.budget.TokenEstimator
 import org.json.JSONObject
 import java.util.ArrayDeque
+import com.suarez.coder.vps.llm.BedrockConverseClient
 import java.util.Locale
 import kotlin.random.Random
 
@@ -494,6 +495,8 @@ class ModelRateBudgetScheduler(
         val provider = binding.provider.trim().lowercase(Locale.ROOT)
         val baseUrl = binding.baseUrl.trim().lowercase(Locale.ROOT)
         val onBedrock = provider == "aws_bedrock" || provider == "bedrock" || baseUrl.contains("bedrock-runtime.")
+        // Converse-served Bedrock models report real cache reads through the native Converse API.
+        if (onBedrock && BedrockConverseClient.isConverseModel(binding.model)) return true
         return !onBedrock
     }
 

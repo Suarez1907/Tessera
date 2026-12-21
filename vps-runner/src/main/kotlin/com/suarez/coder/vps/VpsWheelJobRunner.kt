@@ -82,6 +82,7 @@ import com.suarez.coder.vps.routing.JobPinScope
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
+import com.suarez.coder.vps.llm.BedrockConverseClient
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
@@ -6243,7 +6244,7 @@ class VpsWheelJobRunner(
                 delay(paceMs)
             }
         }
-        var url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+        var url = endpointUrl(activeBinding)
         var outgoingMessages =
             if (secretMasker != null) {
                 secretMasker.maskAppendOnlyMessages(messages, immutablePrefixCount = immutablePrefixCount)
@@ -6270,6 +6271,23 @@ class VpsWheelJobRunner(
             binding: VpsModelBinding,
             currentMessages: List<JSONObject>,
         ): JSONObject {
+            if (BedrockConverseClient.isConverseBinding(binding.provider, binding.model)) {
+                // Bedrock native Converse: same messages and tools, Converse body. The client places the cache points.
+                val oa = buildBody(binding, currentMessages)
+                val temperature =
+                    if (decision.allowTemperature && !GeminiClient.isGemini4(binding.model)) {
+                        LlmRequestParams.temperatureFor(binding.role, binding.model)
+                    } else {
+                        null
+                    }
+                return BedrockConverseClient.buildRequestBody(
+                    model = binding.model,
+                    messages = oa.getJSONArray("messages"),
+                    tools = if (includeTools) workerToolDefinitions(readOnly) else null,
+                    maxTokens = LlmRequestParams.outputCapFor(binding.model, binding.role),
+                    temperature = temperature,
+                )
+            }
             val payload = buildBody(binding, currentMessages)
             if (binding.baseUrl.contains("openrouter.ai", ignoreCase = true) ||
                 binding.provider.trim().equals("openrouter", ignoreCase = true)
@@ -6347,7 +6365,7 @@ class VpsWheelJobRunner(
                     ctx.activeEndpointId = to.id
                     ctx.activeProvider = to.provider
                     activeBinding = to.toFreeBinding(binding.role)
-                    url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+                    url = endpointUrl(activeBinding)
                     if (!to.provider.equals(fromProvider, ignoreCase = true)) {
                         outgoingMessages = ctx.buildHandoffMessages(fromProvider, to)
                     }
@@ -6405,7 +6423,7 @@ class VpsWheelJobRunner(
                 fun revertOverflowToPrimary(failed: VpsModelBinding) {
                     if (overflowCandidates.isEmpty() || !BedrockOverflowPlanner.isOverflowBinding(failed)) return
                     activeBinding = binding
-                    url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+                    url = endpointUrl(activeBinding)
                     outgoingMessages = stripProviderSpecificMessageKeys(outgoingMessages)
                     strippedParams.clear()
                     body = buildPayload(activeBinding, outgoingMessages)
@@ -6486,7 +6504,7 @@ class VpsWheelJobRunner(
                             )
                         }
                     }
-                    url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+                    url = endpointUrl(activeBinding)
                     if (!activeBinding.provider.equals(failedBinding.provider, ignoreCase = true) ||
                         !activeBinding.baseUrl.trimEnd('/').equals(failedBinding.baseUrl.trimEnd('/'), ignoreCase = true)
                     ) {
@@ -6813,7 +6831,13 @@ class VpsWheelJobRunner(
                         throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
                     }
 
-                    val parsed = parseLlmHttpBody(res.body, binding.role)
+                    val wireBody =
+                        if (BedrockConverseClient.isConverseBinding(activeBinding.provider, activeBinding.model)) {
+                            BedrockConverseClient.toOpenAiShape(res.body)
+                        } else {
+                            res.body
+                        }
+                    val parsed = parseLlmHttpBody(wireBody, binding.role)
                     if (parsed.response != null) {
                         recordFreeResponse(
                             res.code,
@@ -8869,6 +8893,14 @@ class VpsWheelJobRunner(
                 "Sure: $dur · Token: ${Pricing.formatTokens(inputTokens)}->${Pricing.formatTokens(outputTokens)} " +
                 "(onbellek %$cachePct) · Tahmini: \$$usdStr"
         }
+
+        /** Converse models use their own endpoint; every other binding uses the chat-completions one. */
+        fun endpointUrl(b: VpsModelBinding): String =
+            if (BedrockConverseClient.isConverseBinding(b.provider, b.model)) {
+                BedrockConverseClient.converseUrl(b.baseUrl, b.model)
+            } else {
+                resolveChatCompletionsUrl(b.baseUrl)
+            }
 
         /**
          * LLM sohbet tamamlama uç noktasını çözümler.
