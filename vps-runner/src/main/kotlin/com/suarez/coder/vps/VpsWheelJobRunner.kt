@@ -6740,6 +6740,12 @@ class VpsWheelJobRunner(
                             parsed.response.usage.input,
                             parsed.response.usage.output,
                         )
+                        rateBudgetScheduler.recordCacheObservation(
+                            activeBinding.provider,
+                            activeBinding.model,
+                            parsed.response.usage.input,
+                            parsed.response.usage.cached,
+                        )
                         rateBudgetScheduler.recordRateLimitHeaders(
                             activeBinding.provider,
                             activeBinding.model,
