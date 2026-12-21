@@ -70,7 +70,8 @@ class BedrockConverseClientTest {
 
     @Test
     fun noAssistantMessageEverCarriesACachePoint() {
-        // Ergo answers HTTP 400 "doesn't support the cachePoint field for assistant messages".
+        // Ergo answers HTTP 400 "doesn't support the cachePoint field for assistant messages", and also to a
+        // cachePoint placed after a toolResult block.
         val body =
             build(
                 ergo,
@@ -91,9 +92,10 @@ class BedrockConverseClientTest {
             if (m.getString("role") == "assistant") assertFalse("assistant message $i has a cachePoint", has)
             if (has) cachePoints++
         }
-        // The first tool result (a user-role turn) is the stable point before the newest tool result.
+        // Ergo also rejects a cachePoint right after a toolResult block, so the stable point is the user text.
         assertEquals(1, cachePoints)
-        assertTrue(contentOf(body, 2).toString().contains("cachePoint"))
+        assertTrue(contentOf(body, 0).toString().contains("cachePoint"))
+        assertFalse(contentOf(body, 2).toString().contains("cachePoint"))
     }
 
     @Test
