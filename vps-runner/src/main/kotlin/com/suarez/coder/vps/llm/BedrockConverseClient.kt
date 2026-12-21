@@ -86,6 +86,13 @@ object BedrockConverseClient {
                     if (text.isNotBlank()) groups.addTurn(i, "user", JSONObject().put("text", text))
                 }
                 "assistant" -> {
+                    val reasoningBlocks = m.optJSONArray("converse_reasoning_blocks")
+                    if (reasoningBlocks != null) {
+                        for (r in 0 until reasoningBlocks.length()) {
+                            val rb = reasoningBlocks.optJSONObject(r) ?: continue
+                            groups.addTurn(i, "assistant", JSONObject().put("reasoningContent", rb))
+                        }
+                    }
                     val text = textOf(m)
                     if (text.isNotBlank()) groups.addTurn(i, "assistant", JSONObject().put("text", text))
                     val calls = m.optJSONArray("tool_calls")
@@ -157,9 +164,11 @@ object BedrockConverseClient {
         val message = json.optJSONObject("output")?.optJSONObject("message") ?: return rawBody
         val texts = StringBuilder()
         val toolCalls = JSONArray()
+        val reasoningBlocks = JSONArray()
         val content = message.optJSONArray("content") ?: JSONArray()
         for (i in 0 until content.length()) {
             val block = content.optJSONObject(i) ?: continue
+            block.optJSONObject("reasoningContent")?.let { reasoningBlocks.put(it) }
             block.optString("text").takeIf { block.has("text") }?.let {
                 if (texts.isNotEmpty()) texts.append('\n')
                 texts.append(it)
@@ -178,6 +187,7 @@ object BedrockConverseClient {
             )
         }
         val msg = JSONObject().put("role", "assistant").put("content", texts.toString())
+        if (reasoningBlocks.length() > 0) msg.put("converse_reasoning_blocks", reasoningBlocks)
         if (toolCalls.length() > 0) msg.put("tool_calls", toolCalls)
         val usage = json.optJSONObject("usage") ?: JSONObject()
         val cacheRead = usage.optLong("cacheReadInputTokens", 0L).coerceAtLeast(0L)

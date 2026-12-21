@@ -4765,6 +4765,7 @@ class VpsWheelJobRunner(
                                 immutablePrefixCount = 1,
                                 sse = { evType, evPayload -> ctx.emit(evType, evPayload) },
                                 customTools = toolDefs,
+                                allowEmptyResponse = true,
                             )
                         val served = resp.servedBy ?: roles.outer
                         telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, served, resp.usage, roleOverride = "worker")
@@ -6337,6 +6338,7 @@ class VpsWheelJobRunner(
         stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
         freeRouter: FreeTierPoolRouter? = null,
         customTools: JSONArray? = null,
+        allowEmptyResponse: Boolean = false,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
@@ -7045,7 +7047,7 @@ class VpsWheelJobRunner(
                         } else {
                             res.body
                         }
-                    val parsed = parseLlmHttpBody(wireBody, binding.role)
+                    val parsed = parseLlmHttpBody(wireBody, binding.role, allowEmptyResponse = allowEmptyResponse)
                     if (parsed.response != null) {
                         recordFreeResponse(
                             res.code,
@@ -7133,6 +7135,7 @@ class VpsWheelJobRunner(
     private fun parseLlmHttpBody(
         rawBody: String,
         role: String,
+        allowEmptyResponse: Boolean = false,
     ): ParsedLlmBody {
         val json =
             runCatching { JSONObject(rawBody) }.getOrNull()
@@ -7185,7 +7188,7 @@ class VpsWheelJobRunner(
             rawMsg.put("content", text)
             rawMsg.put("tool_calls", dsmlToolCallsJson(dsmlSpecs))
         }
-        if (text.isBlank() && toolCalls.isEmpty()) {
+        if (!allowEmptyResponse && text.isBlank() && toolCalls.isEmpty()) {
             return ParsedLlmBody(
                 errorMessage = "LLM boş yanıt ($role)",
                 retryable = true,
