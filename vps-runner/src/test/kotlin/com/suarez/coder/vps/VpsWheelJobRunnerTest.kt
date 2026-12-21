@@ -256,6 +256,82 @@ class VpsWheelJobRunnerTest {
     }
 
     @Test
+    fun handoff_packet_planner_architect_ve_onarim_kenarlarina_yayilir() = runBlocking {
+        val gradleResults = listOf(
+            VpsLocalTools.GradleResult(1, "e: Hello.kt:5: unresolved reference: world\nFAILURE: Build failed"),
+            VpsLocalTools.GradleResult(1, "e: Hello.kt:5: unresolved reference: world\nFAILURE: Build failed"),
+            VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL in 3s"),
+        )
+        val failedPatch = JSONObject().put("tool", "patch_file").put("path", "Hello.kt")
+            .put("old_block", "fun hello() = \"hi\"")
+            .put("new_block", "fun hello() = \"hi \" + world()")
+        llmQueue += "Plan: Hello.kt oluştur, Gradle doğrula."
+        llmQueue += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Hello.kt").put("content", "package demo\nfun hello() = \"hi\"\n"),
+            failedPatch,
+            done = true,
+        )
+        // Worker repeats the exact edit that already broke the build: must be refused by the blacklist.
+        llmQueue += workerJson(failedPatch, done = true)
+        llmQueue += "Cerrahi plan: world() fonksiyonunu tanımla."
+        llmQueue += workerJson(
+            JSONObject().put("tool", "patch_file").put("path", "Hello.kt")
+                .put("old_block", "fun hello() = \"hi \" + world()")
+                .put("new_block", "fun world() = \"world\"\nfun hello() = \"hi \" + world()"),
+            done = true,
+        )
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/coder",
+            baseBranch = "main",
+            newBranch = "feat/handoff",
+            prompt = "Hello.kt dosyasına fun hello ekle ve doğrula",
+            enableCriticReview = false,
+            bindings = listOf(
+                binding("planner", "gemini-4-carbon", locked = true),
+                binding("implementer", "qwen/qwen4-max"),
+            ),
+            githubToken = "ghs_handoffTokenValue123456",
+            apiKey = "sk-fallback-123456",
+            baseUrl = llm.url("/v1").toString().trimEnd('/'),
+            model = "fallback-model",
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            gradleTask = "testDebugUnitTest",
+            maxWorkerTurns = 6,
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            toolsFactory = { _, dir -> fakeTools(dir, gradleResults) },
+        )
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-handoff")
+        runner.run(VpsJobContext(job, registry))
+        assertEquals("completed", job.status)
+
+        val handoffs = job.events.filter { it.type == HandoffLedger.SSE_EVENT }.map { JSONObject(it.data) }
+        val edges = handoffs.map { it.getString("from") + "->" + it.getString("to") }
+        assertTrue("PLANNER->WORKER bekleniyordu: $edges", "PLANNER->WORKER" in edges)
+        assertTrue("WORKER->ARCHITECT bekleniyordu: $edges", "WORKER->ARCHITECT" in edges)
+        assertTrue("VERIFIER->WORKER bekleniyordu: $edges", "VERIFIER->WORKER" in edges)
+        handoffs.forEach { evt ->
+            assertTrue(evt.getInt("chars") <= com.suarez.coder.handoff.ModelHandoffPacket.MAX_CHARS)
+            assertFalse(evt.toString().contains("handoffTokenValue"))
+            assertFalse(evt.toString().contains("sk-test-key-123456"))
+        }
+        val architectPacket = handoffs.first { it.getString("to") == "ARCHITECT" }.getJSONObject("packet")
+        assertTrue(architectPacket.getJSONArray("openFailures").toString().contains("unresolved reference: world"))
+        assertTrue(architectPacket.getJSONArray("lockedConstraints").toString().contains("DO NOT REPEAT failed edit: patch_file Hello.kt"))
+
+        val requests = mutableListOf<RecordedRequest>()
+        while (true) requests += llm.takeRequest(1, TimeUnit.MILLISECONDS) ?: break
+        val bodies = requests.map { it.body.readUtf8() }
+        assertTrue(bodies[1].contains(com.suarez.coder.handoff.HandoffRenderer.HEADER.replace("=", "\\u003d")) ||
+            bodies[1].contains(com.suarez.coder.handoff.HandoffRenderer.HEADER))
+        assertTrue(bodies.any { it.contains("Open failures") && it.contains("unresolved reference: world") })
+        val toolResults = job.events.filter { it.type == "tool" }.map { JSONObject(it.data).optString("result") }
+        assertTrue("blacklist reddi bekleniyordu: $toolResults", toolResults.any { it.contains("handoff blacklist") })
+    }
+
+    @Test
     fun yerel_araclar_ve_path_traversal_korumasi() {
         val root = File(tempRoot, "tools").apply { mkdirs() }
         val tools = VpsLocalTools(root, commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") })

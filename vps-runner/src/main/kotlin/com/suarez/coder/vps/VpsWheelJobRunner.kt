@@ -176,6 +176,39 @@ class VpsWheelJobRunner(
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         val gradleGuard = GradleLoopGuard()
+        // ---- Structured cross-model handoff: one redacted, capped packet per model edge ----
+        val handoffSecrets = (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey })
+            .filter { it.isNotBlank() }
+        val handoff = HandoffLedger(
+            goal = spec.prompt.take(1_500),
+            lockedConstraints = buildList {
+                add("Base branch is ${spec.baseBranch}; never commit or push to main/master.")
+                add("Target branch: ${spec.newBranch}")
+                add("Verification gate: $gradleTask must pass before delivery.")
+                if (spec.readOnly) add("READ-ONLY job: do not modify files, commit or push.")
+            },
+        )
+        fun handoffPacket(from: String, to: String, nextAction: String): com.suarez.coder.handoff.ModelHandoffPacket {
+            val packet = handoff.packet(nextAction, handoffSecrets)
+            ctx.emit(HandoffLedger.SSE_EVENT, HandoffLedger.eventPayload(from, to, packet))
+            return packet
+        }
+        suspend fun runWorkerTool(turnNo: Int, name: String, args: JSONObject, path: String): Pair<String, Boolean> {
+            val isEdit = name.trim() in HANDOFF_EDIT_TOOLS
+            val normArgs = if (isEdit) normalizeToolArgs(name, args) else ""
+            if (isEdit && handoff.isBlacklistedEdit(name, normArgs)) {
+                return ("ENGELLENDİ (handoff blacklist): bu düzenleme ($name $path) daha önce doğrulamayı kırdı; " +
+                    "aynı düzenlemeyi tekrarlama, farklı bir çözüm uygula.") to false
+            }
+            val result = executeToolGuarded(
+                tools, mmu, readSearchCounts, gradleGuard, name, args, readOnly = spec.readOnly,
+            )
+            if (isEdit && toolMayHaveModifiedFiles(name, result.first)) {
+                handoff.recordEditAttempt(name, path, normArgs)
+                if (path.isNotBlank()) handoff.recordTouchedFile(path, "${name.trim()} (tur $turnNo)")
+            }
+            return result
+        }
         try {
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
@@ -271,6 +304,10 @@ class VpsWheelJobRunner(
                     .put("message", "Plan hazır (${planDecision.wireValue})"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "plan")
+            if (!planResult.bypassed) {
+                handoff.recordLockedDecision("Planner plan: ${plan.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(6).joinToString(" | ").take(600)}")
+            }
+            val plannerHandoff = handoffPacket("PLANNER", "WORKER", "Implement the plan with minimal surgical edits, then run $gradleTask.")
 
             // ---- Dış Halka: kalıcı OpenAI messages geçmişi (KV-cache %90+) + işçi turları + Kör Denetçi (Gradle) ----
             val initialWorkerSnap = bus.broadcastContextSnapshot(
@@ -287,7 +324,10 @@ class VpsWheelJobRunner(
                         }
                     },
                 ),
-                JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu)),
+                JSONObject().put("role", "user").put(
+                    "content",
+                    workerUser(spec, plan, "", mmu) + "\n\n" + plannerHandoff.renderSummary(),
+                ),
             )
 
             var hasBackpressure = false
@@ -335,11 +375,20 @@ class VpsWheelJobRunner(
                                 .put("reason", verdict.reason)
                                 .put("message", "Watchdog Seviye 2 · Mimara devredildi"),
                         )
+                        val architectHandoff = handoffPacket(
+                            "WORKER", "ARCHITECT",
+                            "Watchdog escalation: give a surgical plan that avoids every failed edit listed above.",
+                        )
                         val advice = consultArchitect(
-                            watchdog, roles, gearCtl, verdict.reason, spec, telemetry,
+                            watchdog, roles, gearCtl, verdict.reason + "\n\n" + architectHandoff.renderSummary(), spec, telemetry,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
-                        workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
+                        handoff.recordLockedDecision("Architect (watchdog): ${advice.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(300)}")
+                        val workerHandoff = handoffPacket("ARCHITECT", "WORKER", "Apply the Architect's surgical plan.")
+                        workerMessages += JSONObject().put("role", "user").put(
+                            "content",
+                            "Mimar yönlendirmesi:\n$advice\n\n${workerHandoff.renderSummary()}",
+                        )
                         hasBackpressure = true
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
                     }
@@ -396,9 +445,7 @@ class VpsWheelJobRunner(
                     for (tc in llmResp.toolCalls) {
                         ctx.checkpoint()
                         val path = toolTarget(tc.args)
-                        val (out, didWrite) = executeToolGuarded(
-                            tools, mmu, readSearchCounts, gradleGuard, tc.name, tc.args, readOnly = spec.readOnly,
-                        )
+                        val (out, didWrite) = runWorkerTool(turn, tc.name, tc.args, path)
                         toolStep++
                         outputs += "[${tc.name}] $out"
                         if (didWrite && path.isNotBlank()) touched += path
@@ -438,9 +485,7 @@ class VpsWheelJobRunner(
                     ctx.checkpoint()
                     val tool = action.optString("tool")
                     val path = toolTarget(action)
-                    val (out, didWrite) = executeToolGuarded(
-                        tools, mmu, readSearchCounts, gradleGuard, tool, action, readOnly = spec.readOnly,
-                    )
+                    val (out, didWrite) = runWorkerTool(turn, tool, action, path)
                     toolStep++
                     outputs += "[$tool] $out"
                     if (didWrite && path.isNotBlank()) touched += path
@@ -533,6 +578,9 @@ class VpsWheelJobRunner(
                     gateBlockFeedback = null
                     verified = true
                     gradleSummary = passedSummary
+                    handoff.acceptPendingEdits()
+                    handoff.clearFailures("gradle")
+                    handoff.recordVerifiedFact("$gradleTask passed (tur $turn)")
                     bus.markVerifierPassed()
                     bus.publishToHub(WheelNode.VERIFIER, SemanticWheelBus.HubArtifactKind.AUDIT, "Doğrulama geçti", gradle.output.take(1_500))
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
@@ -540,6 +588,9 @@ class VpsWheelJobRunner(
                 } else {
                     gradleStreak++
                     watchdog.recordFailure(gradle.output.take(200))
+                    handoff.clearFailures("gradle")
+                    handoff.recordFailures("gradle", firstErrorLines(gradle.output).take(8))
+                    handoff.blacklistPendingEdits()
                     val resolution = bus.routeVerifierFailure(
                         findings = firstErrorLines(gradle.output),
                         affectedFiles = tools.changedPaths().ifEmpty { listOf(gradleTask) },
@@ -570,19 +621,29 @@ class VpsWheelJobRunner(
                                     .put("message", "FailureChord · Mimara cerrahi devir (tur $turn)"),
                             )
                             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
+                            val chordHandoff = handoffPacket(
+                                "WORKER", "ARCHITECT",
+                                "FailureChord: give a surgical fix plan for the open failures; never re-propose a failed edit.",
+                            )
                             val advice = consultArchitect(
-                                watchdog, roles, gearCtl, resolution.packet.renderCompact(), spec, telemetry,
+                                watchdog, roles, gearCtl,
+                                resolution.packet.renderCompact() + "\n\n" + chordHandoff.renderSummary(), spec, telemetry,
                                 sse = { type, payload -> ctx.emit(type, payload) },
                             )
+                            handoff.recordLockedDecision("Architect (FailureChord): ${advice.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(300)}")
                             bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "FailureChord cerrahi planı", advice)
                             gradleStreak = 0
                             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "failure_chord_handoff")
                             advice + "\n" + rec.feedback
                         }
                     }
+                    val repairHandoff = handoffPacket("VERIFIER", "WORKER", "Fix the open gradle failures without repeating a failed edit.")
                     workerMessages += JSONObject()
                         .put("role", "user")
-                        .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${verifyFeedback.take(6_000)}")
+                        .put(
+                            "content",
+                            "Doğrulama geri bildirimi (tur #$turn):\n${verifyFeedback.take(6_000)}\n\n${repairHandoff.renderSummary()}",
+                        )
                     hasBackpressure = true
                     if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
                     gateBlockFeedback = null
@@ -746,6 +807,10 @@ class VpsWheelJobRunner(
                                 baseBranch = spec.baseBranch,
                                 binding = criticBinding,
                                 sensitiveValues = reviewSecrets,
+                                handoffSummary = handoffPacket(
+                                    "WORKER", "CRITIC",
+                                    "Review the diff adversarially; verified facts and locked constraints are already settled.",
+                                ).renderSummary(),
                                 watchdog = watchdog,
                                 gearCtl = gearCtl,
                                 telemetry = telemetry,
@@ -806,15 +871,28 @@ class VpsWheelJobRunner(
                                     "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
                                 ),
                         )
+                        handoff.clearFailures("critic")
+                        blockers.forEach { f ->
+                            handoff.recordFailure("critic", "[${f.severity}] ${f.file}: ${f.issue}".take(400))
+                        }
+                        val criticRepairHandoff = handoffPacket(
+                            "CRITIC", "WORKER",
+                            "Fix every HIGH/CRITICAL critic finding, then rerun $gradleTask.",
+                        )
                         workerMessages += JSONObject()
                             .put("role", "user")
-                            .put("content", adversarialReviewer.repairMessage(blockers))
+                            .put(
+                                "content",
+                                adversarialReviewer.repairMessage(blockers) + "\n\n" + criticRepairHandoff.renderSummary(),
+                            )
                         criticRepairCycles = repairCycle
                         verified = false
                         deliveryPass = true
                         continue@delivery
                     }
                     criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                    handoff.clearFailures("critic")
+                    handoff.recordVerifiedFact("Adversarial Critic: ${review.verdict.name}")
                     ctx.emit(
                         "critic_review",
                         JSONObject().put("status", review.verdict.name)
@@ -1019,9 +1097,16 @@ class VpsWheelJobRunner(
         watchdog: ExecutionWatchdog,
         gearCtl: WheelGearAndThinkingController,
         telemetry: JobTelemetry,
+        handoffSummary: String = "",
         sse: ((String, JSONObject) -> Unit)? = null,
     ): VpsAdversarialReviewer.Result {
-        val context = reviewer.assembleContext(tools, baseBranch, sensitiveValues)
+        val baseContext = reviewer.assembleContext(tools, baseBranch, sensitiveValues)
+        // Structured handoff (already redacted + capped): the Critic never re-discovers settled decisions.
+        val context = if (handoffSummary.isBlank()) {
+            baseContext
+        } else {
+            baseContext + "\n\n" + tools.redactSensitiveText(handoffSummary, sensitiveValues)
+        }
         val decision = gearCtl.resolveTurnEffort(
             WheelGearAndThinkingController.TurnEffortContext(
                 modelId = binding.model,
@@ -1534,6 +1619,7 @@ class VpsWheelJobRunner(
         }
         private const val WORKER_ID = "vps-worker-1"
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
+        private val HANDOFF_EDIT_TOOLS = setOf("write_file", "patch_file", "delete_file", "apply_patch")
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
         private val READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect", "verify_web_ui")
 
