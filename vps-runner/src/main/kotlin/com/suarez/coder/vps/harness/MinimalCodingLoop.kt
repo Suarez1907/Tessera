@@ -76,6 +76,7 @@ internal class MinimalCodingLoop(
         var lastSummary = ""
         var stopReason = "completed"
         var consecutiveEmpty = 0
+        var consecutiveToollessText = 0
 
         while (turns < maxTurns) {
             checkpoint()
@@ -117,23 +118,28 @@ internal class MinimalCodingLoop(
                     }
                     throw ioe
                 }
-            if (response.text.isBlank() && response.toolCalls.isEmpty() && consecutiveEmpty < MAX_CONSECUTIVE_EMPTY_RETRIES) {
-                consecutiveEmpty++
+            if (response.text.isBlank() && response.toolCalls.isEmpty()) {
                 totalCostUsd += response.costUsd
-                emit(
-                    "llm_retry",
-                    JSONObject()
-                        .put("turn", turns)
-                        .put("attempt", consecutiveEmpty)
-                        .put("reason", "minimal_empty_response")
-                        .put("message", "Minimal harness boş yanıt aldı ($consecutiveEmpty/$MAX_CONSECUTIVE_EMPTY_RETRIES); devam ediliyor..."),
-                )
-                messages.add(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("content", "Your previous turn returned an empty response. Continue with your next tool call, or summarize your completed changes if all tests pass."),
-                )
-                continue
+                if (consecutiveEmpty < MAX_CONSECUTIVE_EMPTY_RETRIES) {
+                    consecutiveEmpty++
+                    emit(
+                        "llm_retry",
+                        JSONObject()
+                            .put("turn", turns)
+                            .put("attempt", consecutiveEmpty)
+                            .put("reason", "minimal_empty_response")
+                            .put("message", "Minimal harness boş/reasoning yanıt aldı ($consecutiveEmpty/$MAX_CONSECUTIVE_EMPTY_RETRIES); Continue gönderiliyor..."),
+                    )
+                    messages.add(response.rawMessage)
+                    messages.add(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("content", "Continue"),
+                    )
+                    continue
+                }
+                stopReason = "empty_response"
+                break
             }
             consecutiveEmpty = 0
             totalCostUsd += response.costUsd
@@ -144,11 +150,65 @@ internal class MinimalCodingLoop(
             messages.add(response.rawMessage)
 
             if (response.toolCalls.isEmpty()) {
+                consecutiveToollessText++
+                if (consecutiveToollessText <= MAX_TOOLLESS_TEXT_NUDGES) {
+                    emit(
+                        "llm_retry",
+                        JSONObject()
+                            .put("turn", turns)
+                            .put("attempt", consecutiveToollessText)
+                            .put("reason", "minimal_toolless_text_nudge")
+                            .put("message", "Minimal harness araçsız metin yanıtı aldı; araç veya finish çağrısı isteniyor..."),
+                    )
+                    messages.add(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("content", "Call a tool (read_file, edit_file, write_file, rg_search, run_shell) to continue, or call the finish tool with your summary if all changes and tests are complete."),
+                    )
+                    continue
+                }
                 stopReason = "completed"
                 break
             }
+            consecutiveToollessText = 0
 
+            var finishedByTool = false
             for (call in response.toolCalls) {
+                if (call.name == "finish") {
+                    totalToolCalls++
+                    val finishSummary = call.args.optString("summary").trim().ifBlank { response.text.trim() }
+                    if (finishSummary.isNotBlank()) {
+                        lastSummary = finishSummary
+                    }
+                    emit(
+                        "tool_call",
+                        JSONObject()
+                            .put("turn", turns)
+                            .put("step", totalToolCalls)
+                            .put("tool", "finish")
+                            .put("argsPreview", finishSummary.take(300))
+                            .put("message", "[$turns] finish"),
+                    )
+                    emit(
+                        "tool_result",
+                        JSONObject()
+                            .put("turn", turns)
+                            .put("step", totalToolCalls)
+                            .put("tool", "finish")
+                            .put("chars", 13)
+                            .put("preview", "OK: Finished."),
+                    )
+                    messages.add(
+                        JSONObject()
+                            .put("role", "tool")
+                            .put("tool_call_id", call.id)
+                            .put("name", "finish")
+                            .put("content", "OK: Finished."),
+                    )
+                    stopReason = "completed"
+                    finishedByTool = true
+                    break
+                }
                 checkpoint()
                 totalToolCalls++
                 emit(
@@ -177,6 +237,9 @@ internal class MinimalCodingLoop(
                         .put("name", call.name)
                         .put("content", output),
                 )
+            }
+            if (finishedByTool) {
+                break
             }
         }
 
@@ -390,7 +453,8 @@ internal class MinimalCodingLoop(
         const val ENV_FLAG = "TESSERA_MINIMAL_HARNESS"
         const val ENV_MODE = "TESSERA_HARNESS_MODE"
         const val DEFAULT_MAX_TURNS = 120
-        const val MAX_CONSECUTIVE_EMPTY_RETRIES = 3
+        const val MAX_CONSECUTIVE_EMPTY_RETRIES = 6
+        const val MAX_TOOLLESS_TEXT_NUDGES = 1
         const val DEFAULT_COMPACT_TRIGGER_TOKENS = 120_000L
         const val DEFAULT_KEEP_RECENT_MESSAGES = 24
         private const val COMPACTED_TOOL_KEEP_CHARS = 400
@@ -411,7 +475,7 @@ Workflow:
 2. Make clean, minimal, well-structured edits with `edit_file` (or `write_file` for new files).
 3. Verify your changes with `run_shell`. Run the narrowest relevant test task first (e.g. `./gradlew :core:test` or `./gradlew :vps-runner:test` rather than running unrelated Android modules unless `:app` changed), and read the full failure output if anything fails.
 4. Keep iterating until compilation and tests are green and all requirements in the prompt are met.
-5. When done and verified, respond with a concise summary of the changes and verification results (no tool calls)."""
+5. When done and verified, call the `finish` tool with a concise summary of the changes and verification results. Do not stop with plain text alone."""
 
         fun isEnabled(
             spec: VpsJobSpec,
@@ -520,6 +584,16 @@ Workflow:
                     ),
                 )
             }
+            tools.put(
+                functionTool(
+                    name = "finish",
+                    description = "Call this tool ONLY when all requested changes are complete and all relevant tests pass.",
+                    properties =
+                        JSONObject()
+                            .put("summary", JSONObject().put("type", "string").put("description", "Concise summary of the changes and verification results")),
+                    required = listOf("summary"),
+                ),
+            )
             return tools
         }
 

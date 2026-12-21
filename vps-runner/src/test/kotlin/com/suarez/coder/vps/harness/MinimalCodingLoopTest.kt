@@ -148,7 +148,7 @@ class MinimalCodingLoopTest {
 
         val outcome =
             loop.run(prompt = "Change answer() to 42") { messages, toolDefs ->
-                assertEquals(5, toolDefs.length())
+                assertEquals(6, toolDefs.length())
                 callIndex++
                 when (callIndex) {
                     1 ->
@@ -223,16 +223,33 @@ class MinimalCodingLoopTest {
 
                     else ->
                         MinimalCodingLoop.TurnResponse(
-                            text = "Updated answer() to 42.",
-                            rawMessage = JSONObject().put("role", "assistant").put("content", "Updated answer() to 42."),
-                            toolCalls = emptyList(),
+                            text = "",
+                            rawMessage =
+                                JSONObject()
+                                    .put("role", "assistant")
+                                    .put("content", "")
+                                    .put(
+                                        "tool_calls",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("id", "tc3")
+                                                .put("type", "function")
+                                                .put(
+                                                    "function",
+                                                    JSONObject()
+                                                        .put("name", "finish")
+                                                        .put("arguments", JSONObject().put("summary", "Updated answer() to 42.").toString()),
+                                                ),
+                                        ),
+                                    ),
+                            toolCalls = listOf(MinimalCodingLoop.ToolCall("tc3", "finish", JSONObject().put("summary", "Updated answer() to 42."))),
                         )
                 }
             }
 
         assertEquals("completed", outcome.stopReason)
         assertEquals(3, outcome.turns)
-        assertEquals(2, outcome.toolCalls)
+        assertEquals(3, outcome.toolCalls)
         assertEquals("fun answer() = 42\n", File(root, "Main.kt").readText())
     }
 
@@ -251,9 +268,9 @@ class MinimalCodingLoopTest {
                 calls++
                 if (calls == 1) throw IOException("LLM boş yanıt (worker)")
                 MinimalCodingLoop.TurnResponse(
-                    text = "Done after retry.",
-                    rawMessage = JSONObject().put("role", "assistant").put("content", "Done after retry."),
-                    toolCalls = emptyList(),
+                    text = "",
+                    rawMessage = JSONObject().put("role", "assistant").put("content", ""),
+                    toolCalls = listOf(MinimalCodingLoop.ToolCall("tc_fin", "finish", JSONObject().put("summary", "Done after retry."))),
                 )
             }
 
@@ -261,5 +278,85 @@ class MinimalCodingLoopTest {
         assertEquals(2, calls)
         assertEquals("Done after retry.", outcome.summary)
         assertTrue(events.contains("llm_retry"))
+    }
+
+    @Test
+    fun run_nudgesOnceOnToollessTextThenAcceptsFinishTool() = runBlocking {
+        val root = tmp.newFolder("wt-toolless-nudge")
+        val loop = newLoop(root, maxTurns = 6)
+        var calls = 0
+        val events = mutableListOf<String>()
+
+        val outcome =
+            loop.run(
+                prompt = "Check files",
+                emit = { type, _ -> events.add(type) },
+            ) { messages, _ ->
+                calls++
+                if (calls == 1) {
+                    // Model accidentally writes plain-text JSON instead of structured toolUse
+                    MinimalCodingLoop.TurnResponse(
+                        text = """{"name": "run_shell", "arguments": {"command": "./gradlew test"}}""",
+                        rawMessage = JSONObject().put("role", "assistant").put("content", "plain json"),
+                        toolCalls = emptyList(),
+                    )
+                } else {
+                    assertTrue(messages.last().optString("content").contains("finish"))
+                    MinimalCodingLoop.TurnResponse(
+                        text = "",
+                        rawMessage = JSONObject().put("role", "assistant").put("content", ""),
+                        toolCalls = listOf(MinimalCodingLoop.ToolCall("tc_done", "finish", JSONObject().put("summary", "Verified and done."))),
+                    )
+                }
+            }
+
+        assertEquals("completed", outcome.stopReason)
+        assertEquals(2, calls)
+        assertEquals("Verified and done.", outcome.summary)
+        assertTrue(events.contains("llm_retry"))
+    }
+
+    @Test
+    fun run_appendsReasoningAssistantTurnAndContinueOnEmptyResponse() = runBlocking {
+        val root = tmp.newFolder("wt-empty-reasoning")
+        val loop = newLoop(root, maxTurns = 6)
+        var calls = 0
+
+        val outcome =
+            loop.run(prompt = "Think and finish") { messages, _ ->
+                calls++
+                if (calls == 1) {
+                    val reasoningMsg =
+                        JSONObject()
+                            .put("role", "assistant")
+                            .put("content", "")
+                            .put(
+                                "converse_reasoning_blocks",
+                                JSONArray().put(JSONObject().put("reasoningText", JSONObject().put("text", "thinking..."))),
+                            )
+                    MinimalCodingLoop.TurnResponse(
+                        text = "",
+                        rawMessage = reasoningMsg,
+                        toolCalls = emptyList(),
+                        costUsd = 0.01,
+                    )
+                } else {
+                    val prevAssistant = messages[messages.size - 2]
+                    val lastUser = messages.last()
+                    assertEquals("assistant", prevAssistant.optString("role"))
+                    assertEquals(1, prevAssistant.optJSONArray("converse_reasoning_blocks")?.length())
+                    assertEquals("user", lastUser.optString("role"))
+                    assertEquals("Continue", lastUser.optString("content"))
+                    MinimalCodingLoop.TurnResponse(
+                        text = "",
+                        rawMessage = JSONObject().put("role", "assistant").put("content", ""),
+                        toolCalls = listOf(MinimalCodingLoop.ToolCall("tc_f", "finish", JSONObject().put("summary", "Finished after Continue."))),
+                    )
+                }
+            }
+
+        assertEquals("completed", outcome.stopReason)
+        assertEquals(2, calls)
+        assertEquals("Finished after Continue.", outcome.summary)
     }
 }

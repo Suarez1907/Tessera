@@ -248,4 +248,57 @@ class BedrockConverseClientTest {
         assertFalse(s.hasPromptCache(b("aws_bedrock", "openai.gpt-oss-120b-1:0")))
         assertFalse(s.hasPromptCache(b("aws_bedrock", "deepseek.v3.2")))
     }
+
+    @Test
+    fun reasoningOnlyConverseResponse_preservesReasoningBlockAndRoleAlternation() {
+        val converseResp =
+            JSONObject()
+                .put("stopReason", "end_turn")
+                .put(
+                    "output",
+                    JSONObject().put(
+                        "message",
+                        JSONObject()
+                            .put("role", "assistant")
+                            .put(
+                                "content",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "reasoningContent",
+                                        JSONObject().put("reasoningText", JSONObject().put("text", "step-by-step")),
+                                    ),
+                                ),
+                            ),
+                    ),
+                )
+                .put("usage", JSONObject().put("inputTokens", 100).put("outputTokens", 20))
+                .toString()
+
+        val openAi = JSONObject(BedrockConverseClient.toOpenAiShape(converseResp))
+        val assistantMsg = openAi.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+        assertEquals("", assistantMsg.optString("content"))
+        assertEquals(1, assistantMsg.getJSONArray("converse_reasoning_blocks").length())
+
+        val reqMessages =
+            JSONArray()
+                .put(JSONObject().put("role", "system").put("content", "sys"))
+                .put(JSONObject().put("role", "user").put("content", "Do task"))
+                .put(assistantMsg)
+                .put(JSONObject().put("role", "user").put("content", "Continue"))
+
+        val reqBody =
+            BedrockConverseClient.buildRequestBody(
+                model = "us.amazon.ergo-1.0",
+                messages = reqMessages,
+                tools = null,
+                maxTokens = 1024,
+                temperature = null,
+            )
+        val outMsgs = reqBody.getJSONArray("messages")
+        assertEquals(3, outMsgs.length())
+        assertEquals("user", outMsgs.getJSONObject(0).getString("role"))
+        assertEquals("assistant", outMsgs.getJSONObject(1).getString("role"))
+        assertTrue(outMsgs.getJSONObject(1).getJSONArray("content").getJSONObject(0).has("reasoningContent"))
+        assertEquals("user", outMsgs.getJSONObject(2).getString("role"))
+    }
 }
