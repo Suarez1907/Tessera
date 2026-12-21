@@ -93,6 +93,19 @@ object LlmRequestParams {
         return if (normalized == "xhigh" && !acceptsXhigh(model)) "high" else normalized
     }
 
+    /**
+     * True when an empty answer most likely spent its whole output budget on reasoning: the billed output reached
+     * at least 90% of the cap sent for [model] and [role]. Retrying the same request then wastes the same budget again.
+     */
+    fun emptyAnswerUsedOutputCap(
+        billedOutputTokens: Long,
+        model: String,
+        role: String,
+    ): Boolean {
+        val cap = outputCapFor(model, role)
+        return cap > 0 && billedOutputTokens >= (cap * 9L) / 10L
+    }
+
     /** The next lower effort, or null when [effort] is already the lowest or is not on the ladder. */
     fun lowerEffort(effort: String): String? {
         val idx = EFFORT_LADDER.indexOf(effort.trim().lowercase(Locale.ROOT))

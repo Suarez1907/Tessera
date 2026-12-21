@@ -6914,6 +6914,35 @@ class VpsWheelJobRunner(
                     } else {
                         recordFreeResponse(res.code, res.rateLimitHeaders)
                     }
+                    // An empty answer whose billed output filled the cap spent it all on reasoning. Repeating the same
+                    // request burns the same budget for minutes (pilot-v10: three architect retries, ~10 minutes, no plan),
+                    // so the retry goes one reasoning-effort step lower.
+                    if (parsed.retryable &&
+                        billed != null &&
+                        body.has("reasoning_effort") &&
+                        LlmRequestParams.emptyAnswerUsedOutputCap(billed.output, activeBinding.model, binding.role)
+                    ) {
+                        val currentEffort = body.optString("reasoning_effort", "")
+                        val lowered = LlmRequestParams.lowerEffort(currentEffort)
+                        if (lowered != null) {
+                            body.put("reasoning_effort", lowered)
+                            currentRequest = buildRequest(body)
+                            sse?.invoke(
+                                "llm_retry",
+                                JSONObject()
+                                    .put("role", binding.role)
+                                    .put("code", res.code)
+                                    .put("reason", "empty_reasoning_overflow")
+                                    .put("loweredParam", "reasoning_effort")
+                                    .put(
+                                        "message",
+                                        "LLM boş yanıt (${binding.role}): çıktı sınırı düşünmeye gitti; " +
+                                            "reasoning_effort $currentEffort → $lowered ile yeniden deneniyor...",
+                                    ),
+                            )
+                            continue
+                        }
+                    }
                     if (parsed.retryable &&
                         tryScheduleTransientRetry(
                             httpCode = res.code,
