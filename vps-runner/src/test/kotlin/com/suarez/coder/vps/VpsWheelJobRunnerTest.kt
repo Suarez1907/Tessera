@@ -367,6 +367,84 @@ class VpsWheelJobRunnerTest {
         }
 
     @Test
+    fun effort_adjusted_event_appears_after_two_failed_verifies() =
+        runBlocking {
+            val workdir = File(tempRoot, "job-effort-adjusted")
+            workdir.mkdirs()
+            File(workdir, ".coder").mkdirs()
+            val gradleResults =
+                listOf(
+                    VpsLocalTools.GradleResult(1, "e: Hello.kt:5: unresolved reference: world\nFAILURE: Build failed"),
+                    VpsLocalTools.GradleResult(1, "e: Hello.kt:5: unresolved reference: world\nFAILURE: Build failed"),
+                    VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL in 3s"),
+                )
+            llmQueue += "Plan: Hello.kt oluştur, Gradle doğrula."
+            llmQueue +=
+                workerJson(
+                    JSONObject()
+                        .put("tool", "write_file")
+                        .put("path", "Hello.kt")
+                        .put("content", "package demo\nfun hello() = \"hi\"\n"),
+                    done = true,
+                )
+            llmQueue +=
+                workerJson(
+                    JSONObject()
+                        .put("tool", "patch_file")
+                        .put("path", "Hello.kt")
+                        .put("old_block", "fun hello() = \"hi\"")
+                        .put("new_block", "fun hello() = \"hi \" + world()"),
+                    done = true,
+                )
+            llmQueue += "Cerrahi plan: world() fonksiyonunu tanımla."
+            llmQueue +=
+                workerJson(
+                    JSONObject()
+                        .put("tool", "patch_file")
+                        .put("path", "Hello.kt")
+                        .put("old_block", "fun hello() = \"hi \" + world()")
+                        .put("new_block", "fun world() = \"world\"\nfun hello() = \"hi \" + world()"),
+                    done = true,
+                )
+            val spec =
+                VpsJobSpec(
+                    repo = "Suarez1907/coder",
+                    baseBranch = "main",
+                    newBranch = "feat/effort-adjusted",
+                    prompt = "hello dosyasına fun hello ekle ve doğrula",
+                    enableCriticReview = false,
+                    bindings =
+                        listOf(
+                            binding("planner", "gemini-4-carbon", locked = true),
+                            binding("implementer", "qwen/qwen4-max"),
+                        ),
+                    githubToken = "***REDACTED***23456",
+                    apiKey = "sk-fallback-123456",
+                    baseUrl = llm.url("/v1").toString().trimEnd('/'),
+                    model = "fallback-model",
+                )
+            val runner =
+                VpsWheelJobRunner(
+                    workspacesRoot = tempRoot,
+                    gradleTask = "testDebugUnitTest",
+                    maxWorkerTurns = 6,
+                    githubApiBase = github.url("/").toString().trimEnd('/'),
+                    toolsFactory = { _, dir -> fakeTools(dir, gradleResults) },
+                )
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "job-effort-adjusted")
+            runner.run(VpsJobContext(job, registry))
+
+            assertEquals(3, gradleCalls.get())
+            val adjusted = job.events.filter { it.type == "effort_adjusted" }
+            assertTrue("effort_adjusted bekleniyordu: ${job.events.map { it.type }}", adjusted.isNotEmpty())
+            val payload = JSONObject(adjusted.first().data)
+            assertEquals("high", payload.getString("to"))
+            assertTrue(payload.getString("reason").contains("2 art arda"))
+            assertTrue(payload.getString("message").contains("→ high"))
+        }
+
+    @Test
     fun yerel_araclar_ve_path_traversal_korumasi() {
         val root = File(tempRoot, "tools").apply { mkdirs() }
         val tools = VpsLocalTools(root, commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") })
