@@ -1266,6 +1266,20 @@ class VpsLocalTools(
         return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped")
     }
 
+    /**
+     * Runs a shell command inside the worktree without RTK output compression so compiler/test
+     * failure lines stay intact for the minimal coding harness. Secrets are still redacted.
+     */
+    internal fun runRawShell(
+        command: String,
+        timeoutSec: Int = 300,
+    ): CommandResult {
+        val timeout = timeoutSec.coerceIn(5, 900)
+        val raw = shellRunner.run(command, root, timeout, shellEnvironment + shellTmpEnvironment())
+        val redacted = redactShellOutput(raw.output, configuredSecrets())
+        return CommandResult(raw.exitCode, redacted)
+    }
+
     /** True when the last `run_shell` call changed the worktree (git status / file stat fingerprint differs). */
     var lastShellChangedWorkspace: Boolean = false
         private set
@@ -4007,7 +4021,7 @@ class VpsLocalTools(
         ): String? {
             val root = worktreeRoot.canonicalFile
             val rootPrefix = root.path + File.separator
-            val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/-])/[^\\s;&|<>()'\"`]+""")
+            val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
             for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
                 val words = tokens.map { it.text }
                 val leadingEnvCount = words.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size

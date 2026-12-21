@@ -195,6 +195,8 @@ data class VpsJobSpec(
      * Empty (default) keeps every flag on its env/default resolution; old payloads never send the key.
      */
     val harnessFlags: Map<String, Boolean> = emptyMap(),
+    /** Optional harness selector (`"minimal"` for MinimalCodingLoop, blank/`"wheel"` for default wheel). */
+    val harness: String = "",
 ) {
     /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */
     fun escalationTiers(): List<VpsModelBinding> =
@@ -214,7 +216,10 @@ data class VpsJobSpec(
             .put("prompt", prompt)
             .put("readOnly", readOnly)
             .put("evalOnly", evalOnly)
-            .apply { if (harnessFlags.isNotEmpty()) put("harnessFlags", JSONObject(harnessFlags)) }
+            .apply {
+                if (harnessFlags.isNotEmpty()) put("harnessFlags", JSONObject(harnessFlags))
+                if (harness.isNotBlank()) put("harness", harness)
+            }
 
     fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly && !evalOnly
 
@@ -397,6 +402,7 @@ data class VpsJobSpec(
                 cascadeAfterFailures = o.optInt("cascadeAfterFailures", DEFAULT_CASCADE_AFTER_FAILURES).coerceIn(1, 10),
                 complexityRouting = strictBoolean(o, "complexityRouting"),
                 complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
+                harness = o.optString("harness").trim(),
                 harnessFlags =
                     runCatching {
                         val raw = o.optJSONObject("harnessFlags") ?: return@runCatching emptyMap()

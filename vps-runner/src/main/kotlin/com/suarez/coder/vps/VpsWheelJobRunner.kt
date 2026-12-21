@@ -1145,6 +1145,11 @@ class VpsWheelJobRunner(
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
 
+                if (com.suarez.coder.vps.harness.MinimalCodingLoop.isEnabled(spec, envProvider)) {
+                    executeMinimalHarness()
+                    return
+                }
+
                 val gear =
                     gearCtl.selectGear(
                         WheelGearAndThinkingController.GearSelectionInput(
@@ -4709,6 +4714,163 @@ class VpsWheelJobRunner(
             cleanCompletedWithDraftPr = !spec.readOnly && !heldPrUrl.isNullOrBlank()
         }
 
+        /**
+         * Opt-in minimalist ReAct coding loop (`harness=minimal` / `TESSERA_MINIMAL_HARNESS=on`).
+         * Bypasses Planner, AutoSwarm, MMU, SemanticWheelBus, ExplorationBudgetGuard, LoopBreaker,
+         * and aggressive tool-result compaction for clean KV-cache preservation and A/B benchmarking.
+         */
+        private suspend fun executeMinimalHarness() {
+            val minimalMaxTurns = (spec.maxWorkerTurns ?: com.suarez.coder.vps.harness.MinimalCodingLoop.DEFAULT_MAX_TURNS).coerceIn(1, 150)
+            ctx.emit(
+                "harness_mode",
+                JSONObject()
+                    .put("mode", "minimal")
+                    .put("model", roles.outer.model)
+                    .put("maxTurns", minimalMaxTurns)
+                    .put("message", "Minimal Coding Harness aktif · ${roles.outer.model} (maxTurns=$minimalMaxTurns)"),
+            )
+            val loop =
+                com.suarez.coder.vps.harness.MinimalCodingLoop(
+                    worktreeRoot = workdir,
+                    tools = tools,
+                    readOnly = spec.readOnly,
+                    maxTurns = minimalMaxTurns,
+                    maxBudgetUsd = spec.maxBudgetUsd,
+                )
+            val decision =
+                gearCtl.resolveTurnEffort(
+                    WheelGearAndThinkingController.TurnEffortContext(
+                        modelId = roles.outer.model,
+                        wheelNode = WheelNode.WORKER,
+                    ),
+                    recordTelemetry = false,
+                )
+            val outcome =
+                loop.run(
+                    prompt = spec.prompt,
+                    repoRules = repoRulesBlock,
+                    checkpoint = { ctx.checkpoint() },
+                    emit = { type, payload -> ctx.emit(type, payload) },
+                    callLlm = { messages, toolDefs ->
+                        val beforeUsd = telemetry.estimatedUsd
+                        val resp =
+                            callLlmMessages(
+                                watchdog = watchdog,
+                                binding = roles.outer,
+                                messages = messages,
+                                decision = decision,
+                                includeTools = true,
+                                readOnly = spec.readOnly,
+                                secretMasker = secretMasker,
+                                immutablePrefixCount = 1,
+                                sse = { evType, evPayload -> ctx.emit(evType, evPayload) },
+                                customTools = toolDefs,
+                            )
+                        val served = resp.servedBy ?: roles.outer
+                        telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, served, resp.usage, roleOverride = "worker")
+                        val deltaUsd = (telemetry.estimatedUsd - beforeUsd).coerceAtLeast(0.0)
+                        com.suarez.coder.vps.harness.MinimalCodingLoop.TurnResponse(
+                            text = resp.text,
+                            rawMessage = resp.rawMessage,
+                            toolCalls =
+                                resp.toolCalls.map { tc ->
+                                    com.suarez.coder.vps.harness.MinimalCodingLoop.ToolCall(
+                                        id = tc.id,
+                                        name = tc.name,
+                                        args = tc.args,
+                                    )
+                                },
+                            promptTokens = resp.usage.input,
+                            completionTokens = resp.usage.output,
+                            cachedTokens = resp.usage.cached,
+                            costUsd = deltaUsd,
+                        )
+                    },
+                )
+            val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
+            if (spec.evalOnly) {
+                runHiddenEval(stopReason = outcome.stopReason)
+            } else if (!spec.readOnly && outcome.changedFiles.isNotEmpty()) {
+                val gate =
+                    tools.runSecurityLintGate(
+                        gradleSummary = "",
+                        baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
+                        allowKtlintWarnOnly = true,
+                    )
+                heldSecurity = gate.checklist
+                if (!gate.blocked) {
+                    val pushedUrl =
+                        tools.commitPushAndDraftPr(
+                            message = PrHygiene.sanitizeTitle("feat(vps): ${spec.prompt}", branchName = spec.newBranch),
+                            newBranch = spec.newBranch,
+                            baseBranch = spec.baseBranch,
+                            repo = spec.repo,
+                            githubToken = spec.githubToken,
+                            proofSummary = "Minimal harness (${outcome.turns} turns, ${outcome.toolCalls} tool calls)",
+                            gradleSummary = "",
+                            gradleOutputCapChars = thresholds.gradleOutputCapChars,
+                            selfReview = outcome.summary.take(4_000),
+                            adversarialReviewSummary = "SKIPPED — minimal harness",
+                            securityChecklist = gate.checklist,
+                            securityGate = gate,
+                            forceWithLease = false,
+                            branchPrefix = spec.branchPrefix,
+                            readOnly = false,
+                            mutationSummary = "",
+                            visualProofMarkdown = "",
+                            draftPr = true,
+                            localVerifiedMarker = false,
+                        )
+                    if (pushedUrl != null) {
+                        heldPrUrl = pushedUrl
+                        benchmarkPrUrl = pushedUrl
+                    }
+                }
+            }
+            val telPayload =
+                buildTelemetryPayload(
+                    telemetry = telemetry,
+                    roles = roles,
+                    failureChords = 0,
+                    elapsedMs = elapsedMs,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved.get(),
+                    rtkShellTokensSaved = tools.rtkShellTokensSaved.get(),
+                    maskedSecretsCount = secretMasker.maskedSecretCount(),
+                )
+            if (!telemetryFlushed) {
+                runCatching { ctx.emit("telemetry", telPayload) }
+                telemetryFlushed = true
+            }
+            runCatching {
+                emitBenchmarkSummary(
+                    ctx = ctx,
+                    spec = spec,
+                    roles = roles,
+                    telemetry = telemetry,
+                    elapsedMs = elapsedMs,
+                    terminalType = "completed",
+                    prUrl = benchmarkPrUrl,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved.get(),
+                )
+            }
+            runCatching { emitJobSummary(status = "completed", elapsedMs = elapsedMs) }
+            ctx.complete(
+                "completed",
+                JSONObject()
+                    .put("harness", "minimal")
+                    .put("summary", outcome.summary.take(8_000))
+                    .put("turns", outcome.turns)
+                    .put("toolCalls", outcome.toolCalls)
+                    .put("stopReason", outcome.stopReason)
+                    .put("changedFiles", JSONArray(outcome.changedFiles))
+                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("branch", spec.newBranch)
+                    .put("durationMs", elapsedMs)
+                    .put("estimatedUsd", telemetry.estimatedUsd)
+                    .put("modelBreakdown", telemetry.modelBreakdownJson()),
+            )
+        }
+
         /** A1: true once this eval job's hidden tests were scored, so no exit path scores twice. */
         private var hiddenEvalEmitted = false
 
@@ -6174,6 +6336,7 @@ class VpsWheelJobRunner(
         escalationCandidates: List<VpsModelBinding> = emptyList(),
         stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
         freeRouter: FreeTierPoolRouter? = null,
+        customTools: JSONArray? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
@@ -6182,7 +6345,7 @@ class VpsWheelJobRunner(
         val estimatedTokens =
             rateBudgetScheduler.estimateTokens(
                 messages = messages,
-                toolSchemaChars = if (includeTools) TokenEstimator.schemaChars(workerToolDefinitions(readOnly)) else 0L,
+                toolSchemaChars = if (includeTools) TokenEstimator.schemaChars(customTools ?: workerToolDefinitions(readOnly)) else 0L,
             )
         // P32a: flag OFF (default) leaves the chain untouched. Overflow candidates go first, the existing chain follows.
         val overflowJob = currentCoroutineContext()[OverflowJobContext]
@@ -6291,7 +6454,7 @@ class VpsWheelJobRunner(
                 return BedrockConverseClient.buildRequestBody(
                     model = binding.model,
                     messages = oa.getJSONArray("messages"),
-                    tools = if (includeTools) workerToolDefinitions(readOnly) else null,
+                    tools = if (includeTools) (customTools ?: workerToolDefinitions(readOnly)) else null,
                     maxTokens = LlmRequestParams.outputCapFor(binding.model, binding.role),
                     temperature = temperature,
                 )
@@ -6303,7 +6466,7 @@ class VpsWheelJobRunner(
                 payload.put("usage", JSONObject().put("include", true))
             }
             if (includeTools) {
-                payload.put("tools", workerToolDefinitions(readOnly))
+                payload.put("tools", customTools ?: workerToolDefinitions(readOnly))
             }
             // B7: output cap under the model's own key, never above the preset's maximum.
             LlmRequestParams.putOutputCap(payload, binding.model, binding.role)
