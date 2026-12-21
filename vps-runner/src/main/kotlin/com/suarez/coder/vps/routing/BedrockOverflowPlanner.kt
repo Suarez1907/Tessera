@@ -11,8 +11,8 @@ import java.util.Locale
  * Behind `TESSERA_BEDROCK_OVERFLOW` (default ON; `off`, `false` or `0` disables it). When the primary is rate limited or cooling down, the runner
  * tries these models first, in this strict order, and only when the endpoint is configured:
  * 1. Azure deployment `DeepSeek-V4.1-Flash`
- * 2. AWS Bedrock `deepseek.v3.2`, `qwen.qwen3-coder-next`, `openai.gpt-oss-120b-1:0`, each only when its list price is not
- *    above the primary's (X5), so today `deepseek.v3.2` is left out
+ * 2. AWS Bedrock `us.amazon.ergo-1.0`, then `us.amazon.nova-2-lite-v1:0`, each only when its list price is not above the
+ *    primary's (X5). Both are called through the native Converse API (see `BedrockConverseClient`) so their prompt cache hits.
  * The existing failover chain (for example `grok-4-1-fast-reasoning`) follows unchanged.
  *
  * Only models in [BEDROCK_ALLOWLIST] ever enter the pool. Expensive Bedrock models (Claude, Kimi, Mistral Large, ...)
@@ -34,14 +34,13 @@ object BedrockOverflowPlanner {
     const val OVERFLOW_ROLE: String = "overflow"
 
     /**
-     * Live-verified cheap Bedrock models, in routing order. Exact match only.
+     * Bedrock models for the coding overflow pool, in routing order. Exact match only.
      *
-     * `deepseek.v3.2` is first because it is the only one that gets implicit KV-cache hits on Bedrock's OpenAI
-     * endpoint (live probe, us-east-1: 3520 of 3538 prompt tokens cached on call 2). `qwen.qwen3-coder-next` and
-     * `openai.gpt-oss-120b-1:0` returned 0 cached tokens, so they pay full input price on every turn.
+     * Both models get real prompt-cache reads through Bedrock's native Converse API (live test: 99.8% and 99.0% cacheRead).
+     * The OpenAI-compatible endpoint gives 0 cached tokens for the earlier pool models, so those were removed.
      */
     val BEDROCK_ALLOWLIST: List<String> =
-        listOf("deepseek.v3.2", "qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0")
+        listOf("us.amazon.ergo-1.0", "us.amazon.nova-2-lite-v1:0")
 
     /** Short cooldown applied to an overflow model after any error, so the next candidate is tried. */
     const val ERROR_COOLDOWN_SEC: Long = 60L

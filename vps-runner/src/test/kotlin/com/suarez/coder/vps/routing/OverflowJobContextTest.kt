@@ -16,6 +16,7 @@ class OverflowJobContextTest {
     private val primary =
         VpsModelBinding("worker", "azure_ai", "DeepSeek-V4.1-Flash-1017", "https://x.services.ai.azure.com/openai/v1", "k1")
     private val grokA = VpsModelBinding("escalation", "xai", "grok-4-1-fast-reasoning", "https://api.x.ai/v1", "kA")
+    private val azureA = VpsModelBinding("escalation", "azure_ai", "DeepSeek-V4.1-Flash", "https://x.services.ai.azure.com/openai/v1", "kA")
     private val azureB = VpsModelBinding("escalation", "azure_ai", "DeepSeek-V4.1-Flash", "https://x.services.ai.azure.com/openai/v1", "kB")
     private val env = mapOf(
         "TESSERA_BEDROCK_BASE_URL" to "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
@@ -48,7 +49,7 @@ class OverflowJobContextTest {
             val bReady = CompletableDeferred<Unit>()
             val gateCallsA = mutableListOf<String>()
             val gateCallsB = mutableListOf<String>()
-            val ctxA = OverflowJobContext(listOf(primary, grokA)) { m -> synchronized(gateCallsA) { gateCallsA += m }; true }
+            val ctxA = OverflowJobContext(listOf(primary, grokA, azureA)) { m -> synchronized(gateCallsA) { gateCallsA += m }; true }
             val ctxB = OverflowJobContext(listOf(primary, azureB)) { m -> synchronized(gateCallsB) { gateCallsB += m }; false }
 
             suspend fun job(
@@ -70,7 +71,7 @@ class OverflowJobContextTest {
                     async { job(ctxB, bReady, aReady) },
                 ).awaitAll()
 
-            // Job A: gate allows everything, so Bedrock candidates come from A's bindings only.
+            // Job A: gate allows everything, so overflow candidates come from A's bindings only.
             val aKeys = planA.map { it.apiKey }.toSet()
             assertEquals(false, aKeys.contains("kB"))
             // Job B: gate rejects every model, so nothing is planned.
