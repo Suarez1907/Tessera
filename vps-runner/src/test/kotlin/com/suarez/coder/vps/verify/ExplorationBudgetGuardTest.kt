@@ -804,4 +804,39 @@ class ExplorationBudgetGuardTest {
         // Without the exemption other reads stay blocked.
         assertFalse(guard.evaluate("read_file", read("other.kt")).allowed)
     }
+
+    @Test
+    fun `reading a file the job already edited is never blocked by the budget cap`() {
+        val guard = ExplorationBudgetGuard(warnThreshold = 2, blockThreshold = 3)
+        val p = { path: String -> JSONObject().put("path", path) }
+        assertTrue(guard.evaluate("write_file", p("src/Mine.kt")).allowed)
+        // Fill the budget with exploration of other files.
+        guard.evaluate("rg_search", JSONObject().put("pattern", "a"))
+        guard.evaluate("rg_search", JSONObject().put("pattern", "b"))
+        assertFalse(guard.evaluate("read_file", p("src/Other.kt")).allowed)
+        val before = guard.consecutiveCount()
+        // After context compaction the worker reads its own edit back to check it.
+        guard.clearReadHistory()
+        val own = guard.evaluate("read_file", p("./src/Mine.kt"))
+        assertTrue(own.allowed)
+        assertEquals(before + 1, guard.consecutiveCount())
+        // Other files stay blocked at the cap.
+        assertFalse(guard.evaluate("read_file", p("src/Other.kt")).allowed)
+        // The same range again with no new edit or compaction is still a duplicate read.
+        assertFalse(guard.evaluate("read_file", p("src/Mine.kt")).allowed)
+    }
+
+    @Test
+    fun `a gradle run restarts the exploration budget but keeps read history`() {
+        val guard = ExplorationBudgetGuard(warnThreshold = 2, blockThreshold = 3)
+        val p = { path: String -> JSONObject().put("path", path) }
+        assertTrue(guard.evaluate("read_file", p("a.kt")).allowed)
+        guard.evaluate("rg_search", JSONObject().put("pattern", "x"))
+        assertFalse(guard.evaluate("read_file", p("b.kt")).allowed)
+        guard.recordVerification()
+        assertEquals(0, guard.consecutiveCount())
+        assertTrue(guard.evaluate("read_file", p("b.kt")).allowed)
+        // a.kt was read before the run and nothing changed it, so it stays a duplicate.
+        assertFalse(guard.evaluate("read_file", p("a.kt")).allowed)
+    }
 }
