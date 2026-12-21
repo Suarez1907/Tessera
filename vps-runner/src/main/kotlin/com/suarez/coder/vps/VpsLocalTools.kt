@@ -4942,7 +4942,7 @@ class VpsLocalTools(
                     val timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L
                     val sandboxedCommand =
                         OsWorktreeSandbox.wrapCommand(
-                            rawCommand = listOf("bash", "-lc", command),
+                            rawCommand = listOf("bash", "-c", command),
                             config =
                                 OsSandboxConfig(
                                     enabled = OsWorktreeSandbox.isEnabledFromEnv(),
