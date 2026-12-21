@@ -86,4 +86,9 @@ class ShellWorktreeOperandGuardTest {
     fun interpreterInlineCodeStillChecked() {
         assertNotNull(check("""python3 -c "print(open('/etc/passwd').read())""""))
     }
+
+    @Test
+    fun regexCharacterClassWithSlashIsNotMistakenForAbsolutePath() {
+        assertNull(check("""python3 -c 'import re; re.compile(r"[A-Za-z0-9+/=-]{4}")'"""))
+    }
 }

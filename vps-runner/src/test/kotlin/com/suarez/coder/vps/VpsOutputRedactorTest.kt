@@ -40,4 +40,14 @@ class VpsOutputRedactorTest {
         assertTrue(out.has("ktlintAutoFormatted"))
         assertEquals("***REDACTED***", out.getString("githubToken"))
     }
+
+    @Test
+    fun kotlin_bearer_variable_is_not_redacted_but_real_bearer_token_is() {
+        val codeLine = "private val bearer = Regex(\"(?i)\\bbearer\\s+\")"
+        assertEquals(codeLine, VpsOutputRedactor.text(codeLine))
+        val realHeader = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123456"
+        val masked = VpsOutputRedactor.text(realHeader)
+        assertFalse(masked.contains("eyJhbGciOiJIUzI1NiJ9"))
+        assertTrue(masked.contains("***REDACTED***"))
+    }
 }

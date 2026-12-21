@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object VpsOutputRedactor {
-    private val authHeader = Regex("(?i)\\bbearer\\s+[^\\s,;\"']+")
+    private val authHeader = Regex("(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]{12,}")
     private val assignment = Regex("(?i)\\b(api[_-]?key|token|secret|password)\\s*[:=]\\s*[A-Za-z0-9_\\-+/=.]{8,}")
     private val absolutePath = Regex("(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+")
     private val windowsPath = Regex("(?i)\\b[A-Z]:\\\\(?:[^\\s\\\\\"']+\\\\)*[^\\s\\\\\"']+")
