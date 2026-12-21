@@ -61,7 +61,8 @@ class BedrockOverflowPlannerTest {
         val scheduler = ModelRateBudgetScheduler(clockMs = { 1_000_000L })
         val chain = plan(configured = listOf(primary, grok)) + grok
         scheduler.recordFailure(primary.provider, primary.model, 429)
-        assertEquals("qwen.qwen3-coder-next", scheduler.selectCandidate(primary, chain, 1000).binding.model)
+        // WO-KVCACHE-01: the pool still lists qwen first, but the cached primary never overflows to it.
+        assertEquals("grok-4-1-fast-reasoning", scheduler.selectCandidate(primary, chain, 1000).binding.model)
     }
 
     @Test
@@ -131,13 +132,8 @@ class BedrockOverflowPlannerTest {
             visited += sel.binding.model
             failed = sel.binding
         }
-        assertEquals(
-            listOf(
-                "DeepSeek-V4.1-Flash", "qwen.qwen3-coder-next",
-                "openai.gpt-oss-120b-1:0", "grok-4-1-fast-reasoning",
-            ),
-            visited,
-        )
+        // WO-KVCACHE-01: the cached Azure chain skips the uncached Bedrock models (0% prompt cache).
+        assertEquals(listOf("DeepSeek-V4.1-Flash", "grok-4-1-fast-reasoning"), visited)
     }
 
     @Test
@@ -149,8 +145,8 @@ class BedrockOverflowPlannerTest {
         scheduler.recordFailure(primary.provider, primary.model, 429)
         scheduler.recordFailure(azureSecond.provider, azureSecond.model, 429)
         scheduler.recordTimeoutFailure("aws_bedrock", "qwen.qwen3-coder-next", BedrockOverflowPlanner.ERROR_COOLDOWN_SEC)
-        assertEquals("openai.gpt-oss-120b-1:0", scheduler.selectCandidate(primary, chain, 1000).binding.model)
-        // Every Bedrock model cooling down: falls to the existing grok path.
+        // WO-KVCACHE-01: uncached Bedrock models are skipped for the cached primary, so it goes to the cached grok path.
+        assertEquals("grok-4-1-fast-reasoning", scheduler.selectCandidate(primary, chain, 1000).binding.model)
         scheduler.recordTimeoutFailure("aws_bedrock", "openai.gpt-oss-120b-1:0", BedrockOverflowPlanner.ERROR_COOLDOWN_SEC)
         assertEquals("grok-4-1-fast-reasoning", scheduler.selectCandidate(primary, chain, 1000).binding.model)
         // Cooldown is short: after it ends and the primary recovers, the primary is used again.

@@ -116,6 +116,8 @@ class ModelRateBudgetScheduler(
         /** Ceilings the provider reported (`x-ratelimit-limit-*`). They replace the static table for this model. */
         var learnedTpm: Long? = null
         var learnedRpm: Long? = null
+        /** WO-KVCACHE-01: consecutive sizeable calls that came back with zero cached input tokens. */
+        var zeroCacheStreak: Int = 0
     }
 
     internal data class Limits(
@@ -336,6 +338,34 @@ class ModelRateBudgetScheduler(
             (state.cooldownUntilMs - clockMs()).coerceAtLeast(0L)
         }
 
+    /**
+     * WO-KVCACHE-01: records how much of a call's input was served from the provider's prompt cache. A model that
+     * returns zero cached tokens on [ZERO_CACHE_STREAK_LIMIT] sizeable calls in a row counts as uncached for overflow
+     * routing, whatever [hasPromptCache] says. Any cache hit resets the streak.
+     */
+    fun recordCacheObservation(
+        provider: String,
+        model: String,
+        inputTokens: Long,
+        cachedTokens: Long,
+    ) {
+        if (inputTokens < MIN_CACHE_OBSERVATION_TOKENS) return
+        synchronized(lock) {
+            val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.zeroCacheStreak = if (cachedTokens > 0L) 0 else state.zeroCacheStreak + 1
+        }
+    }
+
+    /** True when [binding] may serve prompt-cache hits: [hasPromptCache] and no observed zero-cache streak. */
+    fun servesPromptCache(binding: VpsModelBinding): Boolean =
+        synchronized(lock) { servesPromptCacheLocked(binding) }
+
+    private fun servesPromptCacheLocked(binding: VpsModelBinding): Boolean {
+        if (!hasPromptCache(binding)) return false
+        val streak = states[key(binding.provider, binding.model)]?.zeroCacheStreak ?: 0
+        return streak < ZERO_CACHE_STREAK_LIMIT
+    }
+
     fun selectCandidate(
         primary: VpsModelBinding,
         candidates: List<VpsModelBinding>,
@@ -390,8 +420,14 @@ class ModelRateBudgetScheduler(
             if (primaryReason == null) return SelectionResult(primary)
 
             val primaryKey = key(primary.provider, primary.model)
+            // WO-KVCACHE-01: a cached primary that is only short of headroom or briefly cooling down never overflows to
+            // an uncached model; the caller paces the primary instead (waitMsBeforeCall). Uncached fallbacks stay
+            // allowed only when the primary is marked unavailable, so a job never stalls on a dead model.
+            val primaryHardDown = (primaryState?.unavailableUntilMs ?: 0L) > now
+            val keepCacheOnly = !primaryHardDown && servesPromptCacheLocked(primary)
             for (candidate in candidates) {
                 if (key(candidate.provider, candidate.model) == primaryKey) continue
+                if (keepCacheOnly && !servesPromptCacheLocked(candidate)) continue
                 val state = states[key(candidate.provider, candidate.model)]
                 if (unavailableReason(candidate, state, estimate, now) == null) {
                     return SelectionResult(
@@ -635,6 +671,12 @@ class ModelRateBudgetScheduler(
     private fun Long.saturatingAdd(other: Long): Long = if (other > 0L && this > Long.MAX_VALUE - other) Long.MAX_VALUE else this + other
 
     private companion object {
+        /** WO-KVCACHE-01: zero-cache calls in a row after which a model counts as uncached. */
+        const val ZERO_CACHE_STREAK_LIMIT = 2
+
+        /** Calls smaller than this say little about caching (providers cache only long prefixes). */
+        const val MIN_CACHE_OBSERVATION_TOKENS = 4_096L
+
         const val STICKY_MIN_TURNS = 3
         val STICKY_MIN_MS = com.suarez.coder.policy.HarnessThresholds.DEFAULT.stickyRoutePinMs
         const val WINDOW_MS = 60_000L
