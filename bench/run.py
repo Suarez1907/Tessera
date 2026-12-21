@@ -338,6 +338,7 @@ def run_tessera(task, timeout, extra=None, repo='.'):
     job = json.loads(urllib.request.urlopen(req, timeout=60).read())
     jid = job.get('jobId') or job.get('job_id') or job.get('id')
     passed, tele, steps, last, failed_tests = None, {}, 0, '', []
+    call_tokens = {'input': 0, 'cached': 0, 'calls': 0}
     start_s = end_s = None  # first worker/turn event, and eval_result: the agent's own time, without the verify
     req = urllib.request.Request(f"{url}/v2/jobs/{jid}/events", headers={'Authorization': f'Bearer {token}', 'Accept': 'text/event-stream'})
     # A reader thread does the blocking reads; this loop waits on its queue with the wall-clock limit. A socket read
@@ -373,6 +374,12 @@ def run_tessera(task, timeout, extra=None, repo='.'):
                 end_s = now
             if ev in ('telemetry', 'usage') or 'estimatedUsd' in data:
                 tele.update({k: data[k] for k in ('estimatedUsd', 'inputTokens', 'outputTokens', 'cachedTokens') if k in data})
+            if ev == 'cache':
+                # Per-call prompt sizes. A job stopped at the wall-clock limit sends no final telemetry, so these
+                # are the only token counts it leaves; without them the run read as "$0, no model".
+                call_tokens['input'] += int(data.get('inputTokens') or 0)
+                call_tokens['cached'] += int(data.get('cachedTokens') or 0)
+                call_tokens['calls'] += 1
             if ev and ('step' in ev or 'turn' in ev or ev == 'tool'):
                 steps += 1
             last = ev or last
@@ -383,8 +390,15 @@ def run_tessera(task, timeout, extra=None, repo='.'):
         # Stopped watching before the job ended (wall-clock limit or a dead stream): stop it on the runner too.
         cancel_remote_job(url, token, jid)
     agent_seconds = round(end_s - start_s, 1) if start_s is not None and end_s is not None else None
+    partial = 'inputTokens' not in tele and call_tokens['calls'] > 0
+    if partial:
+        # No final telemetry: report the prompt tokens the job's calls sent. Output tokens are unknown, so a cost
+        # priced from these (price_from_tokens) is a lower bound, marked cost_partial.
+        tele['inputTokens'] = call_tokens['input']
+        tele['cachedTokens'] = call_tokens['cached']
     return dict(passed_remote=passed, cost_usd=tele.get('estimatedUsd'), input_tokens=tele.get('inputTokens'),
                 output_tokens=tele.get('outputTokens'), cached_tokens=tele.get('cachedTokens'), turns=steps,
+                llm_calls=call_tokens['calls'], cost_partial=partial,
                 agent_exit=last, seconds=round(time.time() - t0, 1), agent_seconds=agent_seconds, job_id=jid,
                 failed_tests=failed_tests)
 

@@ -101,6 +101,38 @@ class TesseraRunTest(unittest.TestCase):
         self.assertLess(elapsed, 5, 'the bench must stop near --timeout, not wait for the server')
         self.assertEqual(runner.controls, [('/v2/jobs/job1/control', {'action': 'cancel'})])
 
+    def test_a_job_stopped_at_the_limit_still_reports_its_prompt_tokens(self):
+        frames = [
+            frame('turn', {'n': 1}),
+            frame('cache', {'inputTokens': 1000, 'cachedTokens': 600}),
+            frame('cache', {'inputTokens': 3000, 'cachedTokens': 2400}),
+        ]
+        runner = FakeRunner(frames, stall=True)
+        try:
+            meta = self._run(runner, timeout=1)
+        finally:
+            runner.close()
+        self.assertEqual(meta['input_tokens'], 4000)
+        self.assertEqual(meta['cached_tokens'], 3000)
+        self.assertEqual(meta['llm_calls'], 2)
+        self.assertTrue(meta['cost_partial'])
+
+    def test_final_telemetry_wins_over_per_call_tokens(self):
+        rb.SSE_SOCKET_TIMEOUT = 5
+        frames = [
+            frame('cache', {'inputTokens': 1000, 'cachedTokens': 600}),
+            frame('telemetry', {'estimatedUsd': 0.5, 'inputTokens': 9000, 'outputTokens': 100, 'cachedTokens': 5000}),
+            frame('completed', {'terminal': True}),
+        ]
+        runner = FakeRunner(frames)
+        try:
+            meta = self._run(runner, timeout=30)
+        finally:
+            runner.close()
+        self.assertEqual(meta['input_tokens'], 9000)
+        self.assertEqual(meta['cost_usd'], 0.5)
+        self.assertFalse(meta['cost_partial'])
+
     def test_agent_seconds_runs_from_first_worker_event_to_eval_result(self):
         rb.SSE_SOCKET_TIMEOUT = 5
         frames = [
