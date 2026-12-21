@@ -116,10 +116,10 @@ object BedrockConverseClient {
                 else -> Unit
             }
         }
-        // The turn before the newest user or tool turn is the last stable one. Its group gets the cachePoint,
-        // unless that group is the newest turn itself.
+        // The last user-role turn before the newest user or tool turn is the last stable one, and its group gets
+        // the cachePoint. Ergo rejects a cachePoint on an assistant message (HTTP 400), so it never goes there.
         val newestGroup = groups.indexOfLast { g -> g.origIndexes.any { it == newestIdx } }
-        val stableGroup = if (newestGroup > 0) newestGroup - 1 else -1
+        val stableGroup = (0 until maxOf(newestGroup, 0)).lastOrNull { groups[it].role == "user" } ?: -1
         if (system.length() > 0) system.put(cachePoint())
 
         val converseMessages = JSONArray()
