@@ -306,7 +306,15 @@ class NpuVirtualMemoryMmu(
                 try {
                     waiter!!.await()
                 } catch (t: Throwable) {
-                    synchronized(lock) { waitQueue.remove(waiter) }
+                    // İptal edilen bekleyici kuyruğu kirletmemeli ve kaçırdığı uyandırmayı yutmamalı:
+                    // kendini kuyruktan çıkarır, kalan bekleyicileri uyandırır ve iptali yeniden fırlatır.
+                    val toWake = synchronized(lock) {
+                        waitQueue.remove(waiter)
+                        if (waiter!!.isCompleted && waitQueue.isNotEmpty()) {
+                            waitQueue.toList().also { waitQueue.clear() }
+                        } else emptyList()
+                    }
+                    toWake.forEach { it.complete(Unit) }
                     throw t
                 }
             }

@@ -10,6 +10,12 @@ object FailureRootCauseExtractor {
 
     const val MAX_LINES = 10
 
+    /** Kotlin `Redeclaration:` hatası için modele verilen birebir düzeltme ipucu. */
+    const val REDECLARATION_HINT =
+        "Aynı pakette zaten tanımlı sınıf/enum adını yeniden tanımlama; mevcut tipi kullan veya benzersiz ad ver."
+
+    private val REDECLARATION_RE = Regex("""\bRedeclaration\b""", RegexOption.IGNORE_CASE)
+
     data class Digest(
         val location: String,
         val errorType: String,
@@ -32,6 +38,7 @@ object FailureRootCauseExtractor {
         var errorType = "BuildOrTestFailure"
         var failingTest = "-"
         var expectedActual = ""
+        var sawRedeclaration = false
 
         val ktErr = Regex("""e:\s*file:///([^\s:]+):(\d+):(?:\d+:)?\s*(.+)""")
         val relKtErr = Regex("""([^\s:]+\.(?:kt|java|py)):(\d+):\s*(.+)""")
@@ -42,11 +49,13 @@ object FailureRootCauseExtractor {
         for (i in lines.indices) {
             val l = lines[i].trim()
             if (l.isEmpty()) continue
+            val isRedeclaration = REDECLARATION_RE.containsMatchIn(l)
+            if (isRedeclaration) sawRedeclaration = true
 
             ktErr.find(l)?.let { m ->
                 val shortPath = m.groupValues[1].substringAfter("coder/app/", m.groupValues[1])
                 if (location == "-") location = "$shortPath:${m.groupValues[2]}"
-                errorType = "KotlinCompileError"
+                if (errorType != "Redeclaration") errorType = if (isRedeclaration) "Redeclaration" else "KotlinCompileError"
                 picked += "[Kotlin] $shortPath:${m.groupValues[2]} -> ${m.groupValues[3].take(140)}"
             }
 
@@ -85,7 +94,19 @@ object FailureRootCauseExtractor {
                     picked += "[Loc] $location -> ${m.groupValues[3].take(120)}"
                 }
             }
+            if (isRedeclaration && !l.startsWith("e:")) {
+                if (errorType == "BuildOrTestFailure") errorType = "Redeclaration"
+                picked += l.take(160)
+            }
             if (picked.size >= MAX_LINES - 1) break
+        }
+        // Erken çıkışta kaçırılmış olabilecek Redeclaration satırlarını da yakala.
+        if (!sawRedeclaration) {
+            lines.firstOrNull { REDECLARATION_RE.containsMatchIn(it) }?.let { line ->
+                sawRedeclaration = true
+                if (errorType == "BuildOrTestFailure" || errorType == "KotlinCompileError") errorType = "Redeclaration"
+                picked += line.trim().take(160)
+            }
         }
 
         if (picked.isEmpty()) {
@@ -93,9 +114,11 @@ object FailureRootCauseExtractor {
                 .forEach { picked += it.take(160) }
         }
 
+        val hintLines = if (sawRedeclaration) 1 else 0
         val finalLines = buildList {
             add("Kök Neden [$errorType] konum=$location test=$failingTest")
-            picked.take(MAX_LINES - 1).forEach { add(it) }
+            picked.take(MAX_LINES - 1 - hintLines).forEach { add(it) }
+            if (sawRedeclaration) add("[Hint] $REDECLARATION_HINT")
         }.take(MAX_LINES)
 
         return Digest(location, errorType, failingTest, expectedActual, finalLines)

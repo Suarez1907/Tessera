@@ -7,6 +7,8 @@ import com.suarez.coder.memory.EmbeddingRole
 import com.suarez.coder.mesh.FailureRootCauseExtractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.util.UUID
@@ -540,11 +542,15 @@ class SemanticWheelBus(
                 if (out == null) failureReason = "${node.labelTr} zaman aşımına uğradı veya boş yanıt döndü"
             }
         } catch (tce: TimeoutCancellationException) {
+            // Dış iş iptal edildiyse zaman aşımı değil kullanıcı/üst iptalidir: kısa devre yapma.
+            currentCoroutineContext().ensureActive()
             failureReason = "${node.labelTr} ${timeoutMs} ms sınırını aştı"
             null
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            // İptal edilmiş bir işte genel hata (ör. kesilen I/O) bypass'a çevrilmez; iptal yeniden fırlatılır.
+            currentCoroutineContext().ensureActive()
             failureReason = "${node.labelTr} hatası: ${t.message?.take(160) ?: t.javaClass.simpleName}"
             null
         }
