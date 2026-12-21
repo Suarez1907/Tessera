@@ -88,10 +88,10 @@ class BedrockConverseHttpTest {
         assertFalse("assistant turn carries no cachePoint", hasCachePoint(assistant.getJSONArray("content")))
         val stable = converseMessages.getJSONObject(converseMessages.length() - 3)
         assertEquals("user", stable.getString("role"))
-        assertTrue("last stable message carries a cachePoint block", hasCachePoint(stable.getJSONArray("content")))
+        assertFalse("older user turn does not carry rolling cachePoint", hasCachePoint(stable.getJSONArray("content")))
         val newest = converseMessages.getJSONObject(converseMessages.length() - 1)
         assertEquals("user", newest.getString("role"))
-        assertFalse("newest turn is not cached", hasCachePoint(newest.getJSONArray("content")))
+        assertTrue("newest user turn carries rolling cachePoint", hasCachePoint(newest.getJSONArray("content")))
     }
 
     @Test

@@ -55,17 +55,16 @@ class BedrockConverseClientTest {
     }
 
     @Test
-    fun cachePointGoesOnTheLastStableUserTurnBeforeTheNewestUserTurn() {
+    fun cachePointRollsOntoTheNewestUserTurn() {
         val body = build(nova, arr(sys("S"), user("u1"), asst("a1"), user("u2 newest")))
         val msgs = body.getJSONArray("messages")
         assertEquals(3, msgs.length())
-        // Stable history: the user turn before the assistant reply carries the cachePoint.
-        val stable = contentOf(body, 0)
-        assertEquals("default", stable.getJSONObject(stable.length() - 1).getJSONObject("cachePoint").getString("type"))
-        // The assistant turn and the newest user turn do not.
+        // Rolling cachePoint sits at the end of the newest user turn so the full prefix is cached for the next turn.
+        assertFalse(contentOf(body, 0).toString().contains("cachePoint"))
         assertFalse(contentOf(body, 1).toString().contains("cachePoint"))
-        assertFalse(contentOf(body, 2).toString().contains("cachePoint"))
-        assertEquals("u2 newest", contentOf(body, 2).getJSONObject(0).getString("text"))
+        val newest = contentOf(body, 2)
+        assertEquals("u2 newest", newest.getJSONObject(0).getString("text"))
+        assertEquals("default", newest.getJSONObject(newest.length() - 1).getJSONObject("cachePoint").getString("type"))
     }
 
     @Test
@@ -92,10 +91,16 @@ class BedrockConverseClientTest {
             if (m.getString("role") == "assistant") assertFalse("assistant message $i has a cachePoint", has)
             if (has) cachePoints++
         }
-        // Ergo also rejects a cachePoint right after a toolResult block, so the stable point is the user text.
+        // Ergo rejects a cachePoint right after toolResult; every toolResult user group gets a deterministic
+        // trailing "." text block and the rolling cachePoint sits at the end of the newest user group after text.
         assertEquals(1, cachePoints)
-        assertTrue(contentOf(body, 0).toString().contains("cachePoint"))
-        assertFalse(contentOf(body, 2).toString().contains("cachePoint"))
+        val newest = contentOf(body, 4)
+        assertEquals(".", newest.getJSONObject(newest.length() - 2).getString("text"))
+        assertEquals("default", newest.getJSONObject(newest.length() - 1).getJSONObject("cachePoint").getString("type"))
+        // Prior toolResult group also carries "." so prefix tokens remain byte-identical across turns.
+        val prevTool = contentOf(body, 2)
+        assertEquals(".", prevTool.getJSONObject(prevTool.length() - 1).getString("text"))
+        assertFalse(prevTool.toString().contains("cachePoint"))
     }
 
     @Test
@@ -114,7 +119,7 @@ class BedrockConverseClientTest {
             )
         val msgs = body.getJSONArray("messages")
         assertEquals(3, msgs.length())
-        assertEquals(2, contentOf(body, 2).length())
+        assertEquals(4, contentOf(body, 2).length()) // 2 toolResult + '.' + rolling cachePoint
     }
 
     @Test

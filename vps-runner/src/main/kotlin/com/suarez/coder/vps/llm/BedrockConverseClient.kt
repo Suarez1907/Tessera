@@ -123,21 +123,25 @@ object BedrockConverseClient {
                 else -> Unit
             }
         }
-        // The last user turn before the newest user or tool turn that ends in a text block is the last stable one,
-        // and its group gets the cachePoint. Ergo answers HTTP 400 to a cachePoint on an assistant message or right
-        // after a toolResult block, so it goes after user text only. Ergo still caches the whole prefix from the
-        // system cachePoint (checked live: 2159 of 2163 prompt tokens read from cache in a tool loop).
+        // Rolling KV-cache point (S1b): Ergo answers HTTP 400 to a cachePoint on an assistant message or right
+        // after a toolResult block. To keep the prefix byte-identical across turns while sliding the cachePoint
+        // forward on every turn, every toolResult-ending user group gets a deterministic 1-token trailing text
+        // block (".") and the rolling cachePoint is placed at the end of the newest user group.
         val newestGroup = groups.indexOfLast { g -> g.origIndexes.any { it == newestIdx } }
-        val stableGroup =
-            (0 until maxOf(newestGroup, 0)).lastOrNull { gi ->
-                groups[gi].role == "user" && groups[gi].blocks.lastOrNull()?.has("text") == true
-            } ?: -1
+        val rollingCacheGroup =
+            when {
+                newestGroup >= 0 && groups[newestGroup].role == "user" -> newestGroup
+                else -> groups.indexOfLast { it.role == "user" }
+            }
         if (system.length() > 0) system.put(cachePoint())
 
         val converseMessages = JSONArray()
         groups.forEachIndexed { gi, g ->
             val content = JSONArray(g.blocks)
-            if (gi == stableGroup) content.put(cachePoint())
+            if (g.role == "user" && g.blocks.lastOrNull()?.has("text") != true) {
+                content.put(JSONObject().put("text", "."))
+            }
+            if (gi == rollingCacheGroup) content.put(cachePoint())
             converseMessages.put(JSONObject().put("role", g.role).put("content", content))
         }
 
