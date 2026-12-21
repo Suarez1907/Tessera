@@ -6399,6 +6399,7 @@ class VpsWheelJobRunner(
                 var currentRequest = buildRequest(body)
                 var transientRetries = 0
                 var rateLimitWaits = 0
+                var rateLimitPacedMs = 0L
                 // Tokens billed by attempts that returned no usable answer. Added to the answer that finally succeeds,
                 // so telemetry and cost count them once.
                 var emptyAttemptUsage = Usage()
@@ -6829,6 +6830,42 @@ class VpsWheelJobRunner(
                             )
                         ) {
                             continue
+                        }
+                        // A rate limit with nowhere cached to go is a wait, not a failure: pace the same model (its warm
+                        // prompt cache stays) within RATE_LIMIT_PACING_BUDGET_MS instead of ending the job. Seen in
+                        // pilot-v9: a shared Azure minute quota killed two planner calls after about three minutes.
+                        val finalRateLimited =
+                            res.code == 429 ||
+                                (res.code in QUOTA_HTTP_CODES && RoleTimeoutGuard.isRateLimitOrQuotaText(res.body))
+                        if (finalRateLimited && freeTier == null && freeRouter == null) {
+                            val paceMs = rateLimitPaceMs(res.retryAfter, rateLimitPacedMs)
+                            if (paceMs != null) {
+                                rateLimitPacedMs += paceMs
+                                rateBudgetScheduler.recordFailure(
+                                    activeBinding.provider,
+                                    activeBinding.model,
+                                    429,
+                                    retryAfterSec = (paceMs / 1_000L).coerceAtLeast(1L),
+                                )
+                                watchdog.recordExternalWait("rate_limit_wait")
+                                sse?.invoke(
+                                    "llm_retry",
+                                    JSONObject()
+                                        .put("role", binding.role)
+                                        .put("code", res.code)
+                                        .put("delayMs", paceMs)
+                                        .put("reason", "rate_limit_pacing")
+                                        .put(
+                                            "message",
+                                            "LLM HTTP ${res.code} (${binding.role}): dakika kotası dolu; " +
+                                                "${(paceMs + 999L) / 1_000L} sn bekleyip aynı modelle yeniden deneniyor " +
+                                                "(toplam ${(rateLimitPacedMs + 999L) / 1_000L} sn)...",
+                                        ),
+                                )
+                                retrySleeper(paceMs)
+                                transientRetries = 0
+                                continue
+                            }
                         }
                         throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
                     }
@@ -8325,6 +8362,32 @@ class VpsWheelJobRunner(
             "[FREE TIER HANDOFF] Provider changed to ${to.provider}/${to.model} (${to.label}). " +
                 "Continue seamlessly from the current git worktree; do not restart, reset, or re-read unchanged files. " +
                 "Provider-specific reasoning/thinking fields were stripped; rely on the handoff packet below."
+
+        /** Longest total time one model call may wait out rate limits before the job gives up on it. */
+        const val RATE_LIMIT_PACING_BUDGET_MS: Long = 10L * 60L * 1000L
+
+        /** One rate-limit pacing wait when no Retry-After is given. */
+        const val RATE_LIMIT_PACING_DEFAULT_MS: Long = 30_000L
+
+        /** Longest single rate-limit pacing wait. */
+        const val RATE_LIMIT_PACING_MAX_STEP_MS: Long = 60_000L
+
+        /**
+         * Next pacing wait after a rate limit, honouring Retry-After (capped at [RATE_LIMIT_PACING_MAX_STEP_MS]), or null
+         * once [RATE_LIMIT_PACING_BUDGET_MS] is spent. The last wait is cut to what is left of the budget.
+         */
+        internal fun rateLimitPaceMs(
+            retryAfterHeader: String?,
+            pacedSoFarMs: Long,
+        ): Long? {
+            val left = RATE_LIMIT_PACING_BUDGET_MS - pacedSoFarMs.coerceAtLeast(0L)
+            if (left <= 0L) return null
+            val wanted =
+                com.suarez.coder.llm.RetryPolicy
+                    .retryAfterMs(retryAfterHeader, RATE_LIMIT_PACING_MAX_STEP_MS)
+                    ?: RATE_LIMIT_PACING_DEFAULT_MS
+            return wanted.coerceIn(1_000L, RATE_LIMIT_PACING_MAX_STEP_MS).coerceAtMost(left)
+        }
 
         internal fun resolveLlmRetryDelayMs(
             attemptIndex: Int,
