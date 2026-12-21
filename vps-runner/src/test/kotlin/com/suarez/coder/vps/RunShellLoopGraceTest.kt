@@ -41,4 +41,21 @@ class RunShellLoopGraceTest {
         g.onToolCall("patch_file", didEditFile = true)
         assertEquals(0, g.consecutiveShellCalls)
     }
+
+    @Test
+    fun graceMessageTellsAWorkerWithoutChangesToWriteTheChange() {
+        val noDiff = VpsWheelJobRunner.shellLoopGraceMessage(hasDiff = false)
+        assertTrue(noDiff.contains("Yeterince aradın"))
+        assertTrue(noDiff.contains("patch_file"))
+        val withDiff = VpsWheelJobRunner.shellLoopGraceMessage(hasDiff = true)
+        assertTrue(withDiff.contains("run_gradle"))
+    }
+
+    @Test
+    fun steerAtTheThresholdTellsTheWorkerToStopSearching() {
+        val g = guard()
+        val steer = (1..16).map { read(g, it) }.last()
+        assertEquals(VpsWheelJobRunner.RunShellLoopGuard.Action.STEER, steer.action)
+        assertTrue(steer.message.contains("Yeterince aradın"))
+    }
 }

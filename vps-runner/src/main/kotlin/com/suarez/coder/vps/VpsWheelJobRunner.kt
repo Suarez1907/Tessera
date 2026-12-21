@@ -404,9 +404,10 @@ class VpsWheelJobRunner(
                         consecutiveShellCalls,
                         "$RUN_SHELL_LOOP_BREAKER_PREFIX [SİSTEM YÖNLENDİRMESİ] Dosya düzenlemesi " +
                             "(patch_file/write_file/apply_patch/delete_file) yapmadan art arda " +
-                            "$consecutiveShellCalls kez run_shell çağırdın. Arama/keşif döngüsünü DURDUR: " +
-                            "ya hemen ilgili dosyayı düzenle, ya Mimara (Architect) eskalasyon iste, ya da " +
-                            "eksik önkoşulu açıkça raporlayıp görevi sonlandır.",
+                            "$consecutiveShellCalls kez run_shell çağırdın. Yeterince aradın; aramayı DURDUR ve " +
+                            "şimdi planı uygula: değişikliği patch_file veya write_file ile yaz. Gerçekten " +
+                            "yapamıyorsan Mimara (Architect) eskalasyon iste ya da eksik önkoşulu açıkça " +
+                            "raporlayıp görevi sonlandır.",
                     )
                 }
                 return Decision(Action.NONE, consecutiveShellCalls)
@@ -2969,7 +2970,9 @@ class VpsWheelJobRunner(
         ): Boolean {
             if (shellLoopGuard.graceUsed || spec.readOnly) return false
             val hasDiff = runCatching { completionDecision(explicitDone = true, textOnly = false).canVerify }.getOrDefault(false)
-            if (!hasDiff) return false
+            // The loop breaker is the last resort: one grace either way. With changes the worker is sent to verify them;
+            // without any change it is told to stop searching and write the change it has planned (pilot-v10 task 3
+            // explored 24 shell calls with no edit and was stopped without ever being told to write).
             shellLoopGuard.grantGrace()
             hasBackpressure = true
             ctx.emit(
@@ -2979,17 +2982,20 @@ class VpsWheelJobRunner(
                     .put("count", count)
                     .put("hardStop", false)
                     .put("grace", true)
-                    .put("message", "run_shell keşif döngüsü: değişiklik var, işçi doğrulamaya yönlendirildi"),
+                    .put("hasDiff", hasDiff)
+                    .put(
+                        "message",
+                        if (hasDiff) {
+                            "run_shell keşif döngüsü: değişiklik var, işçi doğrulamaya yönlendirildi"
+                        } else {
+                            "run_shell keşif döngüsü: değişiklik yok, işçi değişikliği yazmaya yönlendirildi"
+                        },
+                    ),
             )
             workerMessages +=
                 JSONObject()
                     .put("role", "user")
-                    .put(
-                        "content",
-                        "$RUN_SHELL_LOOP_BREAKER_PREFIX Keşfi bırak. Çalışma alanında değişikliklerin var. Şimdi görevde adı " +
-                            "geçen testleri run_gradle ile çalıştır ve çıkan hataya göre dosyayı düzenle. Okumak için " +
-                            "run_shell yerine read_file veya batch_read_files kullan. Bu son uyarı.",
-                    )
+                    .put("content", shellLoopGraceMessage(hasDiff))
             return true
         }
 
@@ -8391,6 +8397,19 @@ class VpsWheelJobRunner(
             "[FREE TIER HANDOFF] Provider changed to ${to.provider}/${to.model} (${to.label}). " +
                 "Continue seamlessly from the current git worktree; do not restart, reset, or re-read unchanged files. " +
                 "Provider-specific reasoning/thinking fields were stripped; rely on the handoff packet below."
+
+        /** The one-time message that replaces a run_shell hard stop (LB-SHELL grace). */
+        internal fun shellLoopGraceMessage(hasDiff: Boolean): String =
+            if (hasDiff) {
+                "$RUN_SHELL_LOOP_BREAKER_PREFIX Keşfi bırak. Çalışma alanında değişikliklerin var. Şimdi görevde adı " +
+                    "geçen testleri run_gradle ile çalıştır ve çıkan hataya göre dosyayı düzenle. Okumak için " +
+                    "run_shell yerine read_file veya batch_read_files kullan. Bu son uyarı."
+            } else {
+                "$RUN_SHELL_LOOP_BREAKER_PREFIX Yeterince aradın; daha fazla arama yapma. Şimdi planı uygula: " +
+                    "görevin istediği değişikliği patch_file veya write_file ile hemen yaz. Bir dosyayı okuman " +
+                    "gerekirse run_shell yerine read_file veya batch_read_files kullan. Bu son uyarı; bir sonraki " +
+                    "aramada iş durdurulur."
+            }
 
         /** Longest total time one model call may wait out rate limits before the job gives up on it. */
         const val RATE_LIMIT_PACING_BUDGET_MS: Long = 10L * 60L * 1000L
