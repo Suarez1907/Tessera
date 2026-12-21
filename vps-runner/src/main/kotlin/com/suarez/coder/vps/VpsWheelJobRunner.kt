@@ -2485,9 +2485,28 @@ class VpsWheelJobRunner(
                         repeatedErrorCount = gradleStreak,
                         wheelNode = WheelNode.WORKER,
                         activeRing = gearCtl.currentRing,
+                        // G4: measured signals. turnsSinceLastEdit is not tracked by the runner yet, so it stays null.
+                        measured =
+                            WheelGearAndThinkingController.MeasuredEffortSignals(
+                                failureStreak = gradleStreak,
+                                turnsSinceLastEdit = null,
+                                spentUsd = telemetry.estimatedUsd,
+                                budgetUsd = spec.maxBudgetUsd,
+                            ),
                     ),
                     recordTelemetry = true,
                 )
+            effort.measuredAdjustment?.let { adj ->
+                ctx.emit(
+                    "effort_adjusted",
+                    JSONObject()
+                        .put("turn", turn)
+                        .put("from", adj.from)
+                        .put("to", adj.to)
+                        .put("reason", adj.reason)
+                        .put("message", "Efor ${adj.from} → ${adj.to} · tur $turn (${adj.reason})"),
+                )
+            }
             // Önek değişmezliği denetimi: sistem + ilk kullanıcı mesajı bayt bazında sabit kalmalı.
             val prefixReport = workerMessages.verify()
             if (!prefixReport.ok) {

@@ -4,6 +4,45 @@ import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.orchestrator.OrchestratorMode
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * G4: pure rules that move the auto effort one step from measured job signals.
+ * - Cost over 70% of the budget drops one step (floor "low"). It wins over the streak rule.
+ * - A failure streak of 2 or more raises one step, capped at "high". "xhigh" never comes out of this rule.
+ * - Anything else returns null, so the controller's choice stands.
+ */
+object MeasuredEffortRules {
+    const val STREAK_THRESHOLD = 2
+    const val BUDGET_DROP_FRACTION = 0.7
+    private val ladder = listOf("low", "medium", "high", "xhigh")
+    private const val RAISE_CEILING = "high"
+
+    fun adjust(
+        baseEffort: String,
+        signals: WheelGearAndThinkingController.MeasuredEffortSignals,
+    ): WheelGearAndThinkingController.MeasuredEffortAdjustment? {
+        val base = baseEffort.lowercase()
+        val index = ladder.indexOf(base)
+        if (index < 0) return null
+        val budgetPressure =
+            signals.budgetUsd > 0.0 && signals.spentUsd > signals.budgetUsd * BUDGET_DROP_FRACTION
+        val to: String
+        val reason: String
+        when {
+            budgetPressure -> {
+                to = ladder[maxOf(0, index - 1)]
+                reason = "Harcama bütçenin %70'ini aştı"
+            }
+            signals.failureStreak >= STREAK_THRESHOLD -> {
+                to = ladder[minOf(index + 1, ladder.indexOf(RAISE_CEILING))]
+                reason = "${signals.failureStreak} art arda doğrulama hatası"
+            }
+            else -> return null
+        }
+        if (to == base) return null
+        return WheelGearAndThinkingController.MeasuredEffortAdjustment(from = base, to = to, reason = reason)
+    }
+}
+
 /** 5 aktif tekerlek düğümü (merkezde cihaz-içi NPU kara tahtası). */
 enum class WheelNode(val order: Int, val labelTr: String) {
     ROUTER(0, "Yönlendirici"),
@@ -148,6 +187,28 @@ class WheelGearAndThinkingController {
         val isSplitTurn: Boolean = false,
         /** F7: the number of parts, when the caller knows it before the call. Null means unknown. */
         val splitPartCount: Int? = null,
+        /** G4: measured signals from the job. Applied only in auto effort mode. Null means no measured adjustment. */
+        val measured: MeasuredEffortSignals? = null,
+    )
+
+    /**
+     * G4: measured job signals that can move the auto effort choice. Pure data, no clocks or I/O.
+     * [turnsSinceLastEdit] is carried for telemetry; no rule reads it yet.
+     */
+    data class MeasuredEffortSignals(
+        /** Consecutive failed verify runs in this job. */
+        val failureStreak: Int = 0,
+        val turnsSinceLastEdit: Int? = null,
+        val spentUsd: Double = 0.0,
+        /** Job budget in USD. 0 or less means uncapped, so the cost rule never fires. */
+        val budgetUsd: Double = 0.0,
+    )
+
+    /** G4: one step the measured signals moved the effort, with a human-readable reason. */
+    data class MeasuredEffortAdjustment(
+        val from: String,
+        val to: String,
+        val reason: String,
     )
 
     data class ConcentricRingPlan(
@@ -170,6 +231,8 @@ class WheelGearAndThinkingController {
         val clampedForCarbon: Boolean,
         val clampedMinimalForGemini4: Boolean,
         val reason: String,
+        /** G4: set only when measured signals changed the effort. */
+        val measuredAdjustment: MeasuredEffortAdjustment? = null,
     )
 
     @Volatile
@@ -399,9 +462,15 @@ class WheelGearAndThinkingController {
             }
         }
 
-        var effective = when (rawRequested.ifBlank { "low" }) {
+        // G4: measured signals move the auto choice one step. Manual locks are never touched.
+        val measuredAdjustment =
+            if (autoMode) ctx.measured?.let { MeasuredEffortRules.adjust(rawRequested, it) } else null
+        val requestedAfterMeasured = measuredAdjustment?.to ?: rawRequested
+        val finalReason = if (measuredAdjustment != null) "${measuredAdjustment.reason} · $reason" else reason
+
+        var effective = when (requestedAfterMeasured.ifBlank { "low" }) {
             "extra", "extra_high", "extra-high", "max" -> "xhigh"
-            else -> rawRequested.ifBlank { "low" }
+            else -> requestedAfterMeasured.ifBlank { "low" }
         }
         var clampedMinimal = false
         var clampedCarbon = false
@@ -430,7 +499,8 @@ class WheelGearAndThinkingController {
             allowTemperature = allowTemperature,
             clampedForCarbon = clampedCarbon,
             clampedMinimalForGemini4 = clampedMinimal,
-            reason = reason,
+            reason = finalReason,
+            measuredAdjustment = measuredAdjustment,
         )
     }
 
