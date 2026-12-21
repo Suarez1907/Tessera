@@ -149,24 +149,12 @@ class ExplorationBudgetGuard(
                 )
             }
 
-            // Reading a file this job already edited is verification of its own work. It neither counts toward the
-            // budget nor gets blocked by it: after context compaction the worker can no longer see what it wrote,
-            // and blocking that read sent Ergo pilot workers into shell `sed` loops that ended in a hard stop.
-            if (normTool == "read_file" && signature != null && signature.path in editedPaths &&
-                !(blockDuplicateReads && isCovered(signature))
-            ) {
-                seenReads += signature
-                return Decision(
-                    allowed = true,
-                    action = Action.ALLOW,
-                    consecutiveExplorationCalls = consecutiveExplorationCalls,
-                    warnThreshold = warnThreshold,
-                    blockThreshold = blockThreshold,
-                    normalizedPath = normPath,
-                )
-            }
+            // Reading a file this job already edited is verification of its own work, so the budget cap never
+            // blocks it: after context compaction the worker can no longer see what it wrote, and blocking that
+            // read sent Ergo pilot workers into shell `sed` loops that ended in a hard stop. It still counts.
+            val readsOwnEdit = normTool == "read_file" && signature != null && signature.path in editedPaths
 
-            if (nextCount >= blockThreshold && normTool in BLOCKED_AT_CAP_TOOLS) {
+            if (nextCount >= blockThreshold && normTool in BLOCKED_AT_CAP_TOOLS && !readsOwnEdit) {
                 return Decision(
                     allowed = false,
                     action = Action.BLOCKED_BUDGET_EXHAUSTED,

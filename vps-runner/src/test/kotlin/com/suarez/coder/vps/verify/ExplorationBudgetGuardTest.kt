@@ -806,7 +806,7 @@ class ExplorationBudgetGuardTest {
     }
 
     @Test
-    fun `reading a file the job already edited is never blocked by the budget and does not count`() {
+    fun `reading a file the job already edited is never blocked by the budget cap`() {
         val guard = ExplorationBudgetGuard(warnThreshold = 2, blockThreshold = 3)
         val p = { path: String -> JSONObject().put("path", path) }
         assertTrue(guard.evaluate("write_file", p("src/Mine.kt")).allowed)
@@ -819,7 +819,9 @@ class ExplorationBudgetGuardTest {
         guard.clearReadHistory()
         val own = guard.evaluate("read_file", p("./src/Mine.kt"))
         assertTrue(own.allowed)
-        assertEquals(before, guard.consecutiveCount())
+        assertEquals(before + 1, guard.consecutiveCount())
+        // Other files stay blocked at the cap.
+        assertFalse(guard.evaluate("read_file", p("src/Other.kt")).allowed)
         // The same range again with no new edit or compaction is still a duplicate read.
         assertFalse(guard.evaluate("read_file", p("src/Mine.kt")).allowed)
     }
