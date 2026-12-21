@@ -4408,6 +4408,66 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun requeue(id: String) = queueCtl.requeue(id)
     fun queueSettingsChanged() = queueCtl.settingsChanged()
 
+    // ---- Open PR + CI radar (Kokpit / Botlar). Read-only: merges stay manual (allowAutoMerge=false). ----
+
+    data class OpenPrRadarState(
+        val loading: Boolean = false,
+        val repo: String = "",
+        val pulls: List<com.suarez.coder.github.OpenPullRequestWithChecks> = emptyList(),
+        val message: String = "",
+        val updatedAt: Long = 0L,
+    )
+
+    var openPrRadar by mutableStateOf(OpenPrRadarState())
+        private set
+
+    fun refreshOpenPrRadar(limit: Int = 8) {
+        val repo = agent.tools.normalizeRepo(repoNow())
+        if (!repo.contains('/')) {
+            openPrRadar = OpenPrRadarState(message = "Repo seçilmedi; Ayarlar'dan varsayılan repo belirle.")
+            return
+        }
+        if (settings.githubToken.isBlank()) {
+            openPrRadar = OpenPrRadarState(repo = repo, message = "GitHub token yok; Ayarlar'dan ekle.")
+            return
+        }
+        if (openPrRadar.loading) return
+        openPrRadar = openPrRadar.copy(loading = true, repo = repo, message = "Açık PR'lar ve CI durumu alınıyor…")
+        val github = agent.tools.github
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { github.listOpenPullRequestsWithChecks(repo, limit) }
+            withContext(Dispatchers.Main) {
+                openPrRadar = result.fold(
+                    onSuccess = { pulls ->
+                        val failing = pulls.count { it.ciStatus == com.suarez.coder.github.PullRequestCiStatus.FAILURE }
+                        OpenPrRadarState(
+                            repo = repo,
+                            pulls = pulls,
+                            message = if (pulls.isEmpty()) "Açık PR yok." else "${pulls.size} açık PR · $failing kırmızı CI",
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    },
+                    onFailure = { t ->
+                        openPrRadar.copy(loading = false, message = "Radar alınamadı: ${t.message?.take(160) ?: t.javaClass.simpleName}")
+                    },
+                )
+            }
+        }
+    }
+
+    /** Queues @kodcu on the failing PR's head branch. Never merges; the PR stays for manual review. */
+    fun queueKodcuForFailingPr(pr: com.suarez.coder.github.OpenPullRequestWithChecks): String {
+        val repo = openPrRadar.repo.ifBlank { agent.tools.normalizeRepo(repoNow()) }
+        if (!repo.contains('/')) return "Repo seçilmedi."
+        if (pr.headBranch.isBlank()) return "PR #${pr.number} head dalı bilinmiyor."
+        val checks = pr.failingChecks.joinToString(", ").ifBlank { "bilinmeyen kontroller" }
+        val text = "@kodcu $repo PR #${pr.number} (${pr.htmlUrl}) head dalı `${pr.headBranch}` üzerinde başarısız CI'yi düzelt. " +
+            "Başarısız kontroller: $checks. Değişiklikleri yalnızca `${pr.headBranch}` dalına push et; " +
+            "PR'ı birleştirme (allowAutoMerge=false), main'e dokunma."
+        enqueue(text, repo)
+        return "@kodcu sıraya alındı · ${pr.headBranch}"
+    }
+
     /** Called when the app goes to the background: nothing typed or generated may wait in memory. */
     fun flushSaves() = saver.flush()
 

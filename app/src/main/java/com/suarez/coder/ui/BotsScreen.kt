@@ -588,6 +588,10 @@ fun BotsScreen(
                 }
             }
 
+            item(key = "bots-open-pr-ci-radar") {
+                OpenPrCiRadarCard(vm)
+            }
+
             // 2. Bot Profiles
             item(key = "bots-header") {
                 Text("Bot Profilleri (${bots.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)

@@ -269,6 +269,8 @@ fun CockpitScreen(
 
                     HarnessMeshTelemetryCard(vm)
 
+                    OpenPrCiRadarCard(vm)
+
                     AgslEngineControlCard(vm, telemetryState)
 
                     EvolutionVelocityCard(
@@ -289,6 +291,8 @@ fun CockpitScreen(
                     }
 
                     HarnessMeshTelemetryCard(vm)
+
+                    OpenPrCiRadarCard(vm)
 
                     SapphireVpsCockpitCard(
                         vm = vm,

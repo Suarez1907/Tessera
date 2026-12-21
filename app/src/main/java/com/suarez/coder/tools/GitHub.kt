@@ -279,6 +279,30 @@ class GitHub(private val token: () -> String) {
         return parseBranchesJson(r.body)
     }
 
+    /**
+     * Open PRs of [repo] with their head-commit GitHub Actions check status (read-only; never merges).
+     * Delegates parsing/aggregation to the pure-JVM [com.suarez.coder.github.GitHub].
+     */
+    suspend fun listOpenPullRequestsWithChecks(
+        repo: String,
+        limit: Int = 8,
+    ): List<com.suarez.coder.github.OpenPullRequestWithChecks> {
+        val name = repo.trim().removePrefix("https://github.com/").trim('/').removeSuffix(".git")
+        if (!name.contains('/')) throw ToolException("Repo adı geçersiz: '$repo'")
+        val pulls = call("GET", "/repos/$name/pulls?state=open&sort=updated&direction=desc&per_page=${limit.coerceIn(1, 100)}")
+        if (pulls.code !in 200..299) throw ToolException("Açık PR'lar alınamadı ($name): HTTP ${pulls.code}")
+        val core = com.suarez.coder.github.GitHub { path ->
+            if (path.contains("/pulls?")) {
+                pulls.body
+            } else {
+                val r = call("GET", path)
+                if (r.code !in 200..299) throw ToolException("CI durumu alınamadı: HTTP ${r.code}")
+                r.body
+            }
+        }
+        return core.listOpenPullRequestsWithChecks(name, limit)
+    }
+
     data class TreeEntry(val path: String, val size: Long, val sha: String = "")
 
     /** Returns (branch, blobs) or null if the repository is empty. */
