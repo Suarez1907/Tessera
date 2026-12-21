@@ -5,6 +5,7 @@ import com.suarez.coder.vps.VpsLocalTools
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /**
  * Clean, single-loop ReAct coding harness ("Direct Mode").
@@ -74,6 +75,7 @@ internal class MinimalCodingLoop(
         var totalCostUsd = 0.0
         var lastSummary = ""
         var stopReason = "completed"
+        var consecutiveEmpty = 0
 
         while (turns < maxTurns) {
             checkpoint()
@@ -90,7 +92,50 @@ internal class MinimalCodingLoop(
             maybeCompactHistory(messages, emit)
             turns++
 
-            val response = callLlm(messages.toList(), toolDefs)
+            val response =
+                try {
+                    callLlm(messages.toList(), toolDefs)
+                } catch (ioe: IOException) {
+                    val msg = ioe.message.orEmpty()
+                    val isEmptyErr = msg.contains("boş yanıt", ignoreCase = true) || msg.contains("empty", ignoreCase = true)
+                    if (isEmptyErr && consecutiveEmpty < MAX_CONSECUTIVE_EMPTY_RETRIES) {
+                        consecutiveEmpty++
+                        emit(
+                            "llm_retry",
+                            JSONObject()
+                                .put("turn", turns)
+                                .put("attempt", consecutiveEmpty)
+                                .put("reason", "minimal_empty_response")
+                                .put("message", "Minimal harness boş yanıt aldı ($consecutiveEmpty/$MAX_CONSECUTIVE_EMPTY_RETRIES); devam ediliyor..."),
+                        )
+                        messages.add(
+                            JSONObject()
+                                .put("role", "user")
+                                .put("content", "Your previous turn returned an empty response. Continue with your next tool call, or summarize your completed changes if all tests pass."),
+                        )
+                        continue
+                    }
+                    throw ioe
+                }
+            if (response.text.isBlank() && response.toolCalls.isEmpty() && consecutiveEmpty < MAX_CONSECUTIVE_EMPTY_RETRIES) {
+                consecutiveEmpty++
+                totalCostUsd += response.costUsd
+                emit(
+                    "llm_retry",
+                    JSONObject()
+                        .put("turn", turns)
+                        .put("attempt", consecutiveEmpty)
+                        .put("reason", "minimal_empty_response")
+                        .put("message", "Minimal harness boş yanıt aldı ($consecutiveEmpty/$MAX_CONSECUTIVE_EMPTY_RETRIES); devam ediliyor..."),
+                )
+                messages.add(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", "Your previous turn returned an empty response. Continue with your next tool call, or summarize your completed changes if all tests pass."),
+                )
+                continue
+            }
+            consecutiveEmpty = 0
             totalCostUsd += response.costUsd
             if (response.text.isNotBlank()) {
                 lastSummary = response.text
@@ -344,7 +389,8 @@ internal class MinimalCodingLoop(
     companion object {
         const val ENV_FLAG = "TESSERA_MINIMAL_HARNESS"
         const val ENV_MODE = "TESSERA_HARNESS_MODE"
-        const val DEFAULT_MAX_TURNS = 80
+        const val DEFAULT_MAX_TURNS = 120
+        const val MAX_CONSECUTIVE_EMPTY_RETRIES = 3
         const val DEFAULT_COMPACT_TRIGGER_TOKENS = 120_000L
         const val DEFAULT_KEEP_RECENT_MESSAGES = 24
         private const val COMPACTED_TOOL_KEEP_CHARS = 400

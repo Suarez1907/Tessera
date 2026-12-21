@@ -12,6 +12,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class MinimalCodingLoopTest {
     @get:Rule
@@ -233,5 +234,32 @@ class MinimalCodingLoopTest {
         assertEquals(3, outcome.turns)
         assertEquals(2, outcome.toolCalls)
         assertEquals("fun answer() = 42\n", File(root, "Main.kt").readText())
+    }
+
+    @Test
+    fun run_recoversFromTransientEmptyResponseException() = runBlocking {
+        val root = tmp.newFolder("wt-empty-retry")
+        val loop = newLoop(root, maxTurns = 6)
+        var calls = 0
+        val events = mutableListOf<String>()
+
+        val outcome =
+            loop.run(
+                prompt = "Say hello",
+                emit = { type, _ -> events.add(type) },
+            ) { _, _ ->
+                calls++
+                if (calls == 1) throw IOException("LLM boş yanıt (worker)")
+                MinimalCodingLoop.TurnResponse(
+                    text = "Done after retry.",
+                    rawMessage = JSONObject().put("role", "assistant").put("content", "Done after retry."),
+                    toolCalls = emptyList(),
+                )
+            }
+
+        assertEquals("completed", outcome.stopReason)
+        assertEquals(2, calls)
+        assertEquals("Done after retry.", outcome.summary)
+        assertTrue(events.contains("llm_retry"))
     }
 }
