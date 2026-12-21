@@ -94,6 +94,7 @@ import com.suarez.coder.vps.verify.FastVerifyWiring
 import com.suarez.coder.vps.verify.GradleBaselineVerifier
 import com.suarez.coder.vps.verify.GradleTestTaskPolicy
 import com.suarez.coder.vps.verify.PromptTestTargets
+import com.suarez.coder.vps.verify.RootCauseFeedback
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.TestFailureClassifier
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
@@ -3903,13 +3904,29 @@ class VpsWheelJobRunner(
                     listOfNotNull(TestFailureClassifier.repairGuidance(failureOutput), repairPrompt, verifyFeedback)
                         .joinToString("\n\n")
                 val exemplarHint = gradleGuard.testExemplarHint(tools.root, combinedRaw.output)
+                // G3: root-cause summary at the top of the worker feedback; on any failure the legacy message is sent.
+                val rootCause = RootCauseFeedback.summarize(failureOutput)
+                if (rootCause != null) {
+                    ctx.emit(
+                        "root_cause",
+                        JSONObject()
+                            .put("round", turn)
+                            .put("summary", rootCause)
+                            .put("message", "Kök neden · ${rootCause.lineSequence().firstOrNull().orEmpty().take(160)}"),
+                    )
+                }
                 workerMessages +=
                     JSONObject()
                         .put("role", "user")
                         .put(
                             "content",
-                            "Doğrulama geri bildirimi (tur #$turn):\n$baselineNote\n${focusedFeedback.take(6_000)}" +
-                                (exemplarHint?.let { "\n\n$it" } ?: ""),
+                            RootCauseFeedback.verifyFeedbackMessage(
+                                turn = turn,
+                                baselineNote = baselineNote,
+                                focusedFeedback = focusedFeedback,
+                                exemplarHint = exemplarHint,
+                                rootCause = rootCause,
+                            ),
                         )
                 hasBackpressure = true
                 if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
