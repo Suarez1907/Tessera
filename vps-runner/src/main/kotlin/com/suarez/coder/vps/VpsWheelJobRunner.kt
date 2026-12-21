@@ -1859,7 +1859,9 @@ class VpsWheelJobRunner(
             if (spec.effectiveWaitForCi() && ciToken.isNotBlank() && heldSha.isNotBlank()) {
                 val watched =
                     ciWatch.watch(spec.repo, heldSha, ciToken) { msg ->
-                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "ci_wait")
+                        // Waiting on CI is not stagnation: without this a CI run longer than the watchdog window
+                        // handed a finished job to the architect for a new plan.
+                        watchdog.recordExternalWait("ci_wait")
                         ctx.emit(
                             "ci",
                             JSONObject()

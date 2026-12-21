@@ -173,16 +173,42 @@ class VpsGitHubCiWatcher(
         fun delayForPoll(index: Int): Long = if (index <= 0) INITIAL_DELAY_MS else INTERVAL_MS
 
         fun aggregate(runs: List<CheckRun>): Verdict {
-            if (runs.isEmpty()) return Verdict.PENDING
-            if (runs.any { !it.status.equals("completed", ignoreCase = true) }) return Verdict.PENDING
-            val conclusions = runs.map { it.conclusion.trim().lowercase() }
+            val current = currentRuns(runs)
+            if (current.isEmpty()) return Verdict.PENDING
+            if (current.any { !it.status.equals("completed", ignoreCase = true) }) return Verdict.PENDING
+            val conclusions = current.map { it.conclusion.trim().lowercase() }
             if (conclusions.all { it in SUCCESS }) return Verdict.GREEN
             return Verdict.RED
         }
 
-        fun failingRuns(runs: List<CheckRun>): List<CheckRun> = runs.filter {
+        fun failingRuns(runs: List<CheckRun>): List<CheckRun> = currentRuns(runs).filter {
             it.status.equals("completed", ignoreCase = true) &&
                 it.conclusion.trim().lowercase() !in SUCCESS
+        }
+
+        /**
+         * The check runs that give the verdict for this commit. A workflow run with a cancelled job was superseded
+         * (for example by the run a PR's ready-for-review event starts), so none of its jobs count: its summary job
+         * reports "failure" only because the jobs it needs were cancelled. Of the rest, only the newest run of each
+         * check name counts. If every run was superseded the verdict stays PENDING until the new run reports.
+         */
+        fun currentRuns(runs: List<CheckRun>): List<CheckRun> {
+            val supersededWorkflowRuns =
+                runs
+                    .filter { it.conclusion.trim().equals("cancelled", ignoreCase = true) }
+                    .mapNotNull { runIdFrom(it.detailsUrl) }
+                    .toSet()
+            return runs
+                .filterNot { run ->
+                    val workflowRun = runIdFrom(run.detailsUrl)
+                    if (workflowRun != null) {
+                        workflowRun in supersededWorkflowRuns
+                    } else {
+                        run.conclusion.trim().equals("cancelled", ignoreCase = true)
+                    }
+                }.groupBy { it.name.ifBlank { "check#${it.id}" } }
+                .values
+                .map { sameName -> sameName.maxBy { it.id } }
         }
 
         fun parseCheckRuns(body: String): List<CheckRun> {

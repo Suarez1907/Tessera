@@ -232,4 +232,30 @@ class VpsGitHubCiWatcherTest {
         sleeper = { advance(it) },
         clock = nowProvider,
     )
+
+    @Test
+    fun supersededWorkflowRunWithCancelledJobsIsNotAVerdict() {
+        fun run(id: Long, name: String, status: String, conclusion: String, wf: Long) =
+            VpsGitHubCiWatcher.CheckRun(id, name, status, conclusion, "", "https://github.com/o/r/actions/runs/$wf/job/$id")
+        // First workflow run was cancelled; its summary job failed only because its needs were cancelled.
+        val old = listOf(run(1, "test-jvm", "completed", "cancelled", 100), run(2, "build", "completed", "failure", 100))
+        assertEquals(VpsGitHubCiWatcher.Verdict.PENDING, VpsGitHubCiWatcher.aggregate(old))
+        assertTrue(VpsGitHubCiWatcher.failingRuns(old).isEmpty())
+        // The new workflow run decides.
+        val withNew = old + listOf(run(3, "test-jvm", "completed", "success", 200), run(4, "build", "completed", "success", 200))
+        assertEquals(VpsGitHubCiWatcher.Verdict.GREEN, VpsGitHubCiWatcher.aggregate(withNew))
+        val newRed = old + listOf(run(3, "test-jvm", "completed", "failure", 200), run(4, "build", "completed", "failure", 200))
+        assertEquals(VpsGitHubCiWatcher.Verdict.RED, VpsGitHubCiWatcher.aggregate(newRed))
+        assertEquals(listOf(3L, 4L), VpsGitHubCiWatcher.failingRuns(newRed).map { it.id }.sorted())
+    }
+
+    @Test
+    fun onlyTheNewestRunOfEachCheckCounts() {
+        val runs =
+            listOf(
+                VpsGitHubCiWatcher.CheckRun(5, "lint", "completed", "failure", ""),
+                VpsGitHubCiWatcher.CheckRun(9, "lint", "completed", "success", ""),
+            )
+        assertEquals(VpsGitHubCiWatcher.Verdict.GREEN, VpsGitHubCiWatcher.aggregate(runs))
+    }
 }
