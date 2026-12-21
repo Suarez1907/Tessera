@@ -32,12 +32,6 @@ data class RateLimitObservation(
         get() = limitTokens == null && remainingTokens == null && limitRequests == null && remainingRequests == null && resetMs == null
 
     companion object {
-        /** WO-KVCACHE-01: zero-cache calls in a row after which a model counts as uncached. */
-        const val ZERO_CACHE_STREAK_LIMIT = 2
-
-        /** Calls smaller than this say little about caching (providers cache only long prefixes). */
-        const val MIN_CACHE_OBSERVATION_TOKENS = 4_096L
-
         /** Reads the headers case-insensitively. [headers] may come straight from an HTTP response. */
         fun fromHeaders(headers: Map<String, String>): RateLimitObservation {
             val lower = headers.entries.associate { it.key.lowercase(Locale.ROOT) to it.value.trim() }
@@ -677,6 +671,12 @@ class ModelRateBudgetScheduler(
     private fun Long.saturatingAdd(other: Long): Long = if (other > 0L && this > Long.MAX_VALUE - other) Long.MAX_VALUE else this + other
 
     private companion object {
+        /** WO-KVCACHE-01: zero-cache calls in a row after which a model counts as uncached. */
+        const val ZERO_CACHE_STREAK_LIMIT = 2
+
+        /** Calls smaller than this say little about caching (providers cache only long prefixes). */
+        const val MIN_CACHE_OBSERVATION_TOKENS = 4_096L
+
         const val STICKY_MIN_TURNS = 3
         val STICKY_MIN_MS = com.suarez.coder.policy.HarnessThresholds.DEFAULT.stickyRoutePinMs
         const val WINDOW_MS = 60_000L
