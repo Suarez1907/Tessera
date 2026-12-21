@@ -7375,6 +7375,8 @@ class VpsWheelJobRunner(
             if (!gradleGuard.shouldRun(gradleKey, workspaceFingerprint(tools))) {
                 return gradleGuard.loopBreakerMessage(gradleKey) to false
             }
+            // A real build or test run is progress: the exploration budget starts over.
+            explorationBudgetGuard?.recordVerification()
             val changedNow = runCatching { changedPaths() }.getOrDefault(emptyList())
             // X1: the default task on a change that touches no Gradle module (bench scripts, docs): nothing to verify.
             if (taskName.trim() == DEFAULT_GRADLE_TASK && changedNow.isNotEmpty() &&

@@ -82,6 +82,9 @@ class ExplorationBudgetGuard(
 
     private val lock = Any()
     private val seenReads = HashSet<ReadSignature>()
+
+    /** Files this job has written. Reading one back is checking its own work, not exploration. */
+    private val editedPaths = HashSet<String>()
     private var consecutiveExplorationCalls = 0
     private var warnTriggered = false
 
@@ -135,6 +138,23 @@ class ExplorationBudgetGuard(
             val nextCount = consecutiveExplorationCalls + 1
 
             if (targetedReadExempt && normTool == "read_file" && signature != null) {
+                seenReads += signature
+                return Decision(
+                    allowed = true,
+                    action = Action.ALLOW,
+                    consecutiveExplorationCalls = consecutiveExplorationCalls,
+                    warnThreshold = warnThreshold,
+                    blockThreshold = blockThreshold,
+                    normalizedPath = normPath,
+                )
+            }
+
+            // Reading a file this job already edited is verification of its own work. It neither counts toward the
+            // budget nor gets blocked by it: after context compaction the worker can no longer see what it wrote,
+            // and blocking that read sent Ergo pilot workers into shell `sed` loops that ended in a hard stop.
+            if (normTool == "read_file" && signature != null && signature.path in editedPaths &&
+                !(blockDuplicateReads && isCovered(signature))
+            ) {
                 seenReads += signature
                 return Decision(
                     allowed = true,
@@ -256,6 +276,17 @@ class ExplorationBudgetGuard(
         }
     }
 
+    /**
+     * Records a Gradle build or test run. Running the checks is progress, not exploration, so the consecutive
+     * exploration counter starts over and the warning re-arms. Read history is kept: a run changes no file.
+     */
+    fun recordVerification() {
+        synchronized(lock) {
+            consecutiveExplorationCalls = 0
+            warnTriggered = false
+        }
+    }
+
     fun consecutiveCount(): Int = synchronized(lock) { consecutiveExplorationCalls }
 
     fun trackedReadCount(): Int = synchronized(lock) { seenReads.size }
@@ -265,6 +296,7 @@ class ExplorationBudgetGuard(
             consecutiveExplorationCalls = 0
             warnTriggered = false
             seenReads.clear()
+            editedPaths.clear()
         }
     }
 
@@ -296,6 +328,7 @@ class ExplorationBudgetGuard(
         consecutiveExplorationCalls = 0
         warnTriggered = false
         val norm = path?.let(::normalizePath).orEmpty()
+        if (norm.isNotBlank()) editedPaths += norm
         if (norm.isBlank()) {
             seenReads.clear()
         } else {
