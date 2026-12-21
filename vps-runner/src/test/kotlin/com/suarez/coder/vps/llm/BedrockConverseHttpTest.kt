@@ -82,9 +82,12 @@ class BedrockConverseHttpTest {
         assertTrue("system carries a cachePoint block", hasCachePoint(sent.getJSONArray("system")))
 
         val converseMessages = sent.getJSONArray("messages")
-        // The last stable message is the assistant turn right before the newest user turn.
-        val stable = converseMessages.getJSONObject(converseMessages.length() - 2)
-        assertEquals("assistant", stable.getString("role"))
+        // The last stable message is the user turn before the assistant reply; assistant turns never carry one.
+        val assistant = converseMessages.getJSONObject(converseMessages.length() - 2)
+        assertEquals("assistant", assistant.getString("role"))
+        assertFalse("assistant turn carries no cachePoint", hasCachePoint(assistant.getJSONArray("content")))
+        val stable = converseMessages.getJSONObject(converseMessages.length() - 3)
+        assertEquals("user", stable.getString("role"))
         assertTrue("last stable message carries a cachePoint block", hasCachePoint(stable.getJSONArray("content")))
         val newest = converseMessages.getJSONObject(converseMessages.length() - 1)
         assertEquals("user", newest.getString("role"))

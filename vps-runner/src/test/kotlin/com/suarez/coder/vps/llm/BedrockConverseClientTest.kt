@@ -55,17 +55,47 @@ class BedrockConverseClientTest {
     }
 
     @Test
-    fun cachePointGoesAfterTheLastStableMessageBeforeTheNewestUserTurn() {
+    fun cachePointGoesOnTheLastStableUserTurnBeforeTheNewestUserTurn() {
         val body = build(nova, arr(sys("S"), user("u1"), asst("a1"), user("u2 newest")))
         val msgs = body.getJSONArray("messages")
         assertEquals(3, msgs.length())
-        // Stable history: the assistant turn that precedes the newest user turn carries the cachePoint.
-        val stable = contentOf(body, 1)
+        // Stable history: the user turn before the assistant reply carries the cachePoint.
+        val stable = contentOf(body, 0)
         assertEquals("default", stable.getJSONObject(stable.length() - 1).getJSONObject("cachePoint").getString("type"))
-        // The first user turn and the newest user turn do not.
-        assertFalse(contentOf(body, 0).toString().contains("cachePoint"))
+        // The assistant turn and the newest user turn do not.
+        assertFalse(contentOf(body, 1).toString().contains("cachePoint"))
         assertFalse(contentOf(body, 2).toString().contains("cachePoint"))
         assertEquals("u2 newest", contentOf(body, 2).getJSONObject(0).getString("text"))
+    }
+
+    @Test
+    fun noAssistantMessageEverCarriesACachePoint() {
+        // Ergo answers HTTP 400 "doesn't support the cachePoint field for assistant messages", and also to a
+        // cachePoint placed after a toolResult block.
+        val body =
+            build(
+                ergo,
+                arr(
+                    sys("S"),
+                    user("go"),
+                    asstCalls(call("t1", "read_file", "{\"path\":\"a.kt\"}")),
+                    toolResult("t1", "A"),
+                    asstCalls(call("t2", "read_file", "{\"path\":\"b.kt\"}")),
+                    toolResult("t2", "B"),
+                ),
+            )
+        val msgs = body.getJSONArray("messages")
+        var cachePoints = 0
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            val has = m.getJSONArray("content").toString().contains("cachePoint")
+            if (m.getString("role") == "assistant") assertFalse("assistant message $i has a cachePoint", has)
+            if (has) cachePoints++
+        }
+        // Ergo also rejects a cachePoint right after a toolResult block, so the stable point is the user text.
+        assertEquals(1, cachePoints)
+        assertTrue(contentOf(body, 0).toString().contains("cachePoint"))
+        assertFalse(contentOf(body, 2).toString().contains("cachePoint"))
     }
 
     @Test

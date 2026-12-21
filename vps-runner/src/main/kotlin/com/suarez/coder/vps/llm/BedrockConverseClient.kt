@@ -116,10 +116,15 @@ object BedrockConverseClient {
                 else -> Unit
             }
         }
-        // The turn before the newest user or tool turn is the last stable one. Its group gets the cachePoint,
-        // unless that group is the newest turn itself.
+        // The last user turn before the newest user or tool turn that ends in a text block is the last stable one,
+        // and its group gets the cachePoint. Ergo answers HTTP 400 to a cachePoint on an assistant message or right
+        // after a toolResult block, so it goes after user text only. Ergo still caches the whole prefix from the
+        // system cachePoint (checked live: 2159 of 2163 prompt tokens read from cache in a tool loop).
         val newestGroup = groups.indexOfLast { g -> g.origIndexes.any { it == newestIdx } }
-        val stableGroup = if (newestGroup > 0) newestGroup - 1 else -1
+        val stableGroup =
+            (0 until maxOf(newestGroup, 0)).lastOrNull { gi ->
+                groups[gi].role == "user" && groups[gi].blocks.lastOrNull()?.has("text") == true
+            } ?: -1
         if (system.length() > 0) system.put(cachePoint())
 
         val converseMessages = JSONArray()
