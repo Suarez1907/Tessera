@@ -340,6 +340,18 @@ class VpsWheelJobRunner(
         var consecutiveShellCalls: Int = 0
             private set
 
+        /** LB-SHELL: one grace per job. A hard stop on a workspace that already has changes turns into a verify nudge. */
+        var graceUsed: Boolean = false
+            private set
+        private var activeHardStop: Int = hardStopThreshold
+
+        /** Gives the worker one more short run after a hard stop: the counter restarts with a third of the limit. */
+        fun grantGrace() {
+            graceUsed = true
+            consecutiveShellCalls = 0
+            activeHardStop = maxOf(4, hardStopThreshold / 3)
+        }
+
         private val lastExitByCommand = HashMap<String, Int>()
 
         private fun resetProgress(): Decision {
@@ -374,7 +386,7 @@ class VpsWheelJobRunner(
                     return Decision(Action.NONE, consecutiveShellCalls)
                 }
                 consecutiveShellCalls++
-                if (consecutiveShellCalls >= hardStopThreshold) {
+                if (consecutiveShellCalls >= activeHardStop) {
                     return Decision(
                         Action.HARD_STOP,
                         consecutiveShellCalls,
@@ -2779,7 +2791,9 @@ class VpsWheelJobRunner(
             }
             mmu.evictEligibleToL2Async(history, keepRecentTurns = spec.l1RecentTurns)
 
-            if (legacyShellDecision.action == RunShellLoopGuard.Action.HARD_STOP) {
+            if (legacyShellDecision.action == RunShellLoopGuard.Action.HARD_STOP &&
+                !grantShellLoopGrace(workerMessages, legacyShellDecision.count)
+            ) {
                 ctx.emit(
                     "loop_breaker",
                     JSONObject()
@@ -2919,6 +2933,41 @@ class VpsWheelJobRunner(
                 hasDiff = hasDiff,
                 namedTestsPassed = gradleGuard.namedTestEvidence.passed(workspaceFingerprint(tools)),
             )
+        }
+
+        /**
+         * LB-SHELL: a run_shell hard stop ends the job only when nothing has changed yet, or after one grace.
+         * When the worktree already holds the worker's edits, the worker is told to stop exploring and verify,
+         * so a long read-only shell run gets real test feedback instead of throwing the work away.
+         */
+        private fun grantShellLoopGrace(
+            workerMessages: AppendOnlyTail,
+            count: Int,
+        ): Boolean {
+            if (shellLoopGuard.graceUsed || spec.readOnly) return false
+            val hasDiff = runCatching { completionDecision(explicitDone = true, textOnly = false).canVerify }.getOrDefault(false)
+            if (!hasDiff) return false
+            shellLoopGuard.grantGrace()
+            hasBackpressure = true
+            ctx.emit(
+                "loop_breaker",
+                JSONObject()
+                    .put("tool", "run_shell")
+                    .put("count", count)
+                    .put("hardStop", false)
+                    .put("grace", true)
+                    .put("message", "run_shell keşif döngüsü: değişiklik var, işçi doğrulamaya yönlendirildi"),
+            )
+            workerMessages +=
+                JSONObject()
+                    .put("role", "user")
+                    .put(
+                        "content",
+                        "$RUN_SHELL_LOOP_BREAKER_PREFIX Keşfi bırak. Çalışma alanında değişikliklerin var. Şimdi görevde adı " +
+                            "geçen testleri run_gradle ile çalıştır ve çıkan hataya göre dosyayı düzenle. Okumak için " +
+                            "run_shell yerine read_file veya batch_read_files kullan. Bu son uyarı.",
+                    )
+            return true
         }
 
         private fun requireVerificationEvidence(
@@ -4081,6 +4130,7 @@ class VpsWheelJobRunner(
             when (batchShellDecision.action) {
                 RunShellLoopGuard.Action.HARD_STOP -> {
                     loopBreakerHits++
+                    if (grantShellLoopGrace(workerMessages, batchShellDecision.count)) return
                     ctx.emit(
                         "loop_breaker",
                         JSONObject()
