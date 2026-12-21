@@ -286,6 +286,19 @@ class ExecutionWatchdog(
     }
 
     /**
+     * Records that the job is waiting on something outside the model, such as GitHub CI. The wait is not
+     * stagnation, so it keeps the progress clock fresh; unlike [recordProgress] with [ProgressKind.STAGE_CHANGED],
+     * repeating the same detail still counts, because each call means the wait is still live.
+     */
+    fun recordExternalWait(detail: String) {
+        val now = clock()
+        lastMeaningfulProgressMs = now
+        val clean = detail.trim()
+        if (clean.isNotBlank()) lastProgressDetail = clean
+        onProgressUpdated?.invoke(now)
+    }
+
+    /**
      * Records a finished Gradle run: `exitCode == 0` marks [ProgressKind.TEST_PASSED];
      * non-zero updates [lastObservedError] and advances progress ONLY when a *new* distinct failure
      * signature appears (repeating the exact same error keeps stagnation accruing).
