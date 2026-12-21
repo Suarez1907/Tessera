@@ -6279,7 +6279,7 @@ class VpsWheelJobRunner(
             binding: VpsModelBinding,
             currentMessages: List<JSONObject>,
         ): JSONObject {
-            if (BedrockConverseClient.isConverseBinding(binding.provider, binding.model)) {
+            if (BedrockConverseClient.isConverseBinding(binding.provider, binding.model, binding.baseUrl)) {
                 // Bedrock native Converse: same messages and tools, Converse body. The client places the cache points.
                 val oa = buildBody(binding, currentMessages)
                 val temperature =
@@ -6877,7 +6877,7 @@ class VpsWheelJobRunner(
                     }
 
                     val wireBody =
-                        if (BedrockConverseClient.isConverseBinding(activeBinding.provider, activeBinding.model)) {
+                        if (BedrockConverseClient.isConverseBinding(activeBinding.provider, activeBinding.model, activeBinding.baseUrl)) {
                             BedrockConverseClient.toOpenAiShape(res.body)
                         } else {
                             res.body
@@ -9009,7 +9009,7 @@ class VpsWheelJobRunner(
 
         /** Converse models use their own endpoint; every other binding uses the chat-completions one. */
         fun endpointUrl(b: VpsModelBinding): String =
-            if (BedrockConverseClient.isConverseBinding(b.provider, b.model)) {
+            if (BedrockConverseClient.isConverseBinding(b.provider, b.model, b.baseUrl)) {
                 BedrockConverseClient.converseUrl(b.baseUrl, b.model)
             } else {
                 resolveChatCompletionsUrl(b.baseUrl)

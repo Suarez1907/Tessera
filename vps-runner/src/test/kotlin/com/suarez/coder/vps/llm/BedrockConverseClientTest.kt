@@ -202,6 +202,10 @@ class BedrockConverseClientTest {
         assertTrue(BedrockConverseClient.isConverseBinding("aws_bedrock", nova))
         assertFalse(BedrockConverseClient.isConverseBinding("aws_bedrock", "qwen.qwen3-coder-next"))
         assertFalse(BedrockConverseClient.isConverseBinding("azure_ai", ergo))
+        // The MCP bridge sends "bedrock"; a default binding may carry only the base URL.
+        assertTrue(BedrockConverseClient.isConverseBinding("bedrock", ergo))
+        assertTrue(BedrockConverseClient.isConverseBinding("", ergo, "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"))
+        assertFalse(BedrockConverseClient.isConverseBinding("", ergo, "https://example.azure.com/openai/v1"))
     }
 
     @Test

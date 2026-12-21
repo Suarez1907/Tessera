@@ -31,8 +31,21 @@ object BedrockConverseClient {
 
     fun isConverseModel(model: String): Boolean = model.trim().lowercase(Locale.ROOT) in CONVERSE_MODELS
 
-    fun isConverseBinding(provider: String, model: String): Boolean =
-        provider.trim().equals(BEDROCK_PROVIDER, ignoreCase = true) && isConverseModel(model)
+    /**
+     * True for a Converse model on Bedrock. Bedrock is recognised by the provider name the runner uses
+     * (`aws_bedrock`), the one the MCP bridge sends (`bedrock`), or a `bedrock-runtime.` base URL, because a job's
+     * default binding may carry no provider at all.
+     */
+    fun isConverseBinding(
+        provider: String,
+        model: String,
+        baseUrl: String = "",
+    ): Boolean {
+        val p = provider.trim().lowercase(Locale.ROOT)
+        val onBedrock =
+            p == BEDROCK_PROVIDER || p == "bedrock" || baseUrl.trim().lowercase(Locale.ROOT).contains("bedrock-runtime.")
+        return onBedrock && isConverseModel(model)
+    }
 
     /** Converse endpoint: `{runtimeBase}/model/{modelId}/converse`, where runtimeBase drops a trailing `/openai/v1`. */
     fun converseUrl(baseUrl: String, model: String): String {
