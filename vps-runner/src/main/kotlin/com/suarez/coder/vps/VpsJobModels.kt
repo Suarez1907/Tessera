@@ -384,6 +384,8 @@ data class VpsJobSpec(
                         redLines.optBoolean("autoRelease", false),
                 releaseTag = o.optString("releaseTag").trim(),
                 evalOnly = o.optBoolean("evalOnly", false),
+                resumedFromJobId = o.optString("resumedFromJobId").trim().take(64),
+                resumeHeadSha = o.optString("resumeHeadSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
                 evalBaseSha = o.optString("evalBaseSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
                 evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(4000),
                 evalFiles = parseEvalFiles(o.optJSONObject("evalFiles")),

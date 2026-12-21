@@ -95,6 +95,7 @@ class VpsHttpServer(
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
     private val pendingJobStore = VpsPendingJobStore(File(toolWorkspacesRoot, "pending-jobs.json"))
+    private val resumableRequests = com.suarez.coder.vps.resume.ResumableRequestStore(File(toolWorkspacesRoot, "resumable-requests"))
     private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }
 
     /**
@@ -247,6 +248,7 @@ class VpsHttpServer(
                 ),
             )
         }
+        val autoResume = ArrayList<String>()
         jobsToInterrupt.values.forEach { entry ->
             val spec =
                 VpsJobSpec(
@@ -256,14 +258,25 @@ class VpsHttpServer(
                     prompt = "",
                 )
             val job = registry.create(spec, entry.jobId)
+            val stored = resumableRequests.get(entry.jobId)
+            val resumable = stored != null || checkpointStore.get(entry.jobId) != null
             registry.finish(
                 job,
                 "interrupted",
                 JSONObject()
                     .put("reason", RESTART_INTERRUPTION_REASON)
                     .put("message", RESTART_INTERRUPTION_REASON)
-                    .put("summary", RESTART_INTERRUPTION_REASON),
+                    .put("summary", RESTART_INTERRUPTION_REASON)
+                    .put("resumable", resumable)
+                    .put("resumeUrl", "/v2/jobs/${entry.jobId}/resume")
+                    .put("resumeNeedsSecrets", stored?.secretsRemoved ?: true),
             )
+            // BugReport-20261220-02: a request that carried no secret is started again by the runner itself.
+            if (stored != null && !stored.secretsRemoved) autoResume += entry.jobId
+        }
+        autoResume.forEach { id ->
+            runCatching { resumeFromSource(id, JSONObject()) }
+                .onFailure { System.err.println("[restart-resume] $id skipped: ${it.javaClass.simpleName}") }
         }
     }
 
@@ -854,39 +867,76 @@ class VpsHttpServer(
         sendJson(exchange, 200, JSONObject().put("ok", true).put("job", detail))
     }
 
-    /** Starts a safe continuation from an auto-WIP checkpoint without changing the original job. */
+    /**
+     * Starts a safe continuation of a stopped or interrupted job without changing the original job. It uses the job's
+     * stored request (secrets removed) and, when the job saved work, its auto-WIP checkpoint. The optional body is a
+     * partial job request whose keys win, so callers send their model keys and bindings again here.
+     */
     private fun resumeJob(exchange: HttpExchange, sourceJobId: String) {
-        runCatching { exchange.requestBody.use { it.readNBytes(MAX_TOOL_BODY_BYTES + 1) } }
-        val request = jobResumeService.buildResumeRequest(sourceJobId)
-        if (request == null) {
-            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "checkpoint_not_found"))
+        val raw = runCatching { exchange.requestBody.use { it.readNBytes(MAX_JOB_BODY_BYTES + 1) } }.getOrDefault(ByteArray(0))
+        if (raw.size > MAX_JOB_BODY_BYTES) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "body_too_large"))
             return
         }
-        if (!VpsLocalTools.isSafeRepository(request.repo) ||
-            !VpsLocalTools.isSafeBranch(request.newBranch) ||
-            isMain(request.newBranch) ||
-            isMaster(request.newBranch)
+        val text = String(raw, Charsets.UTF_8).trim()
+        val body = if (text.isBlank()) JSONObject() else runCatching { JSONObject(text) }.getOrNull()
+        if (body == null) {
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "invalid_json"))
+            return
+        }
+        when (val result = resumeFromSource(sourceJobId, body)) {
+            is ResumeOutcome.Started ->
+                sendJson(
+                    exchange,
+                    200,
+                    JSONObject()
+                        .put("ok", true)
+                        .put("resumedFromJobId", sourceJobId)
+                        .put("jobId", result.jobId)
+                        .put("branch", result.branch)
+                        .put("headSha", result.headSha),
+                )
+            is ResumeOutcome.Rejected -> sendJson(exchange, result.code, JSONObject().put("ok", false).put("error", result.error))
+        }
+    }
+
+    private sealed interface ResumeOutcome {
+        data class Started(val jobId: String, val branch: String, val headSha: String) : ResumeOutcome
+
+        data class Rejected(val code: Int, val error: String) : ResumeOutcome
+    }
+
+    private fun resumeFromSource(
+        sourceJobId: String,
+        body: JSONObject,
+    ): ResumeOutcome {
+        val stored = resumableRequests.get(sourceJobId)
+        val checkpoint = jobResumeService.buildResumeRequest(sourceJobId)
+        if (stored == null && checkpoint == null) return ResumeOutcome.Rejected(404, "checkpoint_not_found")
+        val merged =
+            com.suarez.coder.vps.resume.ResumableRequestStore.mergeForResume(stored?.request, checkpoint, body, sourceJobId)
+        val newJobId = "job-" + UUID.randomUUID().toString().replace("-", "").take(12)
+        val spec = VpsJobSpec.fromJson(merged, newJobId, envProvider)
+        if (spec.repo.isBlank() ||
+            !VpsLocalTools.isSafeRepository(spec.repo) ||
+            !VpsLocalTools.isSafeBranch(spec.newBranch) ||
+            (spec.baseBranch.isNotBlank() && !VpsLocalTools.isSafeBranch(spec.baseBranch)) ||
+            isMain(spec.newBranch) ||
+            isMaster(spec.newBranch)
         ) {
-            sendJson(exchange, 422, JSONObject().put("ok", false).put("error", "invalid_checkpoint"))
-            return
-        }
-        val spec = request.toJobSpec()
-        val newJobId = submitInternalJob(spec)
-        if (newJobId == null) {
             spec.wipeSecrets()
-            sendJson(exchange, 409, JSONObject().put("ok", false).put("error", "active_job_exists"))
-            return
+            return ResumeOutcome.Rejected(422, "invalid_checkpoint")
         }
-        sendJson(
-            exchange,
-            200,
-            JSONObject()
-                .put("ok", true)
-                .put("resumedFromJobId", request.resumedFromJobId)
-                .put("jobId", newJobId)
-                .put("branch", request.newBranch)
-                .put("headSha", request.headSha),
-        )
+        val (job, _) = admitJob(spec, newJobId)
+        if (job == null) {
+            spec.wipeSecrets()
+            return ResumeOutcome.Rejected(409, "active_job_exists")
+        }
+        // The stored request moves to the new job, so the same interrupted job is never started twice.
+        resumableRequests.save(newJobId, merged)
+        resumableRequests.remove(sourceJobId)
+        launchJob(job, spec, newJobId)
+        return ResumeOutcome.Started(newJobId, spec.newBranch, checkpoint?.headSha.orEmpty())
     }
 
     private fun createJob(exchange: HttpExchange) {
@@ -948,6 +998,7 @@ class VpsHttpServer(
                 cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
             )
         }
+        resumableRequests.save(jobId, obj)
         launchJob(job, spec, jobId)
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
     }
@@ -1054,6 +1105,7 @@ class VpsHttpServer(
     private fun onJobLifecycleChanged(job: VpsJobRegistry.Job) {
         runCatching {
             if (job.terminal && job.status != "interrupted") pendingJobStore.remove(job.id) else pendingJobStore.save(job)
+            if (job.terminal && job.status != "interrupted") resumableRequests.remove(job.id)
         }.onFailure {
             System.err.println("[vps-pending-jobs] lifecycle persist skipped: ${it.javaClass.simpleName}")
         }
@@ -1750,7 +1802,7 @@ class VpsHttpServer(
         }
         val bodyObj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
         val action = bodyObj.optString("action")
-        if (action.trim().lowercase() == "resume" && job.status in setOf("error", "cancelled", "stopped")) {
+        if (action.trim().lowercase() == "resume" && job.status in setOf("error", "cancelled", "stopped", "interrupted")) {
             // Terminal işlerde control(resume) 409 yerine mevcut resume akışına delege edilir.
             resumeJob(exchange, jobId)
             return
