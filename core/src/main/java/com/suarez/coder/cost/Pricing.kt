@@ -5,7 +5,14 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /** Prices in USD per 1M tokens. */
-data class Price(val input: Double, val output: Double, val cachedInput: Double, val storagePerHour: Double = 0.0)
+data class Price(
+    val input: Double,
+    val output: Double,
+    val cachedInput: Double,
+    val storagePerHour: Double = 0.0,
+    /** An input token that the provider stores in its prompt cache. Null where it costs the same as any other. */
+    val cacheWrite: Double? = null,
+)
 
 object Pricing {
     /**
@@ -89,7 +96,10 @@ object Pricing {
         "nvidia/nemotron-3-ultra-550b" to Price(0.0, 0.0, 0.0),
         "meta-llama/llama-4-maverick" to Price(0.20, 0.60, 0.20),
         // ---- AWS Bedrock & Flagship Offline Fallbacks ----
-        "amazon.ergo-1.0" to Price(1.00, 3.00, 0.03),
+        // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html, read on 2026-12-22.
+        // The US inference profile costs a tenth more than the global one.
+        "amazon.ergo-1.0" to Price(1.00, 3.00, 0.03, cacheWrite = 1.25),
+        "us.amazon.ergo-1.0" to Price(1.10, 3.30, 0.033, cacheWrite = 1.375),
         "amazon.nova-pro" to Price(0.80, 3.20, 0.20),
         "amazon.nova-2-lite" to Price(0.30, 2.50, 0.075),
         "amazon.nova-lite" to Price(0.06, 0.24, 0.015),
@@ -202,7 +212,8 @@ object Pricing {
 
     private fun isValidPrice(p: Price): Boolean =
         p.input.isFinite() && p.output.isFinite() && p.cachedInput.isFinite() && p.storagePerHour.isFinite() &&
-            p.input >= 0.0 && p.output >= 0.0 && p.cachedInput >= 0.0 && p.storagePerHour >= 0.0
+            p.input >= 0.0 && p.output >= 0.0 && p.cachedInput >= 0.0 && p.storagePerHour >= 0.0 &&
+            (p.cacheWrite == null || (p.cacheWrite.isFinite() && p.cacheWrite >= 0.0))
 
     /** A published future price (from the provider's announcement), applied from [effectiveMs]. */
     data class ScheduledPrice(val model: String, val effectiveMs: Long, val price: Price, val source: String)
@@ -273,6 +284,7 @@ object Pricing {
             output = prices.maxOf { it.output },
             cachedInput = prices.maxOf { it.cachedInput },
             storagePerHour = prices.maxOf { it.storagePerHour },
+            cacheWrite = prices.maxOf { it.cacheWrite ?: it.input },
         )
     }
 
@@ -445,7 +457,7 @@ object Pricing {
             m.contains("deepseek") -> Price(0.14, 0.28, 0.014)
             m.contains("grok") && m.contains("fast") && !m.contains("code") -> Price(0.20, 0.50, 0.05)
             m.contains("grok-4") -> Price(3.00, 15.00, 0.75)
-            m.contains("ergo") -> Price(1.00, 3.00, 0.03)
+            m.contains("ergo") -> Price(1.00, 3.00, 0.03, cacheWrite = 1.25)
             m.contains("nova") && m.contains("lite") -> Price(0.06, 0.24, 0.015)
             m.contains("nova") -> Price(0.80, 3.20, 0.20)
             m.contains("claude") && m.contains("opus") -> Price(5.00, 25.00, 0.50)
@@ -490,7 +502,9 @@ object Pricing {
     fun cost(u: Usage, p: Price): Double {
         u.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
         val fresh = (u.input - u.cached).coerceAtLeast(0)
-        return ((fresh * p.input + u.cached * p.cachedInput + (u.output + u.thoughts) * p.output) / 1_000_000.0)
+        val written = u.cacheWrite.coerceIn(0, fresh)
+        val inputUsd = (fresh - written) * p.input + written * (p.cacheWrite ?: p.input) + u.cached * p.cachedInput
+        return ((inputUsd + (u.output + u.thoughts) * p.output) / 1_000_000.0)
             .coerceAtLeast(0.0)
     }
 

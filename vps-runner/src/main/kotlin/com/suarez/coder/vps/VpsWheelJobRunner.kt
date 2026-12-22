@@ -9442,7 +9442,7 @@ class VpsWheelJobRunner(
          * Prompt-cache accounting: OpenAI reports `prompt_tokens` with the cached part included, and Anthropic reports
          * `input_tokens` with `cache_read_input_tokens` and `cache_creation_input_tokens` counted outside it. For
          * Anthropic-shaped usage the total input is therefore `input_tokens + cache_read + cache_creation`. Only cache
-         * reads count as cached tokens (KV-cache hits). Cache writes are billed input but are not hits.
+         * reads count as cached tokens (KV-cache hits). Cache writes are input that some providers charge more for.
          */
         fun parseUsageJson(u: JSONObject?): Usage {
             if (u == null) return Usage()
@@ -9461,6 +9461,7 @@ class VpsWheelJobRunner(
                         ?: u.optLong("cache_read_input_tokens", -1L).takeIf { it >= 0L }
                         ?: u.optLong("cached_tokens", 0L)
                 ).coerceAtLeast(0L)
+            val cacheWrite = promptDetails?.optLong("cache_write_tokens", 0L)?.takeIf { it > 0L } ?: anthropicCacheWrite
             val compDetails = u.optJSONObject("completion_tokens_details")
             val thoughts =
                 (
@@ -9468,7 +9469,7 @@ class VpsWheelJobRunner(
                         ?: u.optLong("reasoning_tokens", 0L)
                 ).coerceAtLeast(0L)
             val actualUsd = Usage.parseCostUsd(u)
-            return Usage(input = input, output = output, cached = cached, thoughts = thoughts, actualUsd = actualUsd)
+            return Usage(input = input, output = output, cached = cached, thoughts = thoughts, actualUsd = actualUsd, cacheWrite = cacheWrite)
         }
 
         /** `aliyuncs.com` (Alibaba DashScope), NVIDIA NIM (`integrate.api.nvidia.com`), and AMD Token Lab (`api.tokenlab.amd.com`) have 0 marginal USD cost. */

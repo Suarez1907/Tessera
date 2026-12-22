@@ -207,7 +207,7 @@ object BedrockConverseClient {
                 .put("prompt_tokens", promptTokens)
                 .put("completion_tokens", outputTokens)
                 .put("total_tokens", promptTokens + outputTokens)
-                .put("prompt_tokens_details", JSONObject().put("cached_tokens", cacheRead))
+                .put("prompt_tokens_details", JSONObject().put("cached_tokens", cacheRead).put("cache_write_tokens", cacheWrite))
         val finish =
             when (json.optString("stopReason")) {
                 "tool_use" -> "tool_calls"

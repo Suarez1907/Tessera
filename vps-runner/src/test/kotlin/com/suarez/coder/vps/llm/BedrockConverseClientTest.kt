@@ -202,6 +202,7 @@ class BedrockConverseClientTest {
         val usage = VpsWheelJobRunner.parseUsageJson(JSONObject(BedrockConverseClient.toOpenAiShape(raw)).getJSONObject("usage"))
         assertEquals(120L, usage.input)
         assertEquals(90L, usage.cached)
+        assertEquals(20L, usage.cacheWrite)
         assertEquals(5L, usage.output)
     }
 

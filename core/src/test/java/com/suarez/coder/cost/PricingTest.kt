@@ -231,7 +231,7 @@ class PricingTest {
     @Test
     fun normalizesRegionalProviderAndVersionPrefixesAndSeedsBedrockAndNim() {
         // Seeded Bedrock fallbacks
-        for (ergoId in listOf("amazon.ergo-1.0", "global.amazon.ergo-1.0-v1:0", "us.amazon.ergo-1.0")) {
+        for (ergoId in listOf("amazon.ergo-1.0", "global.amazon.ergo-1.0-v1:0")) {
             val p = Pricing.defaultFor(ergoId)
             assertEquals("input mismatch for $ergoId", 1.00, p.input, 1e-9)
             assertEquals("output mismatch for $ergoId", 3.00, p.output, 1e-9)
@@ -370,9 +370,14 @@ class PricingTest {
         assertEquals(3.00, ergoGlobal.output, 1e-9)
         assertEquals(0.03, ergoGlobal.cachedInput, 1e-9)
 
-        val ergoRegional = Pricing.defaultFor("us.amazon.ergo-1.0-v1:0")
-        assertEquals(1.00, ergoRegional.input, 1e-9)
-        assertEquals(3.00, ergoRegional.output, 1e-9)
+        // The US inference profile costs a tenth more than the global one, in every part.
+        for (id in listOf("us.amazon.ergo-1.0", "us.amazon.ergo-1.0-v1:0")) {
+            val ergoRegional = Pricing.defaultFor(id)
+            assertEquals(1.10, ergoRegional.input, 1e-9)
+            assertEquals(3.30, ergoRegional.output, 1e-9)
+            assertEquals(0.033, ergoRegional.cachedInput, 1e-9)
+            assertEquals(1.375, ergoRegional.cacheWrite!!, 1e-9)
+        }
 
         // Uncataloged model variants in the same Azure/Bedrock families use realistic fallbacks (not $0.0036 cached)
         val futureErgo = Pricing.defaultFor("global.amazon.ergo-2.0")
@@ -514,6 +519,16 @@ class PricingTest {
         assertEquals(0.07, Pricing.defaultFor("openai.gpt-oss-20b").input, 1e-9)
         assertEquals(0.035, Pricing.defaultFor("amazon.nova-micro").input, 1e-9)
         assertEquals(0.06, Pricing.defaultFor("amazon.nova-lite").input, 1e-9)
+    }
+
+    @Test
+    fun tokensWrittenToTheCacheCostTheirOwnPrice() {
+        // 100K of input: 90K read from the cache, 8K stored in it, 2K neither.
+        val call = Usage(input = 100_000, output = 1_000, cached = 90_000, cacheWrite = 8_000)
+        assertEquals(0.0022 + 0.011 + 0.00297 + 0.0033, Pricing.cost(call, Pricing.defaultFor("us.amazon.ergo-1.0")), 1e-9)
+        assertEquals("a provider without such a price takes them as input", 0.010 * 0.20 + 0.090 * 0.05 + 0.001 * 0.50, Pricing.cost(call, Price(0.20, 0.50, 0.05)), 1e-9)
+        assertEquals("both calls count", 16_000L, (call + call).cacheWrite)
+        assertEquals("the highest tier never makes them cheaper than input", 3.00, Pricing.highestTier(listOf("us.amazon.ergo-1.0", "claude-sonnet-4-6")).cacheWrite!!, 1e-9)
     }
 
     private data class Row(val model: String, val input: Double, val output: Double, val cached: Double)

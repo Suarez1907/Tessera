@@ -12,7 +12,7 @@ data class ToolCall(
     val signature: String? = null,
 )
 
-/** Token usage of one API call. [input] includes [cached]; [output] excludes [thoughts]. */
+/** Token usage of one API call. [input] includes [cached] and [cacheWrite]; [output] excludes [thoughts]. */
 data class Usage(
     val input: Long = 0,
     val output: Long = 0,
@@ -20,6 +20,8 @@ data class Usage(
     val thoughts: Long = 0,
     /** Provider-reported USD cost (`usage.cost` / `usage.total_cost`), when positive and finite. */
     val actualUsd: Double? = null,
+    /** Input tokens the provider stored in its prompt cache for later calls. Some charge more for them. */
+    val cacheWrite: Long = 0,
 ) {
     operator fun plus(o: Usage): Usage {
         val leftUsd = actualUsd?.takeIf { it.isFinite() && it > 0.0 }
@@ -37,6 +39,7 @@ data class Usage(
             cached = cached + o.cached,
             thoughts = thoughts + o.thoughts,
             actualUsd = combinedUsd,
+            cacheWrite = cacheWrite + o.cacheWrite,
         )
     }
 
