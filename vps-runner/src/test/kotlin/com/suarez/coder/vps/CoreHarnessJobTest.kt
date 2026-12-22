@@ -412,6 +412,26 @@ class CoreHarnessJobTest {
     }
 
     @Test
+    fun aResumedJobChecksWhatItHadDoneBefore() {
+        val seed = File(origin.parentFile, "seed")
+        git(seed, "checkout", "-q", "-b", "feat/core-job")
+        File(seed, "src/main/kotlin/demo/Hello.kt").writeText("package demo\n\nfun hello() = \"hello moon\"\n")
+        git(seed, "add", "src")
+        git(seed, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "wip(vps): checkpoint turn 3")
+        git(seed, "push", "-q", origin.path, "feat/core-job")
+        reply(call("finish", "summary" to "The earlier job had done it."))
+        reply(edit("\"hello moon\"", "\"hello world\""), call("finish", "summary" to "hello() now greets the world."))
+
+        val job = run(spec().copy(resumedFromJobId = "job-old", resumeHeadSha = git(seed, "rev-parse", "HEAD").trim()))
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(messages(requests[1]).last(), messages(requests[1]).last().contains("greets() FAILED"))
+        assertTrue(pushed("src/main/kotlin/demo/Hello.kt").orEmpty().contains("hello world"))
+        val builds = File(workspaces, "gradle.log").readLines()
+        assertEquals("both finishes ran the test that covers the change: $builds", 2, builds.count { it == ":test --tests *.HelloTest" })
+    }
+
+    @Test
     fun aStuckCheapModelHandsTheWorkOverAndNotItsConversation() {
         reply(edit("\"hello\"", "\"hello moon\""), call("run_shell", "command" to "./gradlew test"))
         repeat(7) { reply() } // one more than the core puts up with

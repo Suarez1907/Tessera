@@ -5245,6 +5245,13 @@ class VpsWheelJobRunner(
             )
         }
 
+        /** The commit without any work of this job. A resumed job has its earlier work in commits; that belongs to the change too. */
+        private fun commitBeforeJob(): String {
+            fun git(vararg args: String): String = tools.runCommand(listOf("git") + args).takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
+            val fork = if (spec.resumeHeadSha.isBlank() || baseCommitSha.isBlank()) "" else git("merge-base", baseCommitSha, TreeState.HEAD)
+            return fork.ifEmpty { git("rev-parse", TreeState.HEAD) }.ifEmpty { TreeState.HEAD }
+        }
+
         /** Runs the job on the core. Returns false when that could not be set up; the caller then takes the plain loop. */
         private suspend fun executeCore(): Boolean {
             val host: JobCoreHost
@@ -5253,9 +5260,9 @@ class VpsWheelJobRunner(
             var session: CoreSession
             try {
                 val gear = coreGear()
-                val start = tools.runCommand(listOf("git", "rev-parse", TreeState.HEAD)).output.trim()
+                val before = commitBeforeJob()
                 val fromBranches = coreSwarm(gear)
-                base = if (fromBranches.isBlank()) TreeState.HEAD else start
+                base = if (fromBranches.isBlank() && spec.resumeHeadSha.isBlank()) TreeState.HEAD else before
                 host = JobCoreHost(gear)
                 core = newCore(host, base)
                 session = core.newSession(fromBranches)
