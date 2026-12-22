@@ -515,7 +515,7 @@ internal class CoreToolbox(
                     CoreLoop.FINISH,
                     if (readOnly) "Call this with your full answer when you are done." else "Call this when every requirement is done and checked. Nothing else ends the job.",
                     listOf("summary"),
-                    "summary" to text(if (readOnly) "The full answer to the task" else "What you changed and how you checked it"),
+                    "summary" to text(if (readOnly) "The full answer to the task" else "What you changed, how you checked it, and what you left out"),
                 ),
             )
             return out

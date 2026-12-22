@@ -215,7 +215,7 @@ internal class WrapUpLayer(
         if (notes > 1) return "The tests pass on your latest edits. If no point of the task is open, call finish now: it runs the tests your change can affect by itself."
         val files = changed.take(MAX_FILES).joinToString(", ") + if (changed.size > MAX_FILES) " and ${changed.size - MAX_FILES} more" else ""
         return "The tests pass on your latest edits. Changed files: $files.\n${taskOf(session)}\n" +
-            "If a point is open, work on it next. If none is open, call finish in your next reply: it runs the tests of every module your change can affect " +
+            "If a point it spells out is open, work on it next; a topic it only names is none. If nothing is open, call finish in your next reply: it runs the tests of every module your change can affect " +
             "and sends you back with what fails. Throwaway tests, whole suites and another look at the diff before that only cost time."
     }
 
