@@ -4837,6 +4837,7 @@ class VpsLocalTools(
             timeoutMs: Long,
             timeoutLabel: String,
             maxOutputChars: Int,
+            keepTail: Boolean = false,
         ): CommandResult {
             val pb =
                 ProcessBuilder(args)
@@ -4848,7 +4849,8 @@ class VpsLocalTools(
             pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
             pb.environment().putAll(environment)
             val proc = pb.start()
-            val buf = StringBuilder()
+            // A build prints its errors last, so shell output that is too long loses its middle and not its end.
+            val buf = BoundedOutput(maxOutputChars, headShare = if (keepTail) 0.25 else 1.0)
             val reader =
                 Thread {
                     runCatching {
@@ -4857,10 +4859,7 @@ class VpsLocalTools(
                             while (true) {
                                 val n = r.read(tmp)
                                 if (n < 0) break
-                                synchronized(buf) {
-                                    val remaining = maxOutputChars - buf.length
-                                    if (remaining > 0) buf.append(tmp, 0, minOf(n, remaining))
-                                }
+                                synchronized(buf) { buf.append(tmp, n) }
                             }
                         }
                     }
@@ -4961,6 +4960,7 @@ class VpsLocalTools(
                         timeoutMs = timeoutMs,
                         timeoutLabel = "${timeoutSec}s",
                         maxOutputChars = OUTPUT_CAP * 4,
+                        keepTail = true,
                     )
                 }
             }

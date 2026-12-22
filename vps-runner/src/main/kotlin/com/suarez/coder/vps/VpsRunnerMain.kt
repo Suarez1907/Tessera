@@ -6,7 +6,12 @@ package com.suarez.coder.vps
  * Ortam değişkenleri:
  *  - `VPS_RUNNER_PORT` (varsayılan 8788)
  *  - `VPS_RUNNER_HOST` (varsayılan 127.0.0.1; dış erişim Caddy TLS üzerinden)
+ *  - `VPS_RUNNER_DATA_DIR` (varsayılan /opt/workspaces/tool-endpoints): iş geçmişi, kuyruk ve kayıtlar
+ *  - `VPS_RUNNER_WORKTREES_DIR` (varsayılan /opt/workspaces/worktrees)
  *  - `SANDBOX_TOKEN`     (zorunlu, en az 32 karakter; yoksa sunucu başlamaz)
+ *
+ * Aynı makinede ikinci bir örnek (ör. ölçüm için) kendi portunu ve bu iki dizini ayrı almalıdır: ortak dizinle açılan
+ * örnek, çalışan örneğin işlerini yarım kalmış sayıp yeniden başlatır.
  */
 fun main() {
     val port = System.getenv("VPS_RUNNER_PORT")?.toIntOrNull() ?: VpsHttpServer.DEFAULT_PORT
@@ -30,6 +35,9 @@ fun main() {
     val dataDir =
         System.getenv("VPS_RUNNER_DATA_DIR")?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
             ?: java.io.File("/opt/workspaces/tool-endpoints")
+    val worktreesDir =
+        System.getenv("VPS_RUNNER_WORKTREES_DIR")?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+            ?: java.io.File("/opt/workspaces/worktrees")
     val checkpointStore = com.suarez.coder.vps.checkpoint.JobCheckpointStore(java.io.File(dataDir, "job-checkpoints.json"))
     val server = VpsHttpServer(
         requestedPort = port,
@@ -39,10 +47,12 @@ fun main() {
         jobsToken = jobsToken,
         engine =
             VpsWheelJobRunner(
+                workspacesRoot = worktreesDir,
                 speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0",
                 explorationDuplicateReadBlock = System.getenv("TESSERA_BLOCK_DUPLICATE_READS") != "0",
                 checkpointStore = checkpointStore,
             ),
+        toolWorkspacesRoot = dataDir,
         enablePricingCatalogSync = true,
         jobStoreDir = java.io.File(dataDir, "job-history"),
         checkpointStore = checkpointStore,
