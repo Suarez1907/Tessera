@@ -1178,6 +1178,7 @@ class VpsWheelJobRunner(
                 if (!spec.evalOnly) tools.codeGraph.startIndexInBackground()
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
+                tools.networkClosed = spec.evalOnly && envProvider(EVAL_NETWORK_FLAG) != "1"
 
                 if (coreChosen && executeCore()) return
                 if (coreChosen || com.suarez.coder.vps.harness.MinimalCodingLoop.isEnabled(spec, envProvider)) {
@@ -5393,6 +5394,7 @@ class VpsWheelJobRunner(
         private suspend fun runHiddenEval(stopReason: String) {
             if (!spec.evalOnly || hiddenEvalEmitted) return
             hiddenEvalEmitted = true
+            tools.networkClosed = false // The agent is done, and the verify command is the operator's own.
             // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
             // Hidden tests arrive with the job and overwrite whatever the agent wrote at those paths.
             val hiddenWriteErrors = writeHiddenEvalFiles(tools, spec.evalFiles)
@@ -8479,6 +8481,8 @@ class VpsWheelJobRunner(
                 val query = a.optString("query")
                 if (query.isBlank()) {
                     "web_search: 'query' parametresi zorunludur"
+                } else if (tools.networkClosed) {
+                    VpsLocalTools.NO_NETWORK_NOTE
                 } else {
                     val maxResults = a.optInt("max_results", a.optInt("maxResults", 5)).coerceIn(1, 10)
                     VpsWebTools.webSearch(query, maxResults).render()
@@ -8489,6 +8493,8 @@ class VpsWheelJobRunner(
                 val url = a.optString("url")
                 if (url.isBlank()) {
                     "web_fetch: 'url' parametresi zorunludur"
+                } else if (tools.networkClosed) {
+                    VpsLocalTools.NO_NETWORK_NOTE
                 } else {
                     val maxChars = a.optInt("max_chars", a.optInt("maxChars", 8_000)).coerceIn(500, 64_000)
                     VpsWebTools.webFetch(url, maxChars).render()
@@ -8909,6 +8915,9 @@ class VpsWheelJobRunner(
             )
 
         const val DEFAULT_GRADLE_TASK = "testDebugUnitTest"
+
+        /** "1" lets commands of an evaluation job reach the network, for repositories whose tools download dependencies. */
+        const val EVAL_NETWORK_FLAG = "TESSERA_EVAL_NETWORK"
 
         /** Longest task text the planner and worker see (the app sends at most ~20k). */
         const val MAX_TASK_PROMPT_CHARS = 20_000

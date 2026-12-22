@@ -282,7 +282,7 @@ class CoreHarnessJobTest {
         reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "./gradlew test 2>&1 | tail -5"))
         reply(call("finish", "summary" to "hello() now greets the world."))
 
-        val job = run(spec(evalOnly = true))
+        val job = run(spec(evalOnly = true).copy(evalVerifyCommand = "echo \"proxy=[\$https_proxy]\"; ./gradlew test"))
 
         assertEquals(job.trace(), "completed", job.status)
         val done = JSONObject(job.events.last().data)
@@ -290,7 +290,9 @@ class CoreHarnessJobTest {
         assertEquals("completed", done.getString("stopReason"))
         assertEquals("hello() now greets the world.", done.getString("summary"))
         assertEquals("[\"src/main/kotlin/demo/Hello.kt\"]", done.getJSONArray("changedFiles").toString())
-        assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
+        val score = job.payloads("eval_result").single()
+        assertTrue(score.getBoolean("passed"))
+        assertTrue("the agent works without the network, the verify command has it", score.getString("output").contains("proxy=[${System.getenv("https_proxy").orEmpty()}]"))
         assertEquals(0, github.requestCount)
         assertEquals("only main exists on the remote", "main", git(origin, "branch", "--format=%(refname:short)").trim())
 

@@ -194,6 +194,19 @@ class VpsLocalTools(
     @Volatile
     var shellEnvironment: Map<String, String> = emptyMap()
 
+    /**
+     * True while the agent of an evaluation job works. Its answer is a commit of a public repository, and models do download
+     * it from there. Programs that a command starts (git, curl, pip, ...) then get a proxy that does not exist. Gradle does
+     * not read these variables, so builds still find their dependencies.
+     */
+    @Volatile
+    var networkClosed: Boolean = false
+
+    private fun commandEnvironment(): Map<String, String> = shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment()
+
+    /** Says why a command could not connect, so that the model does not look for the cause. */
+    private fun networkNote(output: String): String = if (networkClosed && NO_CONNECTION.containsMatchIn(output)) "\n$NO_NETWORK_NOTE" else ""
+
     /** Optional CodeGraph index for this worktree. Inert unless [com.suarez.coder.vps.codegraph.CodeGraphCli.startIndexInBackground] runs. */
     val codeGraph: com.suarez.coder.vps.codegraph.CodeGraphCli by lazy {
         com.suarez.coder.vps.codegraph.CodeGraphCli.create(root, envProvider)
@@ -1251,7 +1264,7 @@ class VpsLocalTools(
         // Temp files go to the worktree, because `/tmp` is outside it and the path guard rejects it. Added last, so no
         // extra environment entry can point the temp variables elsewhere.
         val fingerprintBefore = workspaceFingerprint()
-        val raw = shellRunner.run(cmd, root, timeout, shellEnvironment + shellTmpEnvironment())
+        val raw = shellRunner.run(cmd, root, timeout, commandEnvironment())
         lastShellChangedWorkspace = fingerprintBefore != workspaceFingerprint()
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
@@ -1267,7 +1280,7 @@ class VpsLocalTools(
         rtkShellCalls.incrementAndGet()
         val capped = capCombinedOutput(compressed.output)
         val hint = if (raw.exitCode == 126) shellExit126Hint(root.canonicalFile.path) else ""
-        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped")
+        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped${networkNote(raw.output)}")
     }
 
     /**
@@ -1281,9 +1294,9 @@ class VpsLocalTools(
         val timeout = timeoutSec.coerceIn(5, 900)
         // Two Gradle builds at once would compile everything twice.
         if (GRADLE_CALL.containsMatchIn(command)) gradlePrewarm?.awaitFinished()
-        val raw = shellRunner.run(command, root, timeout, shellEnvironment + shellTmpEnvironment())
+        val raw = shellRunner.run(command, root, timeout, commandEnvironment())
         val redacted = redactShellOutput(raw.output, configuredSecrets())
-        return CommandResult(raw.exitCode, redacted)
+        return CommandResult(raw.exitCode, redacted + networkNote(raw.output))
     }
 
     /** True when the last `run_shell` call changed the worktree (git status / file stat fingerprint differs). */
@@ -4872,6 +4885,16 @@ class VpsLocalTools(
                 }
             }
         }
+
+        /** What a tool answers when a job with [networkClosed] asks for the network. */
+        const val NO_NETWORK_NOTE = "[This job runs without network access. Work with what is in the repository.]"
+
+        /** Nothing listens on port 9, so every connection fails at once. */
+        private const val NO_PROXY_THERE = "http://127.0.0.1:9"
+        private val NO_NETWORK =
+            listOf("http_proxy", "https_proxy", "all_proxy").flatMap { listOf(it, it.uppercase()) }.associateWith { NO_PROXY_THERE } +
+                listOf("no_proxy", "NO_PROXY").associateWith { "localhost,127.0.0.1,::1" } + ("GIT_SSH_COMMAND" to "false")
+        private val NO_CONNECTION = Regex("""127\.0\.0\.1(?::| port )9\b|urlopen error|ProxyError|Could not read from remote repository""")
 
         private const val TREE_KILL_WAIT_MS = 2_000L
         private val NO_INPUT = File("/dev/null")
