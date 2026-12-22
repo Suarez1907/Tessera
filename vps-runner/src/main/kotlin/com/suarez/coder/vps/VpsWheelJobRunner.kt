@@ -5035,6 +5035,7 @@ class VpsWheelJobRunner(
 
             /** Claude's cache of the conversation holds for one effort only, and a thought of its own that was cut off cannot go back. */
             private val isClaude: Boolean get() = ClaudeMessagesClient.serves(worker.baseUrl, worker.model)
+            private val isConverse: Boolean get() = BedrockConverseClient.isConverseBinding(worker.provider, worker.model, worker.baseUrl)
 
             /** One model call. A model that fails hands over to the job's other models; a busy one is waited for. */
             private suspend fun call(
@@ -5064,7 +5065,7 @@ class VpsWheelJobRunner(
                             customTools = toolDefinitions,
                             allowEmptyResponse = true,
                             repairToolArgs = true,
-                            maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
+                            maxOutputTokens = if (isConverse) CORE_MAX_CONVERSE_TOKENS else CORE_MAX_OUTPUT_TOKENS,
                             streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
                             live = ctx.live.takeIf { branch == null && toolDefinitions != null },
                         )
@@ -9254,6 +9255,12 @@ class VpsWheelJobRunner(
 
         /** Reasoning counts as output, so the core gets room for a long file plus the thinking before it. */
         private const val CORE_MAX_OUTPUT_TOKENS = 16_384
+
+        /**
+         * On Bedrock nobody sees how long the model thinks until its answer is there. Asked for three new modules, Ergo thought for
+         * up to 25,600 tokens in one go; cut at 16,384 it began anew twice and lost 80 seconds. Only written tokens are paid for.
+         */
+        private const val CORE_MAX_CONVERSE_TOKENS = 49_152
 
         /** One plan in two ended without a word at 16,384 tokens: the model had thought that long. */
         private const val CORE_ARCHITECT_MAX_OUTPUT_TOKENS = 49_152

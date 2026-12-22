@@ -56,6 +56,32 @@ class CoreHarnessJobTest : CoreJobTestBase() {
     }
 
     @Test
+    fun aBedrockModelGetsRoomForALongThoughtBecauseNobodySeesItThink() {
+        fun converse(vararg calls: JSONObject) {
+            val content = JSONArray().put(JSONObject().put("reasoningContent", JSONObject().put("redactedContent", "c2VhbGVk")))
+            for (call in calls) {
+                val function = call.getJSONObject("function")
+                content.put(JSONObject().put("toolUse", JSONObject().put("toolUseId", call.getString("id")).put("name", function.getString("name")).put("input", JSONObject(function.getString("arguments")))))
+            }
+            replies += {
+                JSONObject()
+                    .put("output", JSONObject().put("message", JSONObject().put("role", "assistant").put("content", content)))
+                    .put("stopReason", "tool_use")
+                    .put("usage", JSONObject().put("inputTokens", 1_000).put("outputTokens", 25_000))
+            }
+        }
+        converse(edit("\"hello\"", "\"hello world\""))
+        converse(call("finish", "summary" to "hello() now greets the world."))
+        val ergo = VpsModelBinding("worker", "bedrock", "us.amazon.ergo-1.0", llm.url("/openai/v1").toString(), "sk-test-key-123456")
+
+        val job = run(spec(ergo, evalOnly = true))
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(listOf(49_152, 49_152), requests.map { it.getJSONObject("inferenceConfig").getInt("maxTokens") })
+        assertTrue("its sealed thought goes back", requests[1].toString().contains("c2VhbGVk"))
+    }
+
+    @Test
     fun aProviderThatIsDownForMinutesDoesNotCostTheWork() {
         reply(edit("\"hello\"", "\"hello world\""))
         repeat(9) { replies += { JSONObject().put(STATUS, 503) } }
