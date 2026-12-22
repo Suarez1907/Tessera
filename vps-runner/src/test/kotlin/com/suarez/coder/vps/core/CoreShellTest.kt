@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.vps.VpsLocalTools
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -138,6 +139,15 @@ class CoreShellTest {
         assertEquals(126, shell.run("git push origin main", null).exitCode)
         assertEquals(126, shell.run("sudo ls", null).exitCode)
         assertEquals(126, shell.run("cat /etc/passwd", null).exitCode)
+    }
+
+    @Test
+    fun aCommandThatReadsItsInputDoesNotWaitForOne() {
+        repo.write("a.kt", "fun merge() = 1\n")
+        assertTrue(shell.run("cat; echo done", 5).text.endsWith("\ndone"))
+        if (VpsLocalTools.RIPGREP_AVAILABLE) {
+            assertTrue("rg without a path searches the files", shell.run("rg -n merge | head -5", 5).text.contains("a.kt:1:fun merge()"))
+        }
     }
 
     @Test

@@ -4837,6 +4837,7 @@ class VpsLocalTools(
         }
 
         private const val TREE_KILL_WAIT_MS = 2_000L
+        private val NO_INPUT = File("/dev/null")
 
         private fun runProcessWithTimeout(
             args: List<String>,
@@ -4851,6 +4852,8 @@ class VpsLocalTools(
                 ProcessBuilder(args)
                     .directory(workdir)
                     .redirectErrorStream(true)
+            // Nobody types into a command. With an open pipe `rg pattern` reads that instead of the files, and waits for its timeout.
+            if (NO_INPUT.exists()) pb.redirectInput(NO_INPUT)
             // The server's own secrets (SANDBOX_TOKEN, GITHUB_TOKEN, provider keys) are not inherited: a prompt-injected
             // build script or shell command cannot read them. What a command needs is passed in [environment].
             pb.environment().keys.removeAll { isSecretEnvName(it) }
