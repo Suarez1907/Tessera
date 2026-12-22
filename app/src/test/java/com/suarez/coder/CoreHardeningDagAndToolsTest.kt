@@ -154,7 +154,7 @@ class CoreHardeningDagAndToolsTest {
                 maxSubtaskAutoRetries = 2
                 executionBackend = "github"
                 executionMode = com.suarez.coder.execution.ExecutionMode.VPS_PERSISTENT
-                sandboxUrl = "https://vps.invalid"
+                sandboxUrl = world.url() + "/no-vps" // Answers 404 at once. An unknown host is tried four times.
             }
 
             val agent = Agent(settings, tmp.newFolder("dag-wd-3m"))

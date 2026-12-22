@@ -533,7 +533,7 @@ class CiRepairAndDraftPrTest {
             world.fallback = { FakeWorld.reply("PASS") }
             val agent = agent(world).apply {
                 settings.executionMode = ExecutionMode.VPS_PERSISTENT
-                settings.sandboxUrl = "https://vps.invalid"
+                settings.sandboxUrl = world.url() + "/no-vps" // Answers 404 at once. An unknown host is tried four times.
             }
             val plan = OrchestratorPlan(
                 mode = OrchestratorMode.CONTRACT_DAG,

@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -101,7 +102,7 @@ class ExecutionModesAndPersistentRunnerTest {
     }
 
     @Test
-    fun executionModeResolver_vpsPersistent_checks3sHealth_wakesAndFallsBackCleanly() = runBlocking {
+    fun executionModeResolver_vpsPersistent_checks3sHealth_wakesAndFallsBackCleanly() = runTest {
         // Case A: Initial 3s health fails -> wakeUrl wakes VPS + updates URL -> stays VPS_PERSISTENT
         val seenCalls = mutableListOf<Pair<String, Long>>()
         var healthCount = 0
