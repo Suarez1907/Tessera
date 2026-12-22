@@ -20,7 +20,12 @@ internal class MapLayer(
     }
 }
 
-/** Checks files, declarations and signatures the task spells out before the job may finish. */
+/**
+ * Keeps the job to what the task spells out: files, declarations and signatures are checked before it may finish, and
+ * topics the task only names are left alone. Titles like "pricing, bridge hardening and atomic stores" sent the measured
+ * jobs searching the code for work to invent. The rule stands right behind the task, because Ergo passed over it in the
+ * system message.
+ */
 internal class ContractLayer(
     private val contract: TaskContract,
     private val root: File,
@@ -29,6 +34,14 @@ internal class ContractLayer(
     override val id = "contract"
     override val cost = LayerCost.FREE
     private var asked: List<String> = emptyList()
+
+    override fun taskNote(task: String): String =
+        if (contract.declarations.isEmpty() && contract.assertions.isEmpty()) {
+            ""
+        } else {
+            "What counts is what the task spells out: its tests, assertions and declarations, and the behaviour its sentences describe. " +
+                "A topic it only names, such as a word in its title, gets no search and no change; say in the finish summary that you left it out."
+        }
 
     override suspend fun onFinish(
         session: CoreSession,
@@ -268,7 +281,8 @@ internal class LandingLayer(
 /**
  * Speaks up when reply after reply only reads. On a task with many parts a model likes to read for all of them before it
  * changes anything, and then the money runs out, or the long history is shortened, before the first edit. It names what
- * the task spells out as the place to start. It never stops the job and never forbids a read.
+ * the task spells out as the place to start, and speaks up earlier when there is such a thing. It never stops the job and
+ * never forbids a read.
  */
 internal class StartLayer(
     private val contract: TaskContract,
@@ -278,22 +292,23 @@ internal class StartLayer(
     override val cost = LayerCost.FREE
     private var editSeq = 0
     private var changedAt = 0
-    private var noteAt = FIRST_NOTE
+    private var noteAt = EARLY_NOTE
     private var notes = 0
 
     override suspend fun afterTurn(session: CoreSession): String {
         if (session.work.editSeq != editSeq) {
             editSeq = session.work.editSeq
             changedAt = session.turns
-            noteAt = FIRST_NOTE
+            noteAt = EARLY_NOTE
         }
         val reading = session.turns - changedAt
         // After a green test the question is whether to finish, and that is asked elsewhere.
         if (reading < noteAt || notes >= MAX_NOTES || session.work.green || session.advisedAtTurn == session.turns) return ""
+        val open = contract.notYetThere(root)
+        if (open.isEmpty() && reading < FIRST_NOTE) return ""
         noteAt = reading + NEXT_NOTE
         notes++
         session.advisedAtTurn = session.turns
-        val open = contract.notYetThere(root)
         val start =
             if (open.isEmpty()) {
                 "Take the part you know enough about, first of all the one the task's tests check: make its edits in your next reply and test them."
@@ -305,6 +320,7 @@ internal class StartLayer(
 
     companion object {
         private const val MAX_NAMED = 3
+        private const val EARLY_NOTE = 8
         private const val FIRST_NOTE = 12
         private const val NEXT_NOTE = 8
         private const val MAX_NOTES = 5

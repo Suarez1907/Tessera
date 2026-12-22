@@ -296,9 +296,11 @@ class CoreLayersTest {
             val task = "Do it.\n```kotlin\n// core/src/main/kotlin/a/Price.kt\nfun discounted(price: Int): Int\n// core/src/main/kotlin/a/Tax.kt\nclass Tax\n```"
             val layer = StartLayer(TaskContract.extract(task), repo.root)
             val session = repo.session()
-            session.turns = 12
+            session.turns = 7
+            assertEquals("", layer.afterTurn(session))
+            session.turns = 8
             val note = layer.afterTurn(session)
-            assertTrue(note, note.contains("The task spells out core/src/main/kotlin/a/Tax.kt, discounted in core/src/main/kotlin/a/Price.kt, and that is not in the code yet."))
+            assertTrue(note, note.startsWith("You have looked around for 8 replies") && note.contains("The task spells out core/src/main/kotlin/a/Tax.kt, discounted in core/src/main/kotlin/a/Price.kt, and that is not in the code yet."))
         }
 
     @Test
@@ -346,6 +348,8 @@ class CoreLayersTest {
             edit(session, "good")
             assertTrue(layer.onFinish(session, "done").single().contains("total (core/src/main/kotlin/a/Price.kt)"))
             assertEquals(0, layer.onFinish(session, "done").size)
+            assertTrue(layer.taskNote("").contains("A topic it only names"))
+            assertEquals("a task in plain words may be read broadly", "", ContractLayer(TaskContract.extract("Make the start faster."), repo.root, repo.toolbox).taskNote(""))
         }
 
     @Test
