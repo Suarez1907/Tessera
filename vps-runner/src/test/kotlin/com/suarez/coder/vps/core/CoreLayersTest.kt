@@ -251,6 +251,28 @@ class CoreLayersTest {
         }
 
     @Test
+    fun aWholeAndroidSuiteRunsOnlyWhenTheModelInsists() =
+        runBlocking {
+            repo.gradlew("exit 0")
+            repo.write("app/build.gradle.kts", "plugins { id(\"com.android.application\") }\n")
+            repo.write("app/src/main/kotlin/a/Screen.kt", "package a\n\nclass Screen\n")
+            for (n in 1..12) repo.write("app/src/test/kotlin/a/Part${n}Test.kt", "package a\n\nclass Part${n}Test {\n    @Test\n    fun t() = ${if (n == 5) "Screen()" else "1"}\n}\n")
+            repo.commit()
+            val command = "./gradlew :app:testDebugUnitTest 2>&1 | tail -40"
+
+            fun layer(task: String) = SuiteLayer(task, repo.toolbox, AffectedTests(repo.root) { repo.tools.runCommand(it).output }, ScriptedHost())
+            val layer = layer("Change the screen.")
+            val session = repo.session()
+            assertEquals("nothing is changed yet", null, layer.onCommand(command, session))
+            repo.call(session, "write_file", "path" to "app/src/main/kotlin/a/Screen.kt", "content" to "package a\n\nclass Screen(val x: Int = 1)\n")
+            val swap = layer.onCommand(command, session)!!
+            assertEquals("./gradlew :app:testDebugUnitTest --tests '*.Part5Test' 2>&1 | tail -40", swap.command)
+            assertTrue(swap.note, swap.note.startsWith("Of :app only the tests that mention what you changed ran: Part5Test."))
+            assertEquals("it insists", null, layer.onCommand("./gradlew :app:testDebugUnitTest 2>&1 | tail -20", session))
+            assertEquals("the task asks for it", null, layer("Run ./gradlew :core:test :app:testDebugUnitTest at the end.").onCommand(command, session))
+        }
+
+    @Test
     fun startSpeaksWhenTheModelOnlyReads() =
         runBlocking {
             val layer = StartLayer()

@@ -55,9 +55,31 @@ class AffectedTestsTest {
 
     @Test
     fun compilesUsersWhenADeclarationChanged() {
+        repo.write("app/src/main/kotlin/a/Screen.kt", "package a\n\nclass Screen(val price: Price)\n")
+        repo.commit()
         repo.write("core/src/main/kotlin/a/Price.kt", "package a\n\nclass Price(val cents: Long) {\n    fun euros(): Int = 1\n}\n")
         val plan = affected.plan(repo.toolbox.changedPaths())!!
         assertEquals("./gradlew :core:test --tests '*.PriceTest' :server:test --tests '*.InvoiceTest' :app:compileDebugUnitTestKotlin", plan.commandFor(emptyList()))
+    }
+
+    /** Measured: a changed local variable of an object in :core had the whole Android app compiled, which took minutes. */
+    @Test
+    fun usersAreCompiledOnlyWhenTheyCallWhatChanged() {
+        repo.write("app/src/main/kotlin/a/Screen.kt", "package a\n\nclass Screen {\n    val euros = Price(1).euros()\n}\n")
+        repo.write("core/src/main/kotlin/a/Rates.kt", "package a\n\nobject Rates {\n    fun rate(day: Int): Int {\n        var sum = 1\n        return sum\n    }\n\n    fun tax(): Int = 1\n}\n")
+        repo.commit()
+
+        fun commandAfter(text: String): String {
+            repo.write("core/src/main/kotlin/a/Rates.kt", text)
+            return affected.plan(listOf("core/src/main/kotlin/a/Rates.kt"))!!.commandFor(emptyList())!!
+        }
+        val before = repo.read("core/src/main/kotlin/a/Rates.kt")
+        assertEquals("a local variable", "./gradlew :core:testClasses", commandAfter(before.replace("var sum = 1", "var sum = 2")))
+        assertEquals("a function the app does not call", "./gradlew :core:testClasses", commandAfter(before.replace("day: Int", "day: Long")))
+        repo.write("app/src/main/kotlin/a/Screen.kt", "package a\n\nclass Screen {\n    val rate = Rates.rate(1)\n}\n")
+        assertEquals("./gradlew :core:testClasses :app:compileDebugUnitTestKotlin", commandAfter(before.replace("day: Int", "day: Long")))
+        assertEquals("its body only", "./gradlew :core:testClasses", commandAfter(before.replace("return sum", "return sum + 1")))
+        assertEquals("a function that is gone", "./gradlew :core:testClasses :app:compileDebugUnitTestKotlin", commandAfter(before.replace("fun rate", "fun rates")))
     }
 
     @Test
@@ -92,6 +114,28 @@ class AffectedTestsTest {
         val classes = Regex("""\*\.(\w+)""").findAll(command).map { it.groupValues[1] }.toList()
         assertEquals("Android tests start slowly, so there are few of them", 8, classes.size)
         assertTrue(command, "ModelTest" in classes && "Screen28Test" in classes)
+    }
+
+    @Test
+    fun aWholeAndroidSuiteIsCutToTheTestsThatMentionTheChange() {
+        for (n in 1..12) repo.write("app/src/test/kotlin/a/Screen${n}Test.kt", test("Screen${n}Test", if (n in 3..4) "Price(1)" else "Unrelated()"))
+        repo.commit()
+        val changed = listOf("core/src/main/kotlin/a/Price.kt")
+        val cut = affected.withoutWholeAndroidSuites("cd . && ./gradlew :core:test :app:testDebugUnitTest --console=plain 2>&1 | tail -60", changed)!!
+        assertEquals("cd . && ./gradlew :core:test :app:testDebugUnitTest --tests '*.Screen3Test' --tests '*.Screen4Test' --console=plain 2>&1 | tail -60", cut.command)
+        assertEquals(mapOf(":app" to listOf("Screen3Test", "Screen4Test")), cut.testClasses)
+
+        assertEquals("./gradlew :app:compileDebugUnitTestKotlin", affected.withoutWholeAndroidSuites("./gradlew :app:test", listOf("core/src/main/kotlin/a/Unknown.kt"))!!.command)
+        for (command in listOf("./gradlew :core:test", "./gradlew :app:testDebugUnitTest --tests '*Screen1Test'", "./gradlew :app:assembleDebug", "rg testDebugUnitTest")) {
+            assertNull(command, affected.withoutWholeAndroidSuites(command, changed))
+        }
+        assertNull("nothing is changed yet", affected.withoutWholeAndroidSuites("./gradlew :app:testDebugUnitTest", emptyList()))
+    }
+
+    @Test
+    fun aSmallAndroidSuiteRunsWhole() {
+        repo.write("app/src/test/kotlin/a/ScreenTest.kt", test("ScreenTest", "Unrelated()"))
+        assertNull(affected.withoutWholeAndroidSuites("./gradlew :app:testDebugUnitTest", listOf("core/src/main/kotlin/a/Price.kt")))
     }
 
     @Test

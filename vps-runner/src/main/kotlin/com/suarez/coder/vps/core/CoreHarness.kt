@@ -41,6 +41,7 @@ internal class CoreHarness(
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
             val contract = TaskContract.extract(setup.task)
+            add(SuiteLayer(setup.task, toolbox, affected, host))
             add(WrapUpLayer(contract, worktreeRoot, toolbox))
             add(ContractLayer(contract, worktreeRoot, toolbox))
             add(VerifyLayer(toolbox, affected, host))

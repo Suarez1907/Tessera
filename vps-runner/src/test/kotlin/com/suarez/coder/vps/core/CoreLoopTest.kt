@@ -201,6 +201,26 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aLayerCanRunAnotherCommandAndSaysSo() {
+        val layer =
+            object : CoreLayer {
+                override val id = "swap"
+                override val cost = LayerCost.FREE
+
+                override suspend fun onCommand(
+                    command: String,
+                    session: CoreSession,
+                ) = if (command == "echo all") CommandSwap("echo some", "Only some ran.") else null
+            }
+        val host = ScriptedHost(reply(call("run_shell", "command" to "echo all"), call("run_shell", "command" to "echo other")), reply(call("finish", "summary" to "ok")))
+        run(host, layers = listOf(layer))
+        val seen = host.requests.last().joinToString("\n")
+        assertTrue(seen, Regex("""exit=0 [^"]*some\\n\[harness] Only some ran\.""").containsMatchIn(seen))
+        assertTrue("the call itself stays as the model sent it", seen.contains("echo all"))
+        assertTrue(seen, Regex("""exit=0 [^"]*other"""").containsMatchIn(seen))
+    }
+
+    @Test
     fun theLastEditItsTestAndTheFinishFitIntoOneReply() {
         repo.gradlew("grep -q three a.txt")
         val step = { old: String, new: String ->

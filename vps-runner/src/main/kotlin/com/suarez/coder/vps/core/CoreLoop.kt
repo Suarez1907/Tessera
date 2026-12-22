@@ -113,10 +113,11 @@ internal class CoreLoop(
                         "SKIPPED: the edit of $editBefore in this reply failed, so this check would test the old code. Fix the edit first."
                     else -> {
                         val checks = session.work.checks.size
-                        val outcome = toolbox.execute(call, session)
+                        val swap = swapFor(session, call)
+                        val outcome = toolbox.execute(if (swap == null) call else CoreToolCall(call.id, call.name, JSONObject(call.args.toString()).put("command", swap.command)), session)
                         if (outcome.failedEditPath != null) failedEdit = outcome.failedEditPath
                         if (session.work.checks.size > checks) failedCheck = session.work.lastCheck?.passed == false
-                        outcome.text
+                        if (swap == null) outcome.text else "${outcome.text}\n[harness] ${swap.note}"
                     }
                 }
             emitToolResult(session, call, text, startedNs)
@@ -139,6 +140,15 @@ internal class CoreLoop(
         }
         session.messages += results
         return accepted
+    }
+
+    private suspend fun swapFor(
+        session: CoreSession,
+        call: CoreToolCall,
+    ): CommandSwap? {
+        if (call.name != "run_shell") return null
+        val command = call.args.optString("command")
+        return layers.firstNotNullOfOrNull { layer -> guarded(session, layer, null) { layer.onCommand(command, session) } }
     }
 
     /** Asks the layers whether the job may end. Null accepts the finish. */

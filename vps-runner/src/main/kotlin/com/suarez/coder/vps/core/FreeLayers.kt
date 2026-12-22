@@ -144,6 +144,48 @@ internal class VerifyLayer(
 }
 
 /**
+ * Cuts a whole Android test suite down to the tests that can see the change. Models like to end a job with every suite of
+ * the repository, although `finish` runs the tests that matter. In the measured jobs the Android one took 5 to 15 minutes
+ * and found nothing. Nothing is forbidden: the same command sent again runs as it is.
+ */
+internal class SuiteLayer(
+    task: String,
+    private val toolbox: CoreToolbox,
+    private val affected: AffectedTests,
+    private val host: CoreHost,
+) : CoreLayer {
+    override val id = "suite"
+    override val cost = LayerCost.FREE
+    private var runWhole = ASKED_FOR.containsMatchIn(task)
+    private var lastCut: Pair<Set<String>, Int>? = null
+
+    override suspend fun onCommand(
+        command: String,
+        session: CoreSession,
+    ): CommandSwap? {
+        if (runWhole) return null
+        val cut = affected.withoutWholeAndroidSuites(command, toolbox.changedPaths()) ?: return null
+        val asked = cut.testClasses.keys to session.work.editSeq
+        if (asked == lastCut) {
+            runWhole = true
+            return null
+        }
+        lastCut = asked
+        host.emit("status", JSONObject().put("message", "Android test takımının tümü yerine değişikliği gören testler koşuluyor: ${cut.command.take(240)}"))
+        val ran =
+            cut.testClasses.entries.joinToString(" ") { (module, classes) ->
+                if (classes.isEmpty()) "No test in $module mentions what you changed, so its tests were only compiled." else "Of $module only the tests that mention what you changed ran: ${classes.joinToString(", ")}."
+            }
+        return CommandSwap(cut.command, "$ran The whole suite takes many minutes. Send the same command again if you need all of it.")
+    }
+
+    companion object {
+        /** The task itself asks for the whole suite. */
+        private val ASKED_FOR = Regex("""gradlew?\b(?![^\n]*--tests)[^\n]*UnitTest\b""")
+    }
+}
+
+/**
  * Shows the task again once the tests pass on the latest edits, and asks for the finish. In the first measured pack 70% of
  * a job's time went by after its first green test, mostly in throwaway tests, whole suites and diffs read once more, which
  * `finish` makes needless.

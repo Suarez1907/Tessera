@@ -32,6 +32,9 @@ internal class TaskMap(
 
         val places = LinkedHashMap<String, MutableList<Pair<Name, Int>>>()
         contract.files.filter { File(root, it).isFile }.forEach { places[it] = ArrayList() }
+        // `Main` can be a file that declares no `Main`.
+        val byFileName = listed.filter(SourceOutline::isCode).groupBy { it.substringAfterLast('/').substringBeforeLast('.') }
+        names.values.filter { it.declared.isEmpty() }.mapNotNull { byFileName[it.text]?.singleOrNull() }.forEach { places.getOrPut(it) { ArrayList() } }
         val certain = names.values.filter { it.declared.size == 1 }.flatMapTo(HashSet()) { it.declared.keys } + places.keys
         for (name in names.values) {
             for (path in homesOf(name, certain)) name.declared.getValue(path).mapTo(places.getOrPut(path) { ArrayList() }) { name to it }
@@ -42,7 +45,7 @@ internal class TaskMap(
         val newFiles = contract.files.filterNot { File(root, it).exists() }
         val unknown =
             names.values
-                .filter { it.spelledOut && it.declared.isEmpty() && it.used.isEmpty() && (it.text in asked || it.text[0].isUpperCase()) && !it.text.endsWith("Test") }
+                .filter { it.spelledOut && it.declared.isEmpty() && it.used.isEmpty() && it.text !in byFileName && (it.text in asked || it.text[0].isUpperCase()) && !it.text.endsWith("Test") }
                 .map { it.text }
         if (blocks.isEmpty() && newFiles.isEmpty()) return ""
         return buildString {

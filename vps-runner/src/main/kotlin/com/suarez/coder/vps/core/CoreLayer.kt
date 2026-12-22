@@ -28,6 +28,12 @@ internal interface CoreLayer {
     /** Runs before every model call. */
     suspend fun beforeCall(session: CoreSession) {}
 
+    /** Runs before a shell command of the model. A [CommandSwap] runs another command in its place, and the model is told so. */
+    suspend fun onCommand(
+        command: String,
+        session: CoreSession,
+    ): CommandSwap? = null
+
     /** Runs after the tool results of a turn. A non-blank note is appended to the newest result. */
     suspend fun afterTurn(session: CoreSession): String = ""
 
@@ -44,6 +50,12 @@ internal interface CoreLayer {
     ) {
     }
 }
+
+/** [command] runs in place of the one the model sent; [note] stands under its result. */
+internal data class CommandSwap(
+    val command: String,
+    val note: String,
+)
 
 /** Reads the switch of each layer: per-job override, then environment, then the default for the worker's price tier. */
 internal class LayerSwitches(

@@ -38,6 +38,8 @@ internal object BuildCommands {
     private val GRADLE_BUILD_TASK = Regex("""^(?:.*:)?(?:compile\w*|assemble\w*|classes|testClasses|jar|installDist|lint\w*|detekt\w*|ktlint\w*Check\w*|ktlintCheck|kapt\w*|ksp\w*|package\w*|bundle\w*)$""")
     private val GRADLE_VALUE_OPTIONS = setOf("--tests", "-x", "--exclude-task", "-p", "--project-dir", "-I", "--init-script", "-g", "--gradle-user-home", "-c", "-b", "--max-workers")
 
+    private val WORD = Regex("""\S+""")
+
     enum class Kind { TEST, BUILD }
 
     /** What [command] (one simple command) checks, or null when it is no build or test. */
@@ -103,6 +105,16 @@ internal object BuildCommands {
 
     /** The builds and tests in a whole shell line, in order. */
     fun checksIn(command: String): List<Part> = parts(command).filter { kindOf(it.text) != null }
+
+    /** The words of a shell line that name a Gradle test task which runs without `--tests`, last one first. */
+    fun wholeGradleSuites(command: String): List<Part> =
+        checksIn(command).filter { GRADLE.containsMatchIn(it.text) }.flatMap { part ->
+            val words = WORD.findAll(part.text).toList()
+            val tasks = words.indices.filter { GRADLE_TEST_TASK.matches(words[it].value) && words.getOrNull(it - 1)?.value !in GRADLE_VALUE_OPTIONS }
+            tasks.filter { at -> words.drop(at + 1).takeWhile { !GRADLE_TEST_TASK.matches(it.value) }.none { it.value.startsWith("--tests") } }
+                .map { words[it] }
+                .map { Part(part.start + it.range.first, part.start + it.range.last + 1, it.value, part.piped) }
+        }.sortedByDescending { it.start }
 
     /** The strongest kind among the checks of a shell line: a test run says more than a compile. */
     fun kindOfLine(command: String): Kind? = checksIn(command).mapNotNull { kindOf(it.text) }.minOrNull()

@@ -129,23 +129,62 @@ internal class AffectedTests(
             if (names.isEmpty()) continue
             found += testsMentioning(module, names)
             if (found.size > module.maxTestClasses) closest[module] = own + changedNames(main).let { if (it.isEmpty()) emptyList() else testsMentioning(module, it) }
-            val declarationsChanged = changesDeclarations(main)
+            val rewritten = rewrittenDeclarations(main)
             for (user in modules.filter { it != module && it.buildText.contains("project(\"${module.path}\")") }) {
                 // Building an Android app takes minutes, so it is compiled only when code it calls may have changed.
                 val there = if (user.android) emptyList() else testsMentioning(user, names)
                 if (there.isNotEmpty()) classes.getOrPut(user) { LinkedHashSet() } += there
-                if (declarationsChanged) compileOnly += user
+                if (rewritten.isNotEmpty() && filesMentioning(listOf(user.dir.resolve("src")), rewritten).isNotEmpty()) compileOnly += user
             }
         }
         val steps =
             classes.map { (module, found) ->
-                // Dozens of tests mention a central class. The ones for the changed file and the changed functions come first.
-                val near = closest[module].orEmpty()
-                val ranked = found.sortedByDescending { name -> (if (namesMatch(name, byModule[module].orEmpty())) 2 else 0) + (if (name in near) 1 else 0) }
-                if (found.isEmpty()) Step(module.compileTask) else Step(module.testTask, ranked.take(module.maxTestClasses).sorted())
+                val first = ranked(found, byModule[module].orEmpty(), closest[module].orEmpty())
+                if (found.isEmpty()) Step(module.compileTask) else Step(module.testTask, first.take(module.maxTestClasses).sorted())
             } + compileOnly.filter { classes[it].isNullOrEmpty() }.map { Step(it.compileTask) }
         return Plan(gradle.command, steps)
     }
+
+    /** A test command that runs [testClasses] of an Android module (by module path) and not its whole suite. */
+    data class Cut(
+        val command: String,
+        val testClasses: Map<String, List<String>>,
+    )
+
+    /**
+     * [command] with every whole Android test suite in it cut down to the tests that mention what the [changed] files
+     * declare, or to compiling them when there are none. Null when there is nothing to cut. Such a suite takes 5 to 15
+     * minutes; the suites of other modules are left alone, because they take seconds.
+     */
+    fun withoutWholeAndroidSuites(
+        command: String,
+        changed: List<String>,
+    ): Cut? {
+        val suites = BuildCommands.wholeGradleSuites(command).ifEmpty { return null }
+        val sources = changed.filter { it.contains("src/") && it.substringAfterLast('.') !in TEXT_ONLY }.ifEmpty { return null }
+        val android = gradleModules((gradle() ?: return null).root).filter { it.android }
+        val names = sources.filterNot(::isTestPath).flatMap(::namesOf).distinct()
+        val chosen = LinkedHashMap<String, List<String>>()
+        var cut = command
+        for (word in suites) {
+            val module = android.firstOrNull { word.text.substringBeforeLast(':', "") == it.path && word.text.substringAfterLast(':') in ANDROID_SUITES } ?: continue
+            val own = sources.filter { isTestPath(it) && File(root, it).startsWith(module.dir) }.flatMap(::testClassesIn)
+            val found = (own + if (names.isEmpty()) emptyList() else testsMentioning(module, names)).distinct()
+            val all = module.dir.resolve("src").walkTopDown().count { it.isFile && isTestPath(it.relativeTo(root).path) && it.nameWithoutExtension.endsWith("Test") }
+            if (all <= module.maxTestClasses) continue
+            val picked = ranked(found, sources, own).take(module.maxTestClasses).sorted()
+            chosen[module.path] = picked
+            cut = cut.replaceRange(word.start, word.end, if (picked.isEmpty()) module.compileTask else module.testTask + picked.joinToString("") { " --tests '*.$it'" })
+        }
+        return if (chosen.isEmpty()) null else Cut(cut, chosen)
+    }
+
+    /** Dozens of tests mention a central class. Those named like a file in [files] come first, then those in [near]. */
+    private fun ranked(
+        testClasses: Collection<String>,
+        files: List<String>,
+        near: Collection<String>,
+    ): List<String> = testClasses.sortedByDescending { name -> (if (namesMatch(name, files)) 2 else 0) + (if (name in near) 1 else 0) }
 
     private fun namesOf(path: String): List<String> {
         val file = File(root, path)
@@ -158,10 +197,18 @@ internal class AffectedTests(
         module: Module,
         names: List<String>,
     ): List<String> {
-        val dirs = module.dir.resolve("src").listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("test") }.map { it.relativeTo(root).path }
+        val dirs = module.dir.resolve("src").listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("test") }
+        return filesMentioning(dirs, names).sorted().flatMap { testClassesIn(it) }.distinct()
+    }
+
+    private fun filesMentioning(
+        dirs: List<File>,
+        names: Collection<String>,
+    ): List<String> {
         if (dirs.isEmpty()) return emptyList()
-        val found = run(listOf("git", "grep", "--untracked", "--files-with-matches", "--word-regexp", "--fixed-strings") + names.take(60).flatMap { listOf("-e", it) } + listOf("--") + dirs)
-        return found.lineSequence().filter { it.isNotBlank() }.sorted().flatMap { testClassesIn(it.trim()) }.distinct().toList()
+        val grep = listOf("git", "grep", "--untracked", "--files-with-matches", "--word-regexp", "--fixed-strings")
+        val found = run(grep + names.take(MAX_SEARCHED_NAMES).flatMap { listOf("-e", it) } + listOf("--") + dirs.map { it.relativeTo(root).path })
+        return found.lines().map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     private fun testClassesIn(path: String): List<String> {
@@ -192,9 +239,13 @@ internal class AffectedTests(
             }.toList()
         }.filter { it.length > 2 && it.matches(IDENTIFIER) }.distinct()
 
-    /** True when an existing declaration that other modules can see was removed or rewritten. */
-    private fun changesDeclarations(files: List<String>): Boolean =
-        run(listOf("git", "diff", "-U0", base, "--") + files).lineSequence().any { VISIBLE_DECLARATION_REMOVED.containsMatchIn(it) }
+    /** Names that other modules can use and whose declaration the change removed or rewrote. */
+    private fun rewrittenDeclarations(files: List<String>): Set<String> =
+        files.flatMapTo(LinkedHashSet()) { path ->
+            val before = SourceOutline.visibleSignatures(path, run(listOf("git", "show", "$base:$path")).lines())
+            val after = SourceOutline.visibleSignatures(path, File(root, path).takeIf { it.isFile }?.readLines().orEmpty()).toSet()
+            before.filterNot { it in after }.map { it.name }
+        }
 
     // ---- other build tools -----------------------------------------------------------------------------------------
 
@@ -282,6 +333,7 @@ internal class AffectedTests(
         private const val MAX_TEST_CLASSES = 30
         private const val MAX_ANDROID_TEST_CLASSES = 8
         private const val MAX_MODULE_DEPTH = 4
+        private val ANDROID_SUITES = setOf("test", "testDebugUnitTest", "testReleaseUnitTest")
         private val TEXT_ONLY = setOf("md", "txt", "png", "jpg", "svg", "webp", "pdf", "yml", "yaml", "lock")
         private val NODE_FILES = setOf("ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte")
         private val SKIPPED_DIRS = setOf("build", "src", "node_modules", "gradle", "buildSrc")
@@ -290,7 +342,6 @@ internal class AffectedTests(
         private val IDENTIFIER = Regex("""\w+""")
         private val HUNK = Regex("""(?m)^@@ -\S+ \+(\d+)(?:,(\d+))? @@""")
         private val PROPERTY = Regex("""\b(?:val|var)\s+(\w+)""")
-        private val VISIBLE_DECLARATION_REMOVED =
-            Regex("""^-\s{0,8}(?!.*\bprivate\b)(?:@\S+\s+)*(?:(?:public|internal|protected|open|abstract|override|suspend|inline|data|sealed|enum|const|operator|static|final)\s+)*(?:fun|class|interface|object|val|var)\s""")
+        private const val MAX_SEARCHED_NAMES = 60
     }
 }

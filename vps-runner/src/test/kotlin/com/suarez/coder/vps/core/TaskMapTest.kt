@@ -75,6 +75,14 @@ class TaskMapTest {
     }
 
     @Test
+    fun aNameCanBeAFile() {
+        repo.write("server/src/main/kotlin/a/ShopMain.kt", "package a\n\nfun main() = Unit\n")
+        val text = map("Raise the limit in `ShopMain` and `ShopLimits`.")
+        assertTrue(text, text.contains("server/src/main/kotlin/a/ShopMain.kt (3 lines)"))
+        assertTrue(text, text.endsWith("Names of the task that are nowhere in the code yet: ShopLimits"))
+    }
+
+    @Test
     fun saysWhatDoesNotExistYet() {
         val text =
             map(

@@ -32,6 +32,11 @@ internal object SourceOutline {
         )
     private val GO = Regex("""^(?:func\s+(?:\([^)]*\)\s*)?|type\s+)(\w+)""")
     private val GDSCRIPT = Regex("""^\s*(?:static\s+)?(?:func|class|class_name|signal|enum)\s+(\w+)""")
+    private const val MAX_HEAD_LINES = 40
+    private val PROPERTY = Regex("""^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+\s+)*va[lr]\s+(?:<[^>]*>\s*)?(?:[\w.<>?, ]+\.)?(\w+)""")
+    private val PRIVATE = Regex("""\bprivate\b""")
+    private val TYPE = Regex("""\b(?:class|interface|object|enum|record|typealias)\b""")
+    private val SPACES = Regex("""\s+""")
     private val MARKDOWN = Regex("""^#{1,4}\s+(.+)$""")
 
     private fun patternsFor(path: String): List<Regex> =
@@ -183,6 +188,63 @@ internal object SourceOutline {
         }
         return null
     }
+
+    /** What other files can see of a declaration: its name, and its head without the body or the value. */
+    data class Signature(
+        val name: String,
+        val head: String,
+    )
+
+    /**
+     * The declarations of a Kotlin or Java file that code outside of it can use. Local ones and private ones are left out,
+     * with everything inside them.
+     */
+    fun visibleSignatures(
+        path: String,
+        lines: List<String>,
+    ): List<Signature> {
+        if (path.substringAfterLast('.') !in setOf("kt", "java")) return emptyList()
+        val patterns = patternsFor(path)
+        val out = ArrayList<Signature>()
+        var closed = Int.MAX_VALUE // Nothing indented deeper than this can be seen from outside.
+        for ((i, line) in lines.withIndex()) {
+            val text = line.trimStart()
+            // `)` and `{` go on with the declaration above them.
+            if (text.isEmpty() || text[0] in ")}{") continue
+            val indent = indentOf(line)
+            if (indent > closed) continue
+            closed = Int.MAX_VALUE
+            val declared = declaredName(line, patterns)
+            val name = declared ?: PROPERTY.find(line)?.groupValues?.get(1) ?: continue
+            val head = head(lines, i)
+            val hidden = PRIVATE.containsMatchIn(head.substringBefore(name, head))
+            if (hidden || (declared != null && !TYPE.containsMatchIn(head))) closed = indent
+            if (!hidden && name.isNotEmpty()) out += Signature(name, head)
+        }
+        return out
+    }
+
+    /** The text of a declaration from line [from] (0-based) up to its body or value, on one line. */
+    private fun head(
+        lines: List<String>,
+        from: Int,
+    ): String {
+        val out = StringBuilder()
+        var depth = 0
+        for (line in lines.subList(from, minOf(lines.size, from + MAX_HEAD_LINES))) {
+            for (c in line) {
+                if (c == '(') depth++
+                if (c == ')') depth--
+                if (depth <= 0 && (c == '{' || c == '=')) return oneLine(out)
+                out.append(c)
+            }
+            if (depth <= 0) break
+            out.append(' ')
+        }
+        return oneLine(out)
+    }
+
+    private fun oneLine(text: CharSequence): String = text.trim().replace(SPACES, " ").removeSuffix(",")
 
     /** Names a file declares at its top level, without generated or anonymous ones. */
     fun topLevelNames(
