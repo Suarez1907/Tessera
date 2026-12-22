@@ -1,0 +1,106 @@
+package com.suarez.coder.vps.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class TaskMapTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val repo by lazy { CoreTestRepo(tmp.newFolder("wt").canonicalFile) }
+
+    private fun map(task: String): String = TaskMap(repo.root, repo.toolbox.tree::files).describe(task)
+
+    @Before
+    fun code() {
+        repo.write(
+            "core/src/main/kotlin/a/PriceParser.kt",
+            """
+            package a
+
+            /** Reads a [PriceParser] line. */
+            class PriceParser(
+                val roundUp: Boolean,
+            ) {
+                fun parsePrice(text: String): Int {
+                    val roundUp = 1
+                    return text.length
+                }
+
+                override fun toString(): String = "x"
+            }
+            """.trimIndent() + "\n",
+        )
+        repo.write("server/src/main/kotlin/a/Shop.kt", "package a\n\nimport a.PriceParser\n\nclass Shop {\n    fun total(): Int = PriceParser(true).parsePrice(\"1\")\n}\n")
+        repo.write("core/src/test/kotlin/a/PriceParserTest.kt", "package a\n\nclass PriceParserTest {\n    fun reads() {\n        PriceParser(true).parsePrice(\"1\")\n    }\n}\n")
+    }
+
+    @Test
+    fun showsWhereNamesAreDeclaredAndUsed() {
+        val text = map("`parsePrice` must keep the sign, also with roundUp.")
+        assertEquals(
+            TaskMap.HEADER + "\n\n" +
+                """
+                core/src/main/kotlin/a/PriceParser.kt (13 lines)
+                  5| val roundUp: Boolean,
+                  7-10| fun parsePrice(text: String): Int
+                    used in server/src/main/kotlin/a/Shop.kt:6, core/src/test/kotlin/a/PriceParserTest.kt:5
+                """.trimIndent(),
+            text,
+        )
+    }
+
+    @Test
+    fun saysWhatDoesNotExistYet() {
+        val text =
+            map(
+                """
+                After the change PriceParserTest: parsePrice_rejectsText must pass.
+                ```kotlin
+                // core/src/main/kotlin/a/Currency.kt
+                enum class CurrencyCode { EUR }
+                // core/src/main/kotlin/a/PriceParser.kt
+                fun parseCurrency(text: String): CurrencyCode
+                ```
+                """.trimIndent(),
+            )
+        assertTrue(text, text.contains("core/src/main/kotlin/a/PriceParser.kt (13 lines)\n  4-13| class PriceParser("))
+        assertTrue("the part of a test's name", text.contains("\n  7-10| fun parsePrice(text: String): Int"))
+        assertTrue(text, text.contains("\nFiles the task names that do not exist yet: core/src/main/kotlin/a/Currency.kt\n"))
+        assertTrue("test names are left out", text.endsWith("\nNames of the task that are nowhere in the code yet: CurrencyCode, parseCurrency"))
+    }
+
+    @Test
+    fun aNameThatManyFilesDeclareIsLeftOut() {
+        for (n in 1..3) repo.write("core/src/main/kotlin/a/Part$n.kt", "package a\n\nobject Part$n {\n    const val MAX_ITEMS = $n\n}\n")
+        assertFalse(map("Raise MAX_ITEMS in `parsePrice`.").contains("MAX_ITEMS"))
+        val named = map("Raise `MAX_ITEMS` in `Part2`.")
+        assertTrue(named, named.contains("core/src/main/kotlin/a/Part2.kt (5 lines)\n  3-5| object Part2\n  4| const val MAX_ITEMS = 2"))
+        assertFalse(named, named.contains("Part1.kt") || named.contains("Part3.kt"))
+    }
+
+    @Test
+    fun aTaskWithoutNamesFromTheCodeGetsNoMap() {
+        assertEquals("", map("Make the total show two decimals."))
+        assertEquals("", map("Use the BigDecimal type and `toString`."))
+    }
+
+    @Test
+    fun theLayerPutsItBelowTheTaskUnlessItIsSwitchedOff() {
+        fun first(vararg flags: Pair<String, Boolean>): Pair<String, ScriptedHost> {
+            val host = ScriptedHost()
+            val switches = LayerSwitches(com.suarez.coder.vps.harness.HarnessFlagOverrides(mapOf(*flags)), { null }, false)
+            val core = CoreHarness(repo.root, repo.tools, CoreHarness.Setup("Fix `parsePrice`.", switches = switches), host)
+            return core.newSession("Seen before.").messages[1].getString("content") to host
+        }
+        val (text, host) = first()
+        assertTrue(text, text.startsWith("Fix `parsePrice`.\n\n# Where the names of the task are in the code\n") && text.endsWith("\n\nSeen before."))
+        assertEquals(listOf("task_map"), host.events.map { it.first })
+        assertEquals("Fix `parsePrice`.\n\nSeen before.", first("TESSERA_CORE_MAP" to false).first)
+    }
+}

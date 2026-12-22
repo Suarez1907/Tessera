@@ -37,6 +37,7 @@ internal class CoreHarness(
             add(LandingLayer(setup.limits) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host))
             add(BatchLayer())
+            add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
             val contract = TaskContract.extract(setup.task)
             add(WrapUpLayer(contract, worktreeRoot, toolbox))
@@ -53,7 +54,8 @@ internal class CoreHarness(
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
         val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + setup.lessons
-        return CoreSession(CorePrompt.system(setup.readOnly, sections), setup.task, context)
+        val notes = layers.map { optional { it.taskNote(setup.task) } } + context
+        return CoreSession(CorePrompt.system(setup.readOnly, sections), setup.task, notes.filter { it.isNotBlank() }.joinToString("\n\n"))
     }
 
     suspend fun work(session: CoreSession): CoreOutcome = loop.run(session)

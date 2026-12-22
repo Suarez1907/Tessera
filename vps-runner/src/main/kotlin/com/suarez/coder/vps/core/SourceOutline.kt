@@ -158,6 +158,9 @@ internal object SourceOutline {
         return last
     }
 
+    /** True for a programming language whose declarations are known here. */
+    fun isCode(path: String): Boolean = !path.endsWith(".md") && patternsFor(path).isNotEmpty()
+
     /** The name [line] declares in a file called [path], or null. */
     fun nameIn(
         path: String,

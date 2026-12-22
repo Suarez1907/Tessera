@@ -22,6 +22,9 @@ internal interface CoreLayer {
     /** Text for the fixed system message. Read once, before the first call; it must not depend on time or on the job id. */
     fun systemNote(): String = ""
 
+    /** Text that follows [task] in the first message. Read once, when a conversation starts. */
+    fun taskNote(task: String): String = ""
+
     /** Runs before every model call. */
     suspend fun beforeCall(session: CoreSession) {}
 

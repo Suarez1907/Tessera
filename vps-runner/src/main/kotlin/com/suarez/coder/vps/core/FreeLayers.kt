@@ -3,6 +3,23 @@ package com.suarez.coder.vps.core
 import org.json.JSONObject
 import java.io.File
 
+/** Shows the model at the start where the names of the task are in the code. */
+internal class MapLayer(
+    private val map: TaskMap,
+    private val host: CoreHost,
+) : CoreLayer {
+    override val id = "map"
+    override val cost = LayerCost.FREE
+
+    override fun taskNote(task: String): String {
+        val startedAt = System.nanoTime()
+        val text = map.describe(task)
+        val ms = (System.nanoTime() - startedAt) / 1_000_000
+        if (text.isNotEmpty()) host.emit("task_map", JSONObject().put("chars", text.length).put("durationMs", ms).put("preview", text).put("message", "Görevdeki adların koddaki yerleri bulundu ($ms ms)"))
+        return text
+    }
+}
+
 /** Checks files, declarations and signatures the task spells out before the job may finish. */
 internal class ContractLayer(
     private val contract: TaskContract,
