@@ -63,7 +63,8 @@ internal data class TaskContract(
             val out = StringBuilder()
             var depth = 0
             for (i in at until minOf(lines.size, at + 40)) {
-                val line = lines[i].trim()
+                val line = lines[i].replace(COMMENT, "").trim()
+                if (line.isEmpty()) continue
                 out.append(if (out.isEmpty()) "" else " ").append(line)
                 depth += line.count { it == '(' } - line.count { it == ')' }
                 if (depth <= 0) break
@@ -71,8 +72,22 @@ internal data class TaskContract(
             return out.toString().removeSuffix("{").trim()
         }
 
-        /** Source text without layout, so a signature matches however it is wrapped. */
-        fun squeeze(code: String): String = code.replace(Regex("""\s+"""), "").replace(",)", ")")
+        private val TRAILING_COMMA = Regex(""",(?=[)\]};])""")
+
+        /** A comment starts after a space or a bracket; `//` in a URL and the slash and star of a file pattern do not start one. */
+        private val COMMENT = Regex("""(?<=^|[\s(,{])(?://[^\n]*|/\*(?s:.*?)\*/)""", RegexOption.MULTILINE)
+
+        /** Source text without layout and comments, so a signature matches however it is written down. */
+        fun squeeze(code: String): String = code.replace(COMMENT, "").replace(Regex("""\s+"""), "").replace(TRAILING_COMMA, "")
+
+        /** True when the squeezed [code] has [signature]. After the entries of an enum its body may go on. */
+        private fun has(
+            code: String,
+            signature: String,
+        ): Boolean {
+            val wanted = squeeze(signature)
+            return code.contains(wanted) || (wanted.endsWith("}") && code.contains(wanted.dropLast(1) + ";"))
+        }
     }
 
     /** Files and declarations the task spells out that are not in [root] yet. */
@@ -101,7 +116,7 @@ internal data class TaskContract(
             val places = (listOfNotNull(d.file) + changed).distinct().filter { SourceOutline.find(it, read(it), d.name).isNotEmpty() }
             when {
                 places.isEmpty() -> absent += "${d.name} (${d.file})"
-                places.none { squeeze(read(it).joinToString("\n")).contains(squeeze(d.signature)) } -> different += "${d.signature} (${places.first()})"
+                places.none { has(squeeze(read(it).joinToString("\n")), d.signature) } -> different += "${d.signature} (${places.first()})"
             }
         }
         if (absent.isNotEmpty()) gaps += "The task asks for declarations that are not there: ${absent.joinToString(", ")}"

@@ -69,4 +69,32 @@ class TaskContractTest {
         source.writeText("class Greeter(private val prefix: String = \"Hello\") {\n    fun greet(name: String, loud: Boolean): String = name\n    fun names(): List<String> = emptyList()\n}\n")
         assertEquals("layout does not matter", emptyList<String>(), c.gaps(root, emptyList()))
     }
+
+    @Test
+    fun aListOfEntriesMayBeWrappedAndGoOn() {
+        val root = tmp.newFolder("wt")
+        val c = TaskContract.extract("Interface:\n```kotlin\n// a/Kind.kt\nenum class Kind { FIRST, SECOND }\n```")
+        val source = File(root, "a/Kind.kt").apply { parentFile.mkdirs() }
+
+        fun gaps(code: String): Int {
+            source.writeText(code)
+            return c.gaps(root, emptyList()).size
+        }
+        assertEquals(0, gaps("enum class Kind {\n    FIRST,\n    SECOND,\n}\n"))
+        assertEquals(0, gaps("enum class Kind {\n    FIRST,\n    SECOND,\n    ;\n\n    fun next(): Kind = SECOND\n}\n"))
+        assertEquals(1, gaps("enum class Kind {\n    FIRST,\n    SECONDARY,\n}\n"))
+        assertEquals(1, gaps("enum class Kind {\n    SECOND,\n    FIRST,\n}\n"))
+        assertEquals(0, gaps("enum class Kind {\n    /** The one before the second. */\n    FIRST, // see src/*/x\n    SECOND,\n}\n"))
+    }
+
+    @Test
+    fun commentsAreNoPartOfASignature() {
+        val root = tmp.newFolder("wt")
+        val c = TaskContract.extract("Interface:\n```kotlin\n// a/Call.kt\ndata class Call(\n    val url: String = \"http://x/*/y\", // where to\n    val waitMs: Long, /* at most */\n)\n```")
+        val source = File(root, "a/Call.kt").apply { parentFile.mkdirs() }
+        source.writeText("data class Call(\n    val url: String = \"http://x/*/y\",\n    // Never zero.\n    val waitMs: Long,\n)\n")
+        assertEquals(emptyList<String>(), c.gaps(root, emptyList()))
+        source.writeText("data class Call(\n    val url: String = \"http://z/*/y\",\n    val waitMs: Long,\n)\n")
+        assertEquals("the text of a string counts", 1, c.gaps(root, emptyList()).size)
+    }
 }
