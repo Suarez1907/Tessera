@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -29,13 +30,16 @@ internal object ToolCallNormalizer {
             "command" to listOf("cmd", "script", "shell_command"),
             "timeout_sec" to listOf("timeout", "timeout_seconds"),
             "summary" to listOf("result", "message", "answer"),
+            "edits" to listOf("changes", "replacements"),
         )
+
+    private val EDIT_ARGS = setOf("old_string", "new_string", "replace_all")
 
     private val ARGS_BY_TOOL =
         mapOf(
             "read_file" to setOf("path", "start_line", "end_line", "symbol"),
             "rg_search" to setOf("pattern", "path", "glob", "context_lines"),
-            "edit_file" to setOf("path", "old_string", "new_string", "replace_all"),
+            "edit_file" to setOf("path", "old_string", "new_string", "replace_all", "edits"),
             "write_file" to setOf("path", "content", "overwrite"),
             "run_shell" to setOf("command", "timeout_sec"),
             "finish" to setOf("summary"),
@@ -45,12 +49,10 @@ internal object ToolCallNormalizer {
         val rawName = call.name.trim()
         val name = if (rawName in ARGS_BY_TOOL) rawName else TOOL_ALIASES[rawName.lowercase().substringAfterLast('.')] ?: rawName
         val wanted = ARGS_BY_TOOL[name] ?: return call
-        var args = call.args
-        for (key in wanted) {
-            if (args.has(key)) continue
-            val alias = ARG_ALIASES[key]?.firstOrNull { it !in wanted && args.has(it) } ?: continue
-            if (args === call.args) args = JSONObject(call.args.toString())
-            args.put(key, args.get(alias))
+        var args = renamed(call.args, wanted)
+        args.optJSONArray("edits")?.takeIf { name == "edit_file" }?.let { edits ->
+            val fixed = (0 until edits.length()).map { i -> edits.optJSONObject(i)?.let { renamed(it, EDIT_ARGS) } ?: edits.get(i) }
+            if ((0 until edits.length()).any { fixed[it] !== edits.get(it) }) args = JSONObject(args.toString()).put("edits", JSONArray(fixed))
         }
         // Agents that read with `offset` and `limit` mean a number of lines, not the last one.
         if (name == "read_file" && !args.has("end_line") && args.optInt("limit") > 0) {
@@ -61,5 +63,15 @@ internal object ToolCallNormalizer {
             args = JSONObject(args.toString()).put("command", "./gradlew " + args.optString("task"))
         }
         return if (name == call.name && args === call.args) call else call.copy(name = name, args = args)
+    }
+
+    /** [args] with known aliases of the [wanted] keys added under the right name; the same object when there is nothing to add. */
+    private fun renamed(
+        args: JSONObject,
+        wanted: Set<String>,
+    ): JSONObject {
+        val found = wanted.filterNot { args.has(it) }.mapNotNull { key -> ARG_ALIASES[key]?.firstOrNull { it !in wanted && args.has(it) }?.let { key to it } }
+        if (found.isEmpty()) return args
+        return JSONObject(args.toString()).also { out -> found.forEach { (key, alias) -> out.put(key, args.get(alias)) } }
     }
 }

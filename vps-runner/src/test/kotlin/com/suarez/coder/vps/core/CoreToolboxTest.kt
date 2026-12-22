@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -120,14 +121,40 @@ class CoreToolboxTest {
         assertEquals("ERROR: path is missing.", repo.call(session, "edit_file", "old_string" to "class Card", "new_string" to "class Tile"))
     }
 
+    private fun edit(
+        old: String,
+        new: String,
+        oldKey: String = "old_string",
+    ) = JSONObject().put(oldKey, old).put("new_string", new)
+
     @Test
-    fun severalEditsInOneCallAreAllOrNothing() {
+    fun severalEditsGoIntoOneCallAndTheOnesThatFitAreKept() {
+        repo.write("a.txt", "one\ntwo\nthree\n")
+        val session = repo.session()
+
+        val all = repo.call(session, "edit_file", "path" to "a.txt", "edits" to JSONArray(listOf(edit("one", "1"), edit("1\ntwo", "1\n2"))))
+        assertEquals("OK: made 2 edits in a.txt, the first at line 1.", all)
+        assertEquals("1\n2\nthree\n", repo.read("a.txt"))
+
+        val some = repo.toolbox.execute(CoreToolCall("c", "edit_file", JSONObject().put("path", "a.txt").put("edits", JSONArray(listOf(edit("four", "4"), edit("three", "3"))))), session)
+        assertTrue(some.text, some.text.startsWith("PARTLY DONE: 1 of 2 edits are in a.txt. Send only what is missing again.\nedit 1: old_string is not in the file."))
+        assertEquals("a check in the same reply would test half a change", "a.txt", some.failedEditPath)
+        assertEquals("1\n2\n3\n", repo.read("a.txt"))
+
+        val seq = session.work.editSeq
+        assertTrue(repo.call(session, "edit_file", "path" to "a.txt", "edits" to JSONArray(listOf(edit("x", "y"), edit("z", "y")))).startsWith("ERROR: a.txt not changed: edit 1: "))
+        assertEquals(seq, session.work.editSeq)
+    }
+
+    @Test
+    fun aListOfEditsIsUnderstoodHoweverAModelWritesIt() {
         repo.write("a.txt", "one\ntwo\n")
         val session = repo.session()
-        val edits = listOf(JSONObject().put("old_string", "one").put("new_string", "1"), JSONObject().put("old_string", "three").put("new_string", "3"))
-        assertTrue(repo.call(session, "edit_file", "path" to "a.txt", "edits" to org.json.JSONArray(edits)).contains("edit 2 of 2; none was applied"))
-        assertEquals("one\ntwo\n", repo.read("a.txt"))
-        assertEquals(0, session.work.editSeq)
+        val both = JSONObject().put("path", "a.txt").put("old_string", "one").put("new_string", "1").put("edits", JSONArray(listOf(edit("one", "1"), edit("two", "2"))).toString())
+        assertEquals("OK: made 2 edits in a.txt, the first at line 1.", repo.toolbox.execute(CoreToolCall("c", "edit_file", both), session).text)
+        val aliases = CoreToolCall("c", "str_replace", JSONObject().put("file_path", "a.txt").put("edits", JSONArray(listOf(edit("1", "one", "old_str")))))
+        assertEquals("OK: edited a.txt at line 1.", repo.toolbox.execute(ToolCallNormalizer.normalize(aliases), session).text)
+        assertEquals("one\n2\n", repo.read("a.txt"))
     }
 
     @Test

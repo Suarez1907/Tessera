@@ -140,12 +140,12 @@ internal class BatchLayer : CoreLayer {
     override suspend fun afterTurn(session: CoreSession): String {
         val only = session.turnResults.singleOrNull()
         lookups = if (only?.call?.name in LOOKUPS) lookups + 1 else 0
-        edits = if (only?.call?.name == "edit_file" && !only.text.startsWith("ERROR")) edits + 1 else 0
+        edits = if (only?.text?.startsWith("OK: edited") == true) edits + 1 else 0
         if (notes >= MAX_NOTES || session.advisedAtTurn == session.turns) return ""
         val note =
             when {
                 lookups >= MIN_LOOKUPS -> "Your last $lookups replies looked up one thing each. Name everything you still need to see and put those calls into one reply."
-                edits >= MIN_EDITS -> "Your last $edits replies made one edit each. Send all the edits you already know in one reply; they are applied in order, also within one file."
+                edits >= MIN_EDITS -> "Your last $edits replies made one edit each. Put all changes you already know into one reply: one edit_file call per file, with every place of that file in edits."
                 else -> return ""
             }
         lookups = 0

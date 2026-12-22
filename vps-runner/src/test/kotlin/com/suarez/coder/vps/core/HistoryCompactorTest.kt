@@ -65,6 +65,21 @@ class HistoryCompactorTest {
     }
 
     @Test
+    fun theTextInAListOfEditsIsShortenedToo() {
+        val s = session(40)
+        val edits = JSONArray().put(JSONObject().put("old_string", "a").put("new_string", "n".repeat(5_000)))
+        val fn = s.messages[2].getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function")
+        fn.put("name", "edit_file").put("arguments", JSONObject().put("path", "a.kt").put("edits", edits).toString())
+        s.countedMessages = s.messages.size
+        s.contextTokens = 151_000
+        assertTrue(HistoryCompactor(150_000, 20).compactIfNeeded(s) { _, _ -> })
+        val args = s.messages[2].getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function").getString("arguments")
+        val edit = JSONObject(args).getJSONArray("edits").getJSONObject(0)
+        assertEquals("a", edit.getString("old_string"))
+        assertTrue(args, edit.getString("new_string").endsWith("[4800 more chars, already applied]"))
+    }
+
+    @Test
     fun doesNotRunAgainUntilTheHistoryGrew() {
         val s = session(40)
         val compactor = HistoryCompactor(150_000, 20)

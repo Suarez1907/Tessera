@@ -239,30 +239,47 @@ internal class CoreToolbox(
         if (!file.isFile) return ToolResult(if (rawPath.isEmpty()) "ERROR: path is missing." else notFound(rawPath), rawPath.ifEmpty { "a file" })
         writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
         val before = file.readText()
-        val edits = args.optJSONArray("edits")?.let { list -> (0 until list.length()).mapNotNull { list.optJSONObject(it) } } ?: listOf(args)
+        val edits = editsOf(args)
         var content = before
         val notes = ArrayList<String>()
+        val open = ArrayList<String>()
         for ((n, edit) in edits.withIndex()) {
-            when (val outcome = EditEngine.apply(content, edit.optString("old_string"), edit.optString("new_string"), args.optBoolean("replace_all", false))) {
+            val everywhere = edit.optBoolean("replace_all", args.optBoolean("replace_all", false))
+            when (val outcome = EditEngine.apply(content, edit.optString("old_string"), edit.optString("new_string"), everywhere)) {
                 is EditEngine.Outcome.Applied -> {
                     content = outcome.content
                     if (outcome.note.isNotEmpty()) notes += outcome.note
                 }
-                is EditEngine.Outcome.Rejected -> {
-                    val which = if (edits.size > 1) " (edit ${n + 1} of ${edits.size}; none was applied)" else ""
-                    return ToolResult("ERROR: $rawPath not changed$which: ${outcome.reason}", rawPath)
-                }
+                is EditEngine.Outcome.Rejected -> open += if (edits.size == 1) outcome.reason else "edit ${n + 1}: ${outcome.reason}"
             }
         }
+        if (open.size == edits.size) return ToolResult("ERROR: $rawPath not changed: ${open.joinToString("\n")}", rawPath)
         file.writeText(content)
         saved(rawPath, session)
         val warning = EditEngine.bracketWarning(rawPath, before, content)
-        val at = firstDifference(before, content)
+        val at = "at line ${EditEngine.lineOf(content, firstDifference(before, content))}"
+        val done =
+            when {
+                // What fits is kept: sending every edit again because of one would cost the model a long reply.
+                open.isNotEmpty() -> "PARTLY DONE: ${edits.size - open.size} of ${edits.size} edits are in $rawPath. Send only what is missing again.\n${open.joinToString("\n")}"
+                edits.size > 1 -> "OK: made ${edits.size} edits in $rawPath, the first $at"
+                else -> "OK: edited $rawPath $at"
+            }
         return ToolResult(
-            "OK: edited $rawPath at line ${EditEngine.lineOf(content, at)}" +
-                (if (notes.isEmpty()) "." else " (${notes.distinct().joinToString("; ")}).") +
+            done +
+                (if (notes.isEmpty()) "" else " (${notes.distinct().joinToString("; ")})") +
+                (if (open.isEmpty()) "." else "") +
                 (warning?.let { "\nWARNING: $it" } ?: ""),
+            failedEditPath = rawPath.takeIf { open.isNotEmpty() },
         )
+    }
+
+    /** The edits of one call: `edits`, the plain pair of strings, or both. Some models send the list as a string. */
+    private fun editsOf(args: JSONObject): List<JSONObject> {
+        val list = args.optJSONArray("edits") ?: runCatching { JSONArray(args.optString("edits")) }.getOrNull() ?: JSONArray()
+        val listed = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+        val pair = args.optString("old_string")
+        return if (listed.isEmpty() || (pair.isNotEmpty() && listed.none { it.optString("old_string") == pair })) listOf(args) + listed else listed
     }
 
     private fun writeFile(
@@ -384,16 +401,25 @@ internal class CoreToolbox(
                 ),
             )
             if (!readOnly) {
+                val replacement =
+                    arrayOf(
+                        "old_string" to text("Exact text to replace"),
+                        "new_string" to text("New text"),
+                        "replace_all" to JSONObject().put("type", "boolean").put("description", "Replace every place old_string fits"),
+                    )
                 out.put(
                     tool(
                         "edit_file",
                         "Replace text in a file. old_string is copied exactly from the file, without line numbers, and fits only one place. " +
-                            "Several edits, also in the same file, can go in one reply as separate calls.",
-                        listOf("path", "old_string", "new_string"),
+                            "To change several places of the file, list them all in edits. Other files go into the same reply as separate calls.",
+                        listOf("path"),
                         "path" to text("Path relative to the worktree root"),
-                        "old_string" to text("Exact text to replace"),
-                        "new_string" to text("New text"),
-                        "replace_all" to JSONObject().put("type", "boolean").put("description", "Replace every place old_string fits"),
+                        *replacement,
+                        "edits" to
+                            JSONObject()
+                                .put("type", "array")
+                                .put("description", "Several changes to this file, made in this order. Use it in place of old_string and new_string.")
+                                .put("items", schema(listOf("old_string", "new_string"), *replacement)),
                     ),
                 )
                 out.put(
@@ -436,11 +462,20 @@ internal class CoreToolbox(
             description: String,
             required: List<String>,
             vararg properties: Pair<String, JSONObject>,
+        ): JSONObject =
+            JSONObject().put("type", "function").put(
+                "function",
+                JSONObject().put("name", name).put("description", description).put("parameters", schema(required, *properties)),
+            )
+
+        private fun schema(
+            required: List<String>,
+            vararg properties: Pair<String, JSONObject>,
         ): JSONObject {
             val props = JSONObject()
-            properties.forEach { (key, value) -> props.put(key, value) }
-            val parameters = JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(required))
-            return JSONObject().put("type", "function").put("function", JSONObject().put("name", name).put("description", description).put("parameters", parameters))
+            // Each property is a copy, because a schema may use the same one in two places.
+            properties.forEach { (key, value) -> props.put(key, JSONObject(value.toString())) }
+            return JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(required))
         }
     }
 }

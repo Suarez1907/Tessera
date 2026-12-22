@@ -68,11 +68,9 @@ internal class HistoryCompactor(
                 for (c in 0 until (calls?.length() ?: 0)) {
                     val fn = calls!!.optJSONObject(c)?.optJSONObject("function") ?: continue
                     val args = runCatching { JSONObject(fn.optString("arguments")) }.getOrNull() ?: continue
-                    for (key in BULKY_ARGS) {
-                        val value = args.opt(key) as? String ?: continue
-                        if (value.length <= KEEP_ARG_CHARS + STUB_MARGIN) continue
-                        args.put(key, value.take(KEEP_ARG_CHARS) + " ... [${value.length - KEEP_ARG_CHARS} more chars, already applied]")
-                        changed = true
+                    val edits = args.optJSONArray("edits")
+                    for (part in listOf(args) + (0 until (edits?.length() ?: 0)).mapNotNull { edits!!.optJSONObject(it) }) {
+                        if (shortenArgs(part)) changed = true
                     }
                     fn.put("arguments", args.toString())
                 }
@@ -80,6 +78,17 @@ internal class HistoryCompactor(
             }
             else -> return null
         }
+    }
+
+    private fun shortenArgs(args: JSONObject): Boolean {
+        var changed = false
+        for (key in BULKY_ARGS) {
+            val value = args.opt(key) as? String ?: continue
+            if (value.length <= KEEP_ARG_CHARS + STUB_MARGIN) continue
+            args.put(key, value.take(KEEP_ARG_CHARS) + " ... [${value.length - KEEP_ARG_CHARS} more chars, already applied]")
+            changed = true
+        }
+        return changed
     }
 
     private fun stateNote(session: CoreSession): String =
