@@ -3986,6 +3986,10 @@ class VpsLocalTools(
                     if (sub == "fetch" && checkedOutBranches.isNotEmpty()) {
                         checkedOutFetchConflictReason(subArgs, checkedOutBranches)?.let { return it }
                     }
+                } else if (exe == "pkill" || exe == "killall") {
+                    return "$exe bu makinedeki başka işlerin süreçlerini de öldürür; süresi dolan komut zaten başlattıklarıyla birlikte durdurulur, kendi başlattığın süreci numarasıyla durdur (kill <pid>)"
+                } else if ((exe == "gradlew" || exe == "gradle") && tokens.any { it == "--stop" }) {
+                    return "gradle --stop başka işlerin derleme sunucusunu da kapatır; buna gerek yok"
                 } else if (exe == "gh") {
                     val positionals = extractGhPositionals(tokens.drop(1))
                     if (positionals.size >= 2 &&

@@ -124,19 +124,19 @@ object JUnitFailureReader {
                     testClass = case.getAttribute("classname"),
                     test = case.getAttribute("name"),
                     message = firstLine.take(MAX_MESSAGE_CHARS),
-                    frames = framesOf(problem.textContent.orEmpty()),
+                    frames = projectFrames(problem.textContent.orEmpty()).take(MAX_FRAMES),
                 )
             if (out.size >= MAX_FAILURES) return
         }
     }
 
-    private fun framesOf(trace: String): List<String> =
+    /** The project's own lines in a stack trace or thread dump, innermost first, as `File.kt:12`. */
+    fun projectFrames(trace: String): List<String> =
         trace
             .lineSequence()
             .mapNotNull { FRAME.find(it) }
             .filterNot { LIBRARY.containsMatchIn(it.groupValues[1]) }
             .map { "${it.groupValues[2]}:${it.groupValues[3]}" }
             .distinct()
-            .take(MAX_FRAMES)
             .toList()
 }

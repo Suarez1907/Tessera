@@ -224,6 +224,42 @@ internal class LandingLayer(
 }
 
 /**
+ * Speaks up when reply after reply only reads. On a task with many parts a model likes to read for all of them before it
+ * changes anything, and then the money runs out, or the long history is shortened, before the first edit. It never stops
+ * the job and never forbids a read.
+ */
+internal class StartLayer : CoreLayer {
+    override val id = "start"
+    override val cost = LayerCost.FREE
+    private var editSeq = 0
+    private var changedAt = 0
+    private var noteAt = FIRST_NOTE
+    private var notes = 0
+
+    override suspend fun afterTurn(session: CoreSession): String {
+        if (session.work.editSeq != editSeq) {
+            editSeq = session.work.editSeq
+            changedAt = session.turns
+            noteAt = FIRST_NOTE
+        }
+        val reading = session.turns - changedAt
+        // After a green test the question is whether to finish, and that is asked elsewhere.
+        if (reading < noteAt || notes >= MAX_NOTES || session.work.green || session.advisedAtTurn == session.turns) return ""
+        noteAt = reading + NEXT_NOTE
+        notes++
+        session.advisedAtTurn = session.turns
+        return "You have looked around for $reading replies without changing a file. Take the part you know enough about, first of all the one the task's tests check: " +
+            "make its edits in your next reply and test them. Read for the other parts when you get to them."
+    }
+
+    companion object {
+        private const val FIRST_NOTE = 12
+        private const val NEXT_NOTE = 8
+        private const val MAX_NOTES = 5
+    }
+}
+
+/**
  * Reminds a model that looks up or edits one thing per reply that a reply can hold several calls. Every reply sends the
  * whole conversation again, so ten lookups in three replies are faster and cheaper than in ten.
  */
@@ -241,7 +277,7 @@ internal class BatchLayer : CoreLayer {
         if (notes >= MAX_NOTES || session.advisedAtTurn == session.turns) return ""
         val note =
             when {
-                lookups >= MIN_LOOKUPS -> "Your last $lookups replies looked up one thing each. Name everything you still need to see and put those calls into one reply."
+                lookups >= MIN_LOOKUPS -> "Your last $lookups replies looked up one thing each. Name what the next edit still needs and put those calls into one reply."
                 edits >= MIN_EDITS -> "Your last $edits replies made one edit each. Put all changes you already know into one reply: one edit_file call per file, with every place of that file in edits."
                 else -> return ""
             }

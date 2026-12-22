@@ -5105,7 +5105,10 @@ class VpsWheelJobRunner(
         ) = CoreLimits(
             maxTurns = maxTurns,
             maxBudgetUsd = spec.maxBudgetUsd,
-            compactAtTokens = CoreLimits.compactAtTokensFor(ModelPresetRegistry.resolve(worker.model).contextWindow),
+            compactAtTokens =
+                Pricing.defaultFor(worker.model).let { price ->
+                    CoreLimits.compactAtTokensFor(ModelPresetRegistry.resolve(worker.model).contextWindow, if (price.input > 0.0) price.cachedInput / price.input else 1.0)
+                },
         )
 
         private suspend fun newCore(

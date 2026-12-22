@@ -36,6 +36,7 @@ internal class CoreHarness(
         buildList {
             add(LandingLayer(setup.limits) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host))
+            if (!setup.readOnly) add(StartLayer())
             add(BatchLayer())
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList

@@ -14,6 +14,7 @@ import java.util.Locale
 internal class CoreShell(
     private val worktreeRoot: File,
     private val tools: VpsLocalTools,
+    private val hangWatch: TestHangWatch = TestHangWatch(worktreeRoot),
 ) {
     /** Result of one command. [check] is set when the command built or tested something. */
     data class Run(
@@ -67,7 +68,7 @@ internal class CoreShell(
         val startedMs = System.currentTimeMillis()
         val started = System.nanoTime()
         val wrapped = "__TP='${statusFile.path}'\n" + BuildCommands.STATUS_PRELUDE + BuildCommands.withLog(command, log.path)
-        val raw = tools.runRawShell(wrapped, timeoutSec)
+        val (raw, hang) = hangWatch.during { tools.runRawShell(wrapped, timeoutSec) }
         val took = duration(started)
 
         val statuses = readLines(statusFile).let(BuildCommands::parseStatuses).filter { BuildCommands.kindOf(it.command) != null }
@@ -81,7 +82,7 @@ internal class CoreShell(
             }
         val passed = buildCode == 0 && !BUILD_FAILED.containsMatchIn(full)
         val shownCode = if (passed || buildCode != 0) buildCode else 1
-        val failures = if (passed) emptyList() else failuresOf(full, startedMs)
+        val failures = if (passed) emptyList() else listOfNotNull(hang?.let(::failureOf)) + failuresOf(full, startedMs)
         val shown = BuildCommands.withoutNoise(raw.output)
         val suites = if (kind == BuildCommands.Kind.TEST) runCatching { JUnitFailureReader.suites(worktreeRoot, startedMs - 1_000L) }.getOrDefault(emptyList()) else emptyList()
 
@@ -105,6 +106,9 @@ internal class CoreShell(
         val line: String,
         val at: List<String> = emptyList(),
     )
+
+    private fun failureOf(hang: TestHangWatch.Hang): Failure =
+        Failure("A test hung: it had been waiting for ${hang.idleSec} s without doing anything, so it was ended", hang.waitsAt)
 
     /** Says which tests ran, because a build that passed prints nothing about them and models go looking for proof. */
     private fun testsRan(suites: List<JUnitFailureReader.Suite>): String {

@@ -193,6 +193,14 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aLongHistoryStaysWholeWhereCachedTokensAreCheap() {
+        assertEquals(240_000L, CoreLimits.compactAtTokensFor(1_048_568, cachedPriceShare = 0.03))
+        assertEquals("a tenth of the price adds up", 150_000L, CoreLimits.compactAtTokensFor(1_048_576, cachedPriceShare = 0.1))
+        assertEquals("the window comes first", 114_688L, CoreLimits.compactAtTokensFor(163_840, cachedPriceShare = 0.02))
+        assertEquals(150_000L, CoreLimits.compactAtTokensFor(0))
+    }
+
+    @Test
     fun theLastEditItsTestAndTheFinishFitIntoOneReply() {
         repo.gradlew("grep -q three a.txt")
         val step = { old: String, new: String ->

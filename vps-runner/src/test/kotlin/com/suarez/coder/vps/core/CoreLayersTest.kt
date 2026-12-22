@@ -251,6 +251,24 @@ class CoreLayersTest {
         }
 
     @Test
+    fun startSpeaksWhenTheModelOnlyReads() =
+        runBlocking {
+            val layer = StartLayer()
+            val session = repo.session()
+
+            suspend fun read(turns: Int): List<Int> =
+                (1..turns).mapNotNull {
+                    session.turns++
+                    session.turns.takeIf { layer.afterTurn(session).isNotEmpty() }
+                }
+            assertEquals(listOf(12, 20), read(25))
+            edit(session, "good")
+            assertEquals("the count starts again after an edit", listOf(26 + 12), read(14))
+            session.work.recordCheck(CheckRun("./gradlew test", BuildCommands.Kind.TEST, true, session.work.editSeq, emptyList()))
+            assertEquals("tested work is not a reason to start", emptyList<Int>(), read(20))
+        }
+
+    @Test
     fun batchSpeaksAfterFourLookupsInARow() =
         runBlocking {
             val layer = BatchLayer()

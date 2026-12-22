@@ -69,12 +69,26 @@ internal data class CoreLimits(
         const val REPAIR_TURNS = 25
         private const val WINDOW_SHARE = 0.7
 
-        /** The compaction threshold for a model whose context window is [contextWindow] tokens. */
-        fun compactAtTokensFor(contextWindow: Int): Long =
-            if (contextWindow <= 0) {
-                DEFAULT_COMPACT_AT_TOKENS
-            } else {
-                minOf(DEFAULT_COMPACT_AT_TOKENS, (contextWindow * WINDOW_SHARE).toLong())
+        /**
+         * The threshold for a model with a large window that takes a cached token for next to nothing. A long history is
+         * then cheaper than reading the files again that a compaction took away.
+         */
+        const val LATE_COMPACT_AT_TOKENS = 240_000L
+        private const val LARGE_WINDOW = 500_000
+        private const val CHEAP_CACHE_SHARE = 0.05
+
+        /**
+         * The compaction threshold for a model whose context window is [contextWindow] tokens and that charges
+         * [cachedPriceShare] of the price of a new token for a cached one.
+         */
+        fun compactAtTokensFor(
+            contextWindow: Int,
+            cachedPriceShare: Double = 1.0,
+        ): Long =
+            when {
+                contextWindow <= 0 -> DEFAULT_COMPACT_AT_TOKENS
+                contextWindow >= LARGE_WINDOW && cachedPriceShare <= CHEAP_CACHE_SHARE -> LATE_COMPACT_AT_TOKENS
+                else -> minOf(DEFAULT_COMPACT_AT_TOKENS, (contextWindow * WINDOW_SHARE).toLong())
             }
     }
 }
