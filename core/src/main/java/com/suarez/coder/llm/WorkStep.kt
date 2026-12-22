@@ -18,7 +18,7 @@ data class WorkStep(
 ) {
     enum class State { RUNNING, DONE, FAILED }
 
-    enum class Kind { READ, SEARCH, EDIT, COMMAND, CHECK, OTHER }
+    enum class Kind { READ, SEARCH, EDIT, COMMAND, CHECK, GAP, OTHER }
 
     val kind: Kind
         get() =
@@ -28,6 +28,7 @@ data class WorkStep(
                 "edit_file", "write_file" -> Kind.EDIT
                 "run_shell" -> Kind.COMMAND
                 CHECK -> Kind.CHECK
+                GAP -> Kind.GAP
                 else -> Kind.OTHER
             }
 
@@ -40,6 +41,7 @@ data class WorkStep(
                 Kind.EDIT -> "Düzenleme"
                 Kind.COMMAND -> "Komut"
                 Kind.CHECK -> "Denetim"
+                Kind.GAP -> return "Bitirmeden önce eksik bulundu: $target"
                 Kind.OTHER -> tool
             }
         val lines = if (added > 0 || removed > 0) " (+$added −$removed)" else ""
@@ -61,6 +63,9 @@ data class WorkStep(
     companion object {
         /** Name of the step in which the job itself runs the tests before it ends. */
         const val CHECK = "check"
+
+        /** Name of the step in which the job sends the model back, because something of the task was still missing. */
+        const val GAP = "gap"
 
         fun from(o: JSONObject): WorkStep =
             WorkStep(

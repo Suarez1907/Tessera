@@ -19,6 +19,7 @@ class WorkStepTest {
         val red = WorkStep(4, "run_shell", "./gradlew test", WorkStep.State.FAILED, exitCode = 1, durationMs = 90_000)
         assertEquals(red, (saved(ChatMessage.Notice(red.title(), step = red)) as ChatMessage.Notice).step)
         assertEquals("Komut: ./gradlew test · başarısız", red.title())
+        assertEquals("Bitirmeden önce eksik bulundu: test yok", WorkStep(0, WorkStep.GAP, "test yok", WorkStep.State.FAILED).title())
     }
 
     @Test

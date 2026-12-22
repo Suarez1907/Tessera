@@ -159,7 +159,32 @@ class PersistentVpsRunnerClient(
          * evolution moved in a real job. Applied last, so it is exactly what the measurement ran with.
          */
         val tuning: JSONObject? = null,
+        /** The chat this message belongs to. Null for a job that stands alone, such as one of a bot. */
+        val conversation: Conversation? = null,
     )
+
+    /**
+     * One message of a chat. The runner lets the model decide whether to answer, to read or to change code, and goes on
+     * where the last job of the same chat stopped. A runner that knows no chats works on the prompt of the job instead.
+     */
+    data class Conversation(
+        val id: String,
+        /** The message as the user sees it in the chat. */
+        val message: String,
+        /** What was said before it, oldest first, for a runner that does not remember this chat. */
+        val history: List<Turn> = emptyList(),
+    ) {
+        data class Turn(
+            val fromUser: Boolean,
+            val text: String,
+        )
+
+        fun toJson(): JSONObject =
+            JSONObject()
+                .put("id", id)
+                .put("message", message)
+                .put("history", JSONArray(history.map { JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("text", it.text) }))
+    }
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
     data class FreePoolEndpointPayload(
@@ -299,6 +324,21 @@ class PersistentVpsRunnerClient(
         val failureSummary: FailureSummary?
             get() = parseFailureSummary(json)
 
+        /** True when the job ended with an answer and changed nothing. */
+        val isAnswer: Boolean
+            get() = json?.optBoolean("answered", false) == true
+
+        /** What the model said to the user at the end; empty for runners that only write a report. */
+        val answer: String
+            get() = json?.optString("answer").orEmpty().trim()
+
+        /** Messages of the user that reached the job too late to be read. */
+        val unreadMessages: List<String>
+            get() {
+                val unread = json?.optJSONArray("unreadMessages") ?: return emptyList()
+                return (0 until unread.length()).map { unread.optString(it).trim() }.filter { it.isNotEmpty() }
+            }
+
         val isStalled: Boolean
             get() = effectiveType in STALLED_EVENT_TYPES || effectiveStatus in STALLED_EVENT_TYPES
 
@@ -356,6 +396,8 @@ class PersistentVpsRunnerClient(
     class PersistentRunnerException(
         val code: Int,
         message: String,
+        /** HTTP 409: the job that already works on this chat or branch. */
+        val runningJobId: String = "",
     ) : IOException(message)
 
     /** Wake sonrası benimsenen adres. [notice] yalnızca sslip.io IP değişiminde doludur. */
@@ -440,6 +482,7 @@ class PersistentVpsRunnerClient(
             if (req.evalBaseSha.isNotBlank()) payload.put("evalBaseSha", req.evalBaseSha.trim())
             if (req.evalVerifyCommand.isNotBlank()) payload.put("evalVerifyCommand", req.evalVerifyCommand.trim())
         }
+        req.conversation?.let { payload.put("conversation", it.toJson()) }
         req.tuning?.let { t -> t.keys().forEach { k -> payload.put(k, t.get(k)) } }
         return payload
     }
@@ -525,7 +568,8 @@ class PersistentVpsRunnerClient(
                 .build()
         val res = Http.execute(b.build(), client)
         if (res.code !in 200..299) {
-            throw PersistentRunnerException(res.code, "VPS /v2/jobs hatası (${res.code}): ${res.body.take(300)}")
+            val running = if (res.code == 409) runCatching { JSONObject(res.body).optString("jobId") }.getOrDefault("") else ""
+            throw PersistentRunnerException(res.code, "VPS /v2/jobs hatası (${res.code}): ${res.body.take(300)}", running)
         }
         val obj =
             runCatching { JSONObject(res.body) }.getOrNull()
@@ -780,6 +824,8 @@ class PersistentVpsRunnerClient(
         jobId: String,
         initialLastEventId: String? = null,
         idleTimeoutMs: Long = 65_000L,
+        /** Also what the model is writing right now, as `live` events. They have no id and are never sent again. */
+        live: Boolean = false,
         onEvent: suspend (JobEvent) -> Unit,
         onReconnect: (suspend (attempt: Int, lastEventId: String?, reason: String) -> Unit)? = null,
         onReconnected: (suspend (lastEventId: String?) -> Unit)? = null,
@@ -812,6 +858,7 @@ class PersistentVpsRunnerClient(
                     .header("Cache-Control", "no-cache")
                     .withAuth()
             lastEventId?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Last-Event-ID", it) }
+            if (live) reqBuilder.header("X-Tessera-Live", "1")
 
             var receivedAnyInAttempt = false
             var failureReason: String? = null

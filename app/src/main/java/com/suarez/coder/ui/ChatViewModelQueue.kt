@@ -180,7 +180,8 @@ internal fun ChatViewModel.advanceChatQueueAfterTerminal(
         )
         return null
     }
-    if (settings.autoMergeOnGreenCi && !mergedVerified) {
+    // An answer has nothing to merge.
+    if (settings.autoMergeOnGreenCi && !mergedVerified && terminal?.isAnswer != true) {
         pauseChatQueue("Otomatik merge doğrulanmadı (CI kırmızı veya merge başarısız); kuyruk duraklatıldı.")
         return null
     }

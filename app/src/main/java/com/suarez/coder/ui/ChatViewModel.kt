@@ -977,6 +977,12 @@ class ChatViewModel(
     internal var modeOverriddenByFallback = false
     internal val vpsJobStreams = java.util.concurrent.ConcurrentHashMap<String, Job>()
     internal val lastVpsJobStreams = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /** True while the user has the app before them. Then the chat itself says that a reply is there. */
+    internal var onScreen = false
+
+    /** Chats that a job on the VPS works on right now, or will as soon as the runner has taken it. */
+    internal val vpsChats = java.util.concurrent.ConcurrentHashMap<String, VpsChatRun>()
     internal var persistentRunnerClientFactory: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
 
     /** A run and the chat it belongs to; it keeps going when the user switches chats (background task). */
@@ -2099,13 +2105,11 @@ class ChatViewModel(
 
     // Self-evolution state and actions: EvolutionController.kt
 
+    /** Brings the screen to [work]. Only what differs is touched, so a step that ends does not redraw the whole chat. */
     internal fun sync(work: List<ChatMessage>) {
-        if (messages.size <= work.size && messages.indices.all { messages[it] === work[it] }) {
-            for (i in messages.size until work.size) messages += work[i]
-        } else {
-            messages.clear()
-            messages.addAll(work)
-        }
+        for (i in 0 until minOf(messages.size, work.size)) if (messages[i] !== work[i]) messages[i] = work[i]
+        if (messages.size > work.size) messages.removeRange(work.size, messages.size)
+        for (i in messages.size until work.size) messages += work[i]
     }
 
     fun answer(ok: Boolean) {

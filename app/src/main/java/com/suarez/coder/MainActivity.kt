@@ -242,12 +242,14 @@ class MainActivity : ComponentActivity() {
     /** Back in the foreground: reattach to VPS jobs whose stream died while the app was in the background. */
     override fun onStart() {
         super.onStart()
+        vm.onScreen = true
         vm.reconnectAllPendingVpsJobs()
     }
 
     /** Uygulama arka plana geçince bekleyen sohbet kayıtları hemen yazılır (süreç öldürülse de kaybolmaz). */
     override fun onStop() {
         super.onStop()
+        vm.onScreen = false
         vm.flushPendingSaves()
     }
 
