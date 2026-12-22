@@ -1,5 +1,7 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.conversation.ConversationStore
+
 /**
  * `./gradlew :vps-runner:installDist` ile üretilen dağıtımın giriş noktası.
  *
@@ -41,6 +43,8 @@ fun main() {
         System.getenv("VPS_RUNNER_WORKTREES_DIR")?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
             ?: java.io.File("/opt/workspaces/worktrees")
     val checkpointStore = com.suarez.coder.vps.checkpoint.JobCheckpointStore(java.io.File(dataDir, "job-checkpoints.json"))
+    // A stand-in for GitHub, so that a second runner can be tried out without touching real pull requests.
+    val githubApiBase = System.getenv("TESSERA_GITHUB_API")?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: "https://api.github.com"
     val server = VpsHttpServer(
         requestedPort = port,
         host = host,
@@ -50,11 +54,14 @@ fun main() {
         engine =
             VpsWheelJobRunner(
                 workspacesRoot = worktreesDir,
+                githubApiBase = githubApiBase,
                 speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0",
                 explorationDuplicateReadBlock = System.getenv("TESSERA_BLOCK_DUPLICATE_READS") != "0",
                 checkpointStore = checkpointStore,
                 coreByDefault = true,
+                conversations = ConversationStore(java.io.File(dataDir, "conversations")),
             ),
+        githubApiBase = githubApiBase,
         toolWorkspacesRoot = dataDir,
         enablePricingCatalogSync = true,
         jobStoreDir = java.io.File(dataDir, "job-history"),

@@ -52,12 +52,27 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `review` | Bitmeden önce değişikliği bir kez inceletir. | bir çağrı; ölçülen 20 işte hiçbir şey bulmadığı için kapalı |
 | `swarm` | Büyük görevi kendiliğinden kollara böler. | kol başına bir konuşma; kapalı. Uygulamadaki paralel sürü ayarı bundan bağımsız çalışır. |
 
+## Sohbet
+
+`POST /v2/jobs` gövdesinde `conversation` alanı varsa iş, bir sohbetin mesajıdır: `{"id": "...", "message": "kullanıcının yazdığı", "history": [{"role": "user", "text": "..."}]}`. İstemci kullanıcının her mesajını ayrı iş olarak gönderir. Neyin gerektiğine model karar verir:
+
+- **Sohbet ve soru:** Düz yanıtla biter. Derleme, commit ve PR olmaz. Bitiş olayında `answered: true` ve `answer` bulunur.
+- **Kod işi:** Yukarıdaki döngü ve denetimlerle yürür, taslak PR ile biter. Sonraki mesaj aynı PR'a ekler; PR birleşmişse yeni PR açılır.
+- **Kaldığı yerden sürme:** Konuşma `conversations/` klasöründe 13 gün saklanır (gizli değerler maskelenir). Sonraki mesaj önceki okumaları ve değişiklikleri bilerek, sağlayıcının önbelleğinden başlar. Durdurulan ya da teslim edilemeyen değişiklik çalışma kopyasına geri konur; arada değişen dosyalar modele söylenir.
+- **Sıra:** Sohbet mesajı dolu sunucuda da hemen başlar, ancak dosya değiştirmeden ya da derlemeden önce sıradan yer alır.
+- **Canlı metin:** `GET /v2/jobs/{id}/events?live=1` yazılmakta olan yanıtı `live` olaylarıyla gönderir (`offset` kadar karakter kalır, `text` eklenir). Bu olaylar saklanmaz.
+
+`conversation` göndermeyen istemci ve `wheel`/`minimal` döngüleri eskisi gibi `prompt` ile çalışır.
+
+## Ayarlar
+
 Bir katmanı runner'ın tümünde açıp kapatmak için `TESSERA_CORE_<KATMAN>` değişkeni (`0` ya da `1`), tek bir işte `harnessFlags` alanı kullanılır: `{"TESSERA_CORE_MAP": false}`. Evrim `map`, `start`, `batch`, `wrapup`, `tests_first` ve `review` katmanlarını tekrar koşularında açıp kapatarak ölçer.
 
 | Değişken | Anlamı |
 |---|---|
-| `TESSERA_CORE_HARNESS` | `1`: döngü adı vermeyen işler bu döngüde koşar. `0`: eski çark döngüsünde koşar. Tek bir iş kendi döngüsünü `harness` alanıyla seçer (`core`, `wheel`, `minimal`). |
+| `TESSERA_CORE_HARNESS` | `1` (varsayılan): döngü adı vermeyen işler bu döngüde koşar. `0`: eski çark döngüsünde koşar. Tek bir iş kendi döngüsünü `harness` alanıyla seçer (`core`, `wheel`, `minimal`). |
 | `TESSERA_EVAL_NETWORK` | `1`: değerlendirme işlerinde (`evalOnly`) ajanın komutları tüm ağa çıkabilir. Varsayılanda yalnızca paket depolarına çıkarlar, çünkü herkese açık bir depoda yanıt GitHub'dan indirilebilir. |
+| `TESSERA_GITHUB_API` | GitHub yerine konuşulacak adres; gerçek PR açmadan deneme yapmak için. Boşsa `https://api.github.com`. |
 | `VPS_RUNNER_DATA_DIR`, `VPS_RUNNER_WORKTREES_DIR` | İş geçmişi ve çalışma kopyalarının klasörleri. Aynı makinedeki ikinci bir runner ikisini de ayrı almalıdır. |
 
 # Godot projeleri
