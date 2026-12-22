@@ -143,6 +143,15 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aTextIsTheSummaryOfAFinishWithoutOne() {
+        val host = ScriptedHost(reply(text = "It is line 3."), reply(call("finish", "summary" to "")))
+        val out = run(host)
+        assertEquals(CoreStop.FINISHED, out.stop)
+        assertEquals("It is line 3.", out.summary)
+        assertTrue(host.requests[1].last(), host.requests[1].last().contains("with an empty summary the text you just wrote is kept"))
+    }
+
+    @Test
     fun oldMessagesKeepTheirBytes() {
         val host =
             ScriptedHost(

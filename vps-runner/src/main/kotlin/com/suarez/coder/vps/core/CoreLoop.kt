@@ -353,7 +353,8 @@ internal class CoreLoop(
             "Your reply was cut off before it reached a tool call. Your thoughts so far are kept. Act on them now with the next tool calls, " +
                 "and think on once you see the results. $IN_PARTS"
         const val TEXT_ONLY_NUDGE =
-            "Text alone does nothing here. Call a tool to go on, or call finish with your summary when every requirement is done and checked."
+            "Text alone does nothing here. Call a tool to go on, or call finish when every requirement is done and checked: " +
+                "with an empty summary the text you just wrote is kept as the summary."
         const val USER_MESSAGE_PREFIX = "The user sent this while you were working. The original task still stands; take this into account:\n"
 
         private fun hasReasoning(message: JSONObject): Boolean = REASONING_KEYS.any { message.has(it) && !message.isNull(it) }

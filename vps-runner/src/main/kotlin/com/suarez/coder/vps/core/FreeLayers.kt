@@ -256,6 +256,7 @@ internal class WrapUpLayer(
 /** Tells the model twice that the job's money or turns run out, so it lands the work instead of being cut off. */
 internal class LandingLayer(
     private val limits: CoreLimits,
+    private val readOnly: Boolean = false,
     private val spentUsd: (CoreSession) -> Double,
 ) : CoreLayer {
     override val id = "landing"
@@ -268,11 +269,21 @@ internal class LandingLayer(
         return when {
             stage < 2 && share >= LAST_CALL -> {
                 stage = 2
-                "Almost all of this job's budget is used. Make the code compile, run one check and call finish now; work that is not finished is judged as it is."
+                "Almost all of this job's budget is used. " +
+                    if (readOnly) {
+                        "Call finish now with the answer from what you have read, and say what you could not look up."
+                    } else {
+                        "Make the code compile, run one check and call finish now; work that is not finished is judged as it is."
+                    }
             }
             stage < 1 && share >= FIRST_CALL -> {
                 stage = 1
-                "About ${(share * 100).toInt()}% of this job's budget is used. Close the open requirements first, run the check and call finish."
+                "About ${(share * 100).toInt()}% of this job's budget is used. " +
+                    if (readOnly) {
+                        "Look up only what the answer still needs, then call finish with it."
+                    } else {
+                        "Close the open requirements first, run the check and call finish."
+                    }
             }
             else -> ""
         }
@@ -337,7 +348,9 @@ internal class StartLayer(
  * Reminds a model that looks up or edits one thing per reply that a reply can hold several calls. Every reply sends the
  * whole conversation again, so ten lookups in three replies are faster and cheaper than in ten.
  */
-internal class BatchLayer : CoreLayer {
+internal class BatchLayer(
+    private val readOnly: Boolean = false,
+) : CoreLayer {
     override val id = "batch"
     override val cost = LayerCost.FREE
     private var lookups = 0
@@ -351,7 +364,8 @@ internal class BatchLayer : CoreLayer {
         if (notes >= MAX_NOTES || session.advisedAtTurn == session.turns) return ""
         val note =
             when {
-                lookups >= MIN_LOOKUPS -> "Your last $lookups replies looked up one thing each. Name what the next edit still needs and put those calls into one reply."
+                lookups >= MIN_LOOKUPS ->
+                    "Your last $lookups replies looked up one thing each. Name what the ${if (readOnly) "answer" else "next edit"} still needs and put those calls into one reply."
                 edits >= MIN_EDITS -> "Your last $edits replies made one edit each. Put all changes you already know into one reply: one edit_file call per file, with every place of that file in edits."
                 else -> return ""
             }

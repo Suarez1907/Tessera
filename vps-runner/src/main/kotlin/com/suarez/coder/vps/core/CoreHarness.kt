@@ -36,11 +36,11 @@ internal class CoreHarness(
     /** At a finish the layers are asked in this order: cheap checks first, the build next, the second opinion last. */
     val layers: List<CoreLayer> =
         buildList {
-            add(LandingLayer(setup.limits) { host.spentUsd() ?: it.costUsd })
+            add(LandingLayer(setup.limits, setup.readOnly) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host))
             val contract = TaskContract.extract(setup.task)
             if (!setup.readOnly) add(StartLayer(contract, worktreeRoot))
-            add(BatchLayer())
+            add(BatchLayer(setup.readOnly))
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
             add(SuiteLayer(setup.task, toolbox, affected, host))

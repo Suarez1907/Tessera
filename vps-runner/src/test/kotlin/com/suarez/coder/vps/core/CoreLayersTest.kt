@@ -236,6 +236,27 @@ class CoreLayersTest {
         }
 
     @Test
+    fun aJobThatOnlyReadsIsAskedForItsAnswer() =
+        runBlocking {
+            var spent = 0.7
+            val session = CoreSession("s", "t")
+            val landing = LandingLayer(CoreLimits(maxTurns = 1_000, maxBudgetUsd = 1.0), readOnly = true) { spent }
+            val first = landing.afterTurn(session)
+            spent = 0.95
+            val notes = listOf(first, landing.afterTurn(session))
+            assertTrue("$notes", notes.all { it.contains("answer") })
+            val batch = BatchLayer(readOnly = true)
+            val hint =
+                (1..4).map {
+                    session.turnResults = listOf(CoreToolResult(CoreToolCall("c", "read_file", JSONObject()), "OK"))
+                    session.turns++
+                    batch.afterTurn(session)
+                }.last()
+            assertTrue(hint, hint.contains("what the answer still needs"))
+            assertFalse("nothing to edit or to build", (notes + hint).any { it.contains("edit") || it.contains("compile") || it.contains("check and call") })
+        }
+
+    @Test
     fun stuckSpeaksWhenEditsDoNotHelp() =
         runBlocking {
             val layer = StuckLayer()
