@@ -77,6 +77,7 @@ import com.suarez.coder.vps.core.CoreToolCall
 import com.suarez.coder.vps.core.CoreToolbox
 import com.suarez.coder.vps.core.LayerCost
 import com.suarez.coder.vps.core.LayerSwitches
+import com.suarez.coder.vps.core.TaskContract
 import com.suarez.coder.vps.core.TreeState
 import com.suarez.coder.vps.critic.CriticVerifierContext
 import com.suarez.coder.vps.decision.Decision2Client
@@ -1166,7 +1167,7 @@ class VpsWheelJobRunner(
                 // too, because it measures what a real job gets.
                 val coreChosen = CoreHarness.isEnabled(spec, envProvider)
                 if (coreChosen) {
-                    tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir) }.getOrDefault(""))
+                    tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir, TaskContract.extract(spec.prompt).files) }.getOrDefault(""))
                 } else if (!spec.evalOnly) {
                     tools.startGradlePrewarm()
                 }

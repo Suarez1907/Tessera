@@ -42,6 +42,8 @@ class AffectedTestsTest {
         repo.write("docs/build.gradle.kts", "// no sources\n")
         assertEquals(":core:testClasses :server:testClasses", AffectedTests.warmUpTasks(repo.root))
         assertEquals("", AffectedTests.warmUpTasks(tmp.newFolder("empty")))
+        val named = listOf("README.md", "app/src/main/kotlin/a/Screen.kt")
+        assertEquals(":core:testClasses :server:testClasses :app:compileDebugUnitTestKotlin", AffectedTests.warmUpTasks(repo.root, named))
     }
 
     @Test

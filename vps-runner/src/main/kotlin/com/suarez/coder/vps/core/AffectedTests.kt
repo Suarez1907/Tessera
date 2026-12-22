@@ -226,12 +226,17 @@ internal class AffectedTests(
     companion object {
         /**
          * Gradle tasks that compile code and tests of the modules a job can test quickly, so that the first real build
-         * starts warm. An Android module takes minutes and would only be in the way. Blank when there is nothing to do.
+         * starts warm. An Android module takes minutes and is only in the way, unless the task names one of its files: then
+         * its first build is needed anyway and gets done while the model reads. Blank when there is nothing to do.
          */
-        fun warmUpTasks(root: File): String {
+        fun warmUpTasks(
+            root: File,
+            namedFiles: List<String> = emptyList(),
+        ): String {
             val gradleRoot = BuildRootDetector.gradleRoot(root) ?: return ""
-            val modules = gradleModules(gradleRoot).filter { !it.android && File(it.dir, "src").isDirectory }.sortedBy { it.path }
-            return modules.take(MAX_WARM_UP_MODULES).joinToString(" ") { it.compileTask }
+            val (android, quick) = gradleModules(gradleRoot).filter { File(it.dir, "src").isDirectory }.sortedBy { it.path }.partition { it.android }
+            val named = android.filter { module -> namedFiles.any { File(root, it).startsWith(module.dir) } }
+            return (quick.take(MAX_WARM_UP_MODULES) + named.take(1)).joinToString(" ") { it.compileTask }
         }
 
         private fun gradleModules(gradleRoot: File): List<Module> =
