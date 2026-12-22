@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.core.WrittenCalls
 import com.suarez.coder.vps.llm.OpenAiStreamAccumulator
 import org.json.JSONObject
 
@@ -37,7 +38,7 @@ class LiveReply(
     /** Called for every piece of the reply. Clients are woken a few times a second, not for each word. */
     fun update(reply: OpenAiStreamAccumulator) {
         if (clockNs() - publishedNs < MIN_GAP_NS) return
-        val shown = redact(reply.text)
+        val shown = redact(WrittenCalls.textBefore(reply.text))
         // Thoughts and arguments change with every piece, so one line and a size are all a client needs of them.
         val line = if (shown.isBlank()) redact(reply.reasoning.takeLast(MAX_THOUGHT_CHARS * 2).trim().substringAfterLast('\n').takeLast(MAX_THOUGHT_CHARS)) else ""
         synchronized(monitor) { publish(shown, line, reply.openCall, reply.openCallChars) }
