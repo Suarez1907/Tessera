@@ -87,14 +87,12 @@ class PromptContractCheckerTest {
     fun minimalCodingLoop_rejectsPrematureFinishUntilMissingFileCreatedAndTestPasses() =
         runBlocking {
             val root = tempFolder.newFolder("loop-contract")
-            val tools =
-                VpsLocalTools(
-                    root = root,
-                    shellRunner =
-                        VpsLocalTools.ShellRunner { cmd, _, _ ->
-                            VpsLocalTools.CommandResult(exitCode = 0, output = "BUILD SUCCESSFUL for $cmd")
-                        },
-                )
+            val gradlew = File(root, "gradlew").apply {
+                writeText("#!/usr/bin/env bash\necho BUILD SUCCESSFUL\nexit 0\n")
+                setExecutable(true)
+            }
+            assertTrue(gradlew.canExecute())
+            val tools = VpsLocalTools(root = root)
             val loop =
                 MinimalCodingLoop(
                     worktreeRoot = root,
@@ -168,7 +166,7 @@ class PromptContractCheckerTest {
                 }
             assertEquals("completed", outcome.stopReason)
             assertEquals("all green", outcome.summary)
-            assertEquals(1, contractEvents.size)
+            assertEquals(contractEvents.toString(), 1, contractEvents.size)
             assertEquals(3, callCount)
         }
 }

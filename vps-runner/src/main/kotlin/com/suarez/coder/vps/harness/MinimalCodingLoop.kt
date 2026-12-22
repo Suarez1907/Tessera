@@ -277,7 +277,7 @@ internal class MinimalCodingLoop(
                         .put("message", "[$turns] ${call.name}"),
                 )
                 val output = executeTool(call.name, call.args)
-                if (call.name in WRITE_TOOLS && !output.startsWith("ERROR:")) {
+                if ((call.name == "write_file" || call.name == "edit_file") && !output.startsWith("ERROR:")) {
                     hasFileEdits = true
                     passedShellCommandsAfterLastEdit.clear()
                     lastShellFailed = false
