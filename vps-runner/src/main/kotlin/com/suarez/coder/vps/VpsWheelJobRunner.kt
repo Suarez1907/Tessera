@@ -147,6 +147,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -1921,18 +1922,8 @@ class VpsWheelJobRunner(
                 return null
             }
             if (spec.effectiveWaitForCi() && ciToken.isNotBlank() && heldSha.isNotBlank()) {
-                val watched =
-                    ciWatch.watch(spec.repo, heldSha, ciToken) { msg ->
-                        // Waiting on CI is not stagnation: without this a CI run longer than the watchdog window
-                        // handed a finished job to the architect for a new plan.
-                        watchdog.recordExternalWait("ci_wait")
-                        ctx.emit(
-                            "ci",
-                            JSONObject()
-                                .put("status", "PENDING")
-                                .put("message", msg),
-                        )
-                    }
+                if (chat != null) showDelivery()
+                val watched = ciVerdict(ciToken) ?: return DeliveryStep.RETRY.also { reopenForUser(workerMessages) }
                 heldCiStatus = watched.status
                 heldFailingChecks = watched.failingChecks
                 // Measurement: only the first CI verdict of the job's first push answers "did local verification catch it".
@@ -1989,6 +1980,59 @@ class VpsWheelJobRunner(
                 }
             }
             return null
+        }
+
+        /** What GitHub CI says about the delivered commit. Null when the user of the chat wrote something first: nobody has to wait for CI to be heard. */
+        private suspend fun ciVerdict(token: String): VpsGitHubCiWatcher.WatchResult? =
+            coroutineScope {
+                val verdict =
+                    async {
+                        ciWatch.watch(spec.repo, heldSha, token) { msg ->
+                            // Waiting on CI is not stagnation: without this a CI run longer than the watchdog window
+                            // handed a finished job to the architect for a new plan.
+                            watchdog.recordExternalWait("ci_wait")
+                            ctx.emit(
+                                "ci",
+                                JSONObject()
+                                    .put("status", "PENDING")
+                                    .put("message", msg),
+                            )
+                        }
+                    }
+                while (chat != null && !ctx.hasUserMessages && withTimeoutOrNull(INBOX_POLL_MS) { verdict.join() } == null) Unit
+                if (chat != null && ctx.hasUserMessages) {
+                    verdict.cancel()
+                    null
+                } else {
+                    verdict.await()
+                }
+            }
+
+        /** The user wrote while CI was running. The conversation goes on, and what it changes joins the same pull request. */
+        private fun reopenForUser(workerMessages: AppendOnlyTail) {
+            val texts = ctx.drainUserMessages().map { secretMasker.mask(it) }
+            workerMessages +=
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", "$DELIVERED_NOTE_START $heldPrUrl. GitHub CI is still checking it. The user writes:\n\n${texts.joinToString("\n\n")}")
+            verified = false
+            allowWipCheckpointOnStop = true
+            deliveryPass = true
+        }
+
+        /** The finished work, for a chat to show while CI is still running. */
+        private fun showDelivery() {
+            ctx.emit(
+                "delivered",
+                JSONObject()
+                    .put("message", tools.redactSensitiveText(selfReview, sensitiveValues).take(MAX_ANSWER_CHARS))
+                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("prNumber", heldPrNumber)
+                    .put("branch", spec.newBranch)
+                    .put("files", changedFilesJson())
+                    .put("checks", checksJson())
+                    .put("ciStatus", "PENDING"),
+            )
         }
 
         /** Static guard report for the change the Critic would review. Null when that diff cannot be read; the Critic then runs without the guard. */
@@ -4703,7 +4747,7 @@ class VpsWheelJobRunner(
                 "completed",
                 JSONObject()
                     .put("summary", summaryText)
-                    .put("answer", tools.redactSensitiveText(workerFinalSummary, sensitiveValues).take(8_000))
+                    .put("answer", tools.redactSensitiveText(lastWords.ifBlank { workerFinalSummary }, sensitiveValues).take(MAX_ANSWER_CHARS))
                     .put("whatWasDone", whatWasDone)
                     .put("modelBreakdown", telemetry.modelBreakdownJson())
                     .put("modelUsageText", modelBreakdownText)
@@ -5420,16 +5464,23 @@ class VpsWheelJobRunner(
                         if (chat != null && (outcome.stop == CoreStop.ANSWERED || outcome.stop == CoreStop.FINISHED && outcome.changedFiles.isEmpty())) {
                             // Something the user wrote while the reply was on its way belongs to the same talk.
                             val late = host.userMessages()
-                            if (late.isEmpty()) {
+                            if (late.isEmpty() && heldPrUrl == null) {
                                 keep()
                                 answerInChat(outcome)
                                 return true
                             }
                             ctx.emit("assistant", JSONObject().put("message", outcome.summary))
                             late.forEach { session.addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + it) }
+                            if (late.isNotEmpty()) continue
+                            // The user asked something while CI was running. The change stands as it was delivered, and only CI is still open.
+                            lastWords = outcome.summary
+                            verified = true
+                            if (watchCiAndRepair(mailbox, VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)) == null) break@delivery
+                            readMail()
                             continue
                         }
                         selfReview = outcome.summary
+                        lastWords = ""
                         workerSummaries += outcome.summary
                         allTouchedFiles += outcome.changedFiles
                         turnChangedPaths.invalidate()
@@ -5456,6 +5507,7 @@ class VpsWheelJobRunner(
                         deliveryPass = true
                         continue@delivery
                     }
+                    noteFinalChecks(session)
                     if (deliver(mailbox) == DeliveryStep.RETRY) {
                         readMail()
                         continue@delivery
@@ -5467,13 +5519,19 @@ class VpsWheelJobRunner(
                 throw t
             }
             keep()
-            finalChecks = session.work.let { it.passedNow + listOfNotNull(it.lastCheck?.takeIf { last -> !last.passed && last.editSeq == it.editSeq }) }
             completeJob()
             return true
         }
 
         /** Builds and tests that ran on exactly the delivered files. */
         private var finalChecks: List<CheckRun> = emptyList()
+
+        /** What a chat said last, when that is not the summary of the delivered work. */
+        private var lastWords = ""
+
+        private fun noteFinalChecks(session: CoreSession) {
+            finalChecks = session.work.let { it.passedNow + listOfNotNull(it.lastCheck?.takeIf { last -> !last.passed && last.editSeq == it.editSeq }) }
+        }
 
         private fun checksJson(): JSONArray =
             JSONArray(
@@ -9720,6 +9778,13 @@ class VpsWheelJobRunner(
         }
 
         private const val MAX_LISTED_CHECKS = 6
+
+        /** The closing words of a job, as clients get them. */
+        private const val MAX_ANSWER_CHARS = 8_000
+
+        /** How often a job that waits for CI looks for a message of the user. */
+        private const val INBOX_POLL_MS = 500L
+        private const val DELIVERED_NOTE_START = "[harness] Your change is delivered in"
         private const val MAX_LISTED_FILES = 200
         private val CLEAN_STOP_TERMINAL_TYPES = setOf("completed", "done", "hard_stop", "cancelled", "canceled")
 

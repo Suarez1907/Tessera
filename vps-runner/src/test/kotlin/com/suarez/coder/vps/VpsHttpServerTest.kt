@@ -251,8 +251,8 @@ class VpsHttpServerTest {
         val s = start(engine)
         val jobId = JSONObject(post(s, "/v2/jobs", jobBody()).second).getString("jobId")
         val answers =
-            listOf("?live=1", "").map {
-                client.newCall(Request.Builder().url(url(s, "/v2/jobs/$jobId/events$it")).header("Authorization", "Bearer sekret").build()).execute()
+            listOf("1", "0").map {
+                client.newCall(Request.Builder().url(url(s, "/v2/jobs/$jobId/events")).header("Authorization", "Bearer sekret").header("X-Tessera-Live", it).build()).execute()
             }
         watched.countDown()
         val (live, plain) = answers.map { answer -> answer.use { it.body!!.string() } }

@@ -60,7 +60,7 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 - **Kod işi:** Yukarıdaki döngü ve denetimlerle yürür, taslak PR ile biter. Sonraki mesaj aynı PR'a ekler; PR birleşmişse yeni PR açılır.
 - **Kaldığı yerden sürme:** Konuşma `conversations/` klasöründe 13 gün saklanır (gizli değerler maskelenir). Sonraki mesaj önceki okumaları ve değişiklikleri bilerek, sağlayıcının önbelleğinden başlar. Durdurulan ya da teslim edilemeyen değişiklik çalışma kopyasına geri konur; arada değişen dosyalar modele söylenir.
 - **Sıra:** Sohbet mesajı dolu sunucuda da hemen başlar, ancak dosya değiştirmeden ya da derlemeden önce sıradan yer alır.
-- **Canlı metin:** `GET /v2/jobs/{id}/events?live=1` yazılmakta olan yanıtı `live` olaylarıyla gönderir (`offset` kadar karakter kalır, `text` eklenir). Bu olaylar saklanmaz.
+- **Canlı metin:** `GET /v2/jobs/{id}/events` isteğine `X-Tessera-Live: 1` başlığı eklenince yazılmakta olan yanıt da `live` olaylarıyla gelir (`offset` kadar karakter kalır, `text` eklenir). Bu olaylar saklanmaz.
 
 `conversation` göndermeyen istemci ve `wheel`/`minimal` döngüleri eskisi gibi `prompt` ile çalışır.
 

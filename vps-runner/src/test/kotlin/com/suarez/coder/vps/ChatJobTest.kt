@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,13 +20,14 @@ class ChatJobTest : CoreJobTestBase() {
         message: String,
         vararg bindings: VpsModelBinding,
         history: List<ConversationSpec.Turn> = said.toList(),
+        waitForCi: Boolean = false,
         during: (VpsJobRegistry.Job) -> Unit = {},
     ): VpsJobRegistry.Job {
         sent++
         val job =
             run(
                 spec(*bindings, prompt = "As one text, for runners without chats: $message")
-                    .copy(newBranch = "feat/chat-$sent", conversation = ConversationSpec("chat-1", message, history)),
+                    .copy(newBranch = "feat/chat-$sent", waitForCi = waitForCi, conversation = ConversationSpec("chat-1", message, history)),
                 jobId = "job-$sent",
                 during = during,
             )
@@ -195,6 +197,69 @@ class ChatJobTest : CoreJobTestBase() {
         assertEquals("Saati bilmiyorum.", job.end().getString("answer"))
         assertTrue(job.trace(), job.payloads("assistant").any { it.getString("message") == "Selam!" })
         assertTrue(lastSeen().last(), "Bir de saat kaç?" in lastSeen().last())
+    }
+
+    /** A job in a repository with CI. [messages] reach it one by one, each while it waits for the checks of its last push. */
+    private fun sayWithCi(
+        message: String,
+        vararg messages: String,
+    ): VpsJobRegistry.Job {
+        val clone = File(tmp.newFolder(), "work")
+        git(clone.parentFile, "clone", "-q", origin.path, clone.path)
+        File(clone, ".github/workflows/ci.yml").apply { parentFile.mkdirs() }.writeText("on: push\n")
+        git(clone, "add", "-A")
+        git(clone, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ci")
+        git(clone, "push", "-q", "origin", "main")
+        lateinit var running: VpsJobRegistry.Job
+        val waiting = ArrayDeque(messages.toList())
+        checkRuns = {
+            val next = waiting.removeFirstOrNull()
+            if (next != null) running.inbox.add(next)
+            JSONArray().apply { if (next == null && running.inbox.isEmpty()) put(JSONObject("""{"id":1,"name":"test","status":"completed","conclusion":"success"}""")) }
+        }
+        return say(message, waitForCi = true) { running = it }
+    }
+
+    @Test
+    fun theWorkIsShownBeforeCiEndsAndAQuestionInBetweenIsAnswered() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("run_shell", "command" to "./gradlew test --tests '*HelloTest'"))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        reply(text = "Yalnızca bir dosya değişti.")
+
+        val job = sayWithCi("hello() \"hello world\" döndürsün", "Kaç dosya değişti?")
+
+        assertEquals(job.trace(), "completed", job.status)
+        val shown = job.payloads("delivered").first()
+        assertEquals("hello() now greets the world.", shown.getString("message"))
+        assertEquals("PENDING", shown.getString("ciStatus"))
+        assertEquals(9, shown.getInt("prNumber"))
+        assertEquals("src/main/kotlin/demo/Hello.kt", shown.getJSONArray("files").getJSONObject(0).getString("path"))
+        assertTrue(shown.toString(), shown.getJSONArray("checks").getJSONObject(0).getBoolean("passed"))
+        val asked = lastSeen().last()
+        assertTrue(asked, "Kaç dosya değişti?" in asked && "pull/9" in asked)
+        assertEquals("Yalnızca bir dosya değişti.", job.payloads("assistant").last().getString("message"))
+        assertEquals("Yalnızca bir dosya değişti.", job.end().getString("answer"))
+        assertEquals("GREEN", job.end().getString("ciStatus"))
+        assertEquals(9, job.end().getInt("prNumber"))
+        assertEquals("the question changed nothing", "1", git(origin, "rev-list", "--count", "main..feat/chat-1").trim())
+    }
+
+    @Test
+    fun aWishDuringCiJoinsTheSamePullRequest() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        reply(edit("\"bye\"", "\"goodbye\"", "Bye"))
+        reply(call("finish", "summary" to "bye() says goodbye."))
+
+        val job = sayWithCi("hello() \"hello world\" döndürsün", "bye() de \"goodbye\" desin")
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(listOf("hello() now greets the world.", "bye() says goodbye."), job.payloads("delivered").map { it.getString("message") })
+        assertEquals("bye() says goodbye.", job.end().getString("answer"))
+        assertEquals(9, job.end().getInt("prNumber"))
+        assertEquals("GREEN", job.end().getString("ciStatus"))
+        assertTrue(on("feat/chat-1", "Hello").orEmpty().contains("\"hello world\"") && on("feat/chat-1", "Bye").orEmpty().contains("\"goodbye\""))
     }
 
     @Test

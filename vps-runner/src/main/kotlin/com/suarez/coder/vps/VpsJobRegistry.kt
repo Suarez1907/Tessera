@@ -741,6 +741,8 @@ class VpsJobContext(
         job.emit(type, payload)
     }
 
+    internal val hasUserMessages: Boolean get() = job.inbox.isNotEmpty()
+
     /** Takes the user's messages that arrived since the last call (oldest first). */
     fun drainUserMessages(): List<String> {
         val out = ArrayList<String>()

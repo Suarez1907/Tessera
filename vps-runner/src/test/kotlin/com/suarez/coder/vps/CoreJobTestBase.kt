@@ -34,6 +34,9 @@ abstract class CoreJobTestBase {
     /** The pull request on the made-up GitHub; null until a job opens one. */
     protected var pullRequest: JSONObject? = null
 
+    /** What GitHub CI shows for a commit. Made up when it is asked for; with no runs the job goes on waiting. */
+    protected var checkRuns: () -> JSONArray = { JSONArray() }
+
     /** One entry per model call: the reply, made when the call arrives. */
     protected val replies = ConcurrentLinkedQueue<() -> JSONObject>()
 
@@ -101,6 +104,7 @@ abstract class CoreJobTestBase {
             }
             path == "/pulls/${pullRequest?.getInt("number")}" -> json(200, pullRequest!!)
             path.startsWith("/pulls?head=") -> json(200, JSONArray(listOfNotNull(open)))
+            path.startsWith("/commits/") && "/check-runs" in path -> json(200, JSONObject().put("check_runs", checkRuns()))
             else -> json(200, "[]")
         }
     }
@@ -282,6 +286,7 @@ abstract class CoreJobTestBase {
                     VpsLocalTools(root = dir, commandRunner = localGitHub, githubApiBase = github.url("/").toString().trimEnd('/'), envProvider = { null })
                 },
                 envProvider = { null },
+                ciWatcher = VpsGitHubCiWatcher(githubApiBase = github.url("/").toString().trimEnd('/'), envProvider = { null }, sleeper = { delay(5) }),
                 retrySleeper = wait,
                 pacingSleeper = wait,
                 rateBudgetScheduler = ModelRateBudgetScheduler(clockMs = { clock?.now ?: System.currentTimeMillis() }, envProvider = { null }),

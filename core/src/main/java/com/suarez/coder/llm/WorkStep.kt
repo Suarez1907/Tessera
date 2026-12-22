@@ -1,0 +1,143 @@
+package com.suarez.coder.llm
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One thing an agent did in a job, as the chat shows and saves it. */
+data class WorkStep(
+    /** Counts the steps of one job, so that a result finds the step it belongs to. */
+    val number: Int,
+    val tool: String,
+    /** What it was done to: a file, a pattern or a command. */
+    val target: String,
+    val state: State = State.RUNNING,
+    val added: Int = 0,
+    val removed: Int = 0,
+    val exitCode: Int? = null,
+    val durationMs: Long = 0,
+) {
+    enum class State { RUNNING, DONE, FAILED }
+
+    enum class Kind { READ, SEARCH, EDIT, COMMAND, CHECK, OTHER }
+
+    val kind: Kind
+        get() =
+            when (tool) {
+                "read_file" -> Kind.READ
+                "rg_search" -> Kind.SEARCH
+                "edit_file", "write_file" -> Kind.EDIT
+                "run_shell" -> Kind.COMMAND
+                CHECK -> Kind.CHECK
+                else -> Kind.OTHER
+            }
+
+    /** One line that says it all, for exported chats and for versions of the app that do not know steps. */
+    fun title(): String {
+        val what =
+            when (kind) {
+                Kind.READ -> "Okuma"
+                Kind.SEARCH -> "Arama"
+                Kind.EDIT -> "Düzenleme"
+                Kind.COMMAND -> "Komut"
+                Kind.CHECK -> "Denetim"
+                Kind.OTHER -> tool
+            }
+        val lines = if (added > 0 || removed > 0) " (+$added −$removed)" else ""
+        val end = if (state == State.FAILED) " · başarısız" else ""
+        return (if (target.isEmpty()) what else "$what: $target") + lines + end
+    }
+
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("n", number)
+            .put("tool", tool)
+            .put("target", target)
+            .put("state", state.name)
+            .put("add", added)
+            .put("del", removed)
+            .put("ms", durationMs)
+            .also { o -> exitCode?.let { o.put("exit", it) } }
+
+    companion object {
+        /** Name of the step in which the job itself runs the tests before it ends. */
+        const val CHECK = "check"
+
+        fun from(o: JSONObject): WorkStep =
+            WorkStep(
+                number = o.optInt("n"),
+                tool = o.optString("tool"),
+                target = o.optString("target"),
+                state = State.entries.firstOrNull { it.name == o.optString("state") } ?: State.DONE,
+                added = o.optInt("add"),
+                removed = o.optInt("del"),
+                exitCode = if (o.has("exit")) o.optInt("exit") else null,
+                durationMs = o.optLong("ms"),
+            )
+    }
+}
+
+/** What a job delivered and what stands behind it. It is saved with the answer it belongs to. */
+data class Delivery(
+    val prUrl: String,
+    val branch: String = "",
+    /** What the runner says about the checks on GitHub: GREEN, FAILED, PENDING, BACKGROUND, TIMEOUT, SKIPPED or empty. */
+    val ci: String = "",
+    val failingChecks: List<String> = emptyList(),
+    val merged: Boolean = false,
+    val files: List<ChangedFile> = emptyList(),
+    val checks: List<Check> = emptyList(),
+    val durationMs: Long = 0,
+    val costUsd: Double = 0.0,
+) {
+    data class ChangedFile(
+        val path: String,
+        val added: Int,
+        val removed: Int,
+    )
+
+    /** A build or test that ran on exactly the delivered files. */
+    data class Check(
+        val command: String,
+        val passed: Boolean,
+    )
+
+    val prNumber: Int? get() = Regex("/pull/(\\d+)").find(prUrl)?.groupValues?.get(1)?.toIntOrNull()
+
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("pr", prUrl)
+            .put("branch", branch)
+            .put("ci", ci)
+            .put("red", JSONArray(failingChecks))
+            .put("merged", merged)
+            .put("files", JSONArray(files.map { JSONObject().put("path", it.path).put("added", it.added).put("removed", it.removed) }))
+            .put("checks", JSONArray(checks.map { JSONObject().put("command", it.command).put("passed", it.passed) }))
+            .put("ms", durationMs)
+            .put("usd", costUsd)
+
+    companion object {
+        fun from(o: JSONObject): Delivery =
+            Delivery(
+                prUrl = o.optString("pr"),
+                branch = o.optString("branch"),
+                ci = o.optString("ci"),
+                failingChecks = o.optJSONArray("red").strings(),
+                merged = o.optBoolean("merged"),
+                files = filesFrom(o.optJSONArray("files")),
+                checks = checksFrom(o.optJSONArray("checks")),
+                durationMs = o.optLong("ms"),
+                costUsd = o.optDouble("usd", 0.0),
+            )
+
+        fun filesFrom(arr: JSONArray?): List<ChangedFile> =
+            arr.objects().map { ChangedFile(it.optString("path"), it.optInt("added"), it.optInt("removed")) }.filter { it.path.isNotEmpty() }
+
+        fun checksFrom(arr: JSONArray?): List<Check> =
+            arr.objects().map { Check(it.optString("command"), it.optBoolean("passed")) }.filter { it.command.isNotEmpty() }
+
+        private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+        private fun JSONArray?.strings(): List<String> =
+            if (this == null) emptyList() else (0 until length()).map { optString(it) }.filter { it.isNotEmpty() }
+    }
+}

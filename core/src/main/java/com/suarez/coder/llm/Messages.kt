@@ -77,6 +77,8 @@ sealed class ChatMessage {
         val model: String = "",
         /** VPS teslim raporu (yalnızca UI'da gösterilir; modele gönderilmez). */
         val deliveryReport: Any? = null,
+        /** What the job behind this answer delivered. Saved with the chat, never sent to the model. */
+        val delivery: Delivery? = null,
     ) : ChatMessage()
 
     data class ToolResult(
@@ -93,6 +95,8 @@ sealed class ChatMessage {
         val isError: Boolean = false,
         /** Machine-readable outcome ([NoticeCode]); logic reads this, never the translatable [text]. */
         val code: String? = null,
+        /** Set for a step of a job on the VPS; [detail] then holds its diff or the start of its output. */
+        val step: WorkStep? = null,
     ) : ChatMessage()
 
     /** Cost bookkeeping for one API call (or cache storage); never sent to the model. */
@@ -292,6 +296,7 @@ object MessageJson {
                 o.put("t", "notice").put("text", m.text).put("err", m.isError)
                 m.detail?.let { o.put("detail", it) }
                 m.code?.let { o.put("code", it) }
+                m.step?.let { o.put("step", it.toJson()) }
             }
 
             is ChatMessage.Summary -> {
@@ -348,6 +353,7 @@ object MessageJson {
                 o.put("t", "assistant").put("text", m.text).put("model", m.model)
                 m.reasoning?.let { o.put("reasoning", it) }
                 m.textSignature?.let { o.put("tsig", it) }
+                m.delivery?.let { o.put("delivery", it.toJson()) }
                 val calls = JSONArray()
                 m.toolCalls.forEach { c ->
                     val co = JSONObject().put("id", c.id).put("name", c.name).put("args", c.args)
@@ -381,6 +387,7 @@ object MessageJson {
                     if (o.has("detail")) o.getString("detail") else null,
                     o.optBoolean("err"),
                     o.optString("code").ifBlank { null },
+                    o.optJSONObject("step")?.let { WorkStep.from(it) },
                 )
             }
 
@@ -446,6 +453,7 @@ object MessageJson {
                     reasoning = if (o.has("reasoning")) o.getString("reasoning") else null,
                     textSignature = if (o.has("tsig")) o.getString("tsig") else null,
                     model = o.optString("model"),
+                    delivery = o.optJSONObject("delivery")?.let { Delivery.from(it) },
                 )
             }
         }
@@ -465,6 +473,9 @@ object NoticeCode {
     const val WATCHDOG_L3 = "watchdog_l3"
     const val HARD_STOP = "hard_stop"
     const val FREE_ONLY_BLOCK = "free_only_block"
+
+    /** A step of a job on the VPS, see [WorkStep]. */
+    const val VPS_STEP = "vps_step"
 
     /** The code of [n], or for legacy notices without one, the code its text used to imply. */
     fun of(n: ChatMessage.Notice): String? = n.code ?: infer(n)

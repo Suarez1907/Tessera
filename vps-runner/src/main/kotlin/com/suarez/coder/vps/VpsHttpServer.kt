@@ -1763,7 +1763,7 @@ class VpsHttpServer(
         }
         var lastId = lastIdHeader
         // The reply as it is being written is for clients that ask for it; older ones show every event they do not know.
-        val seen = if (query["live"] == "1") LiveReply.Seen() else null
+        val seen = if (exchange.requestHeaders.getFirst(LIVE_HEADER) == "1") LiveReply.Seen() else null
         exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
         exchange.responseHeaders.add("Cache-Control", "no-cache")
         exchange.responseHeaders.add("Connection", "keep-alive")
@@ -2218,6 +2218,8 @@ class VpsHttpServer(
             )
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
+        /** Asks the event stream for `live` events, which carry what the model is writing right now. */
+        private const val LIVE_HEADER = "X-Tessera-Live"
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
         private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
         private val RESUME_PATH = Regex("^/v2/jobs/([^/]+)/resume$")
