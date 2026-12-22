@@ -34,6 +34,22 @@ class VpsOutputRedactorTest {
     }
 
     @Test
+    fun pathsOfTheServerAreHiddenAndTheOnesPeopleTalkAboutAreNot() {
+        for (path in listOf("/opt/workspaces/worktrees/job-1/src/A.kt", "/root/.gradle/init.gradle", "/tmp/x.log", "/home/me/file.kt")) {
+            assertEquals("bkz. [path], satır 3", VpsOutputRedactor.text("bkz. $path, satır 3"))
+        }
+        for (text in listOf(
+            "Görevler `~/.gorev.json` dosyasında",
+            "GET /api/users/1 ve /health",
+            "src/**/Foo.kt ile **/home/screen.kt",
+            "WORKDIR /usr/src/app, /etc/nginx/nginx.conf, /dev/null",
+            "https://example.com/home/page",
+        )) {
+            assertEquals(text, VpsOutputRedactor.text(text))
+        }
+    }
+
+    @Test
     fun json_keys_are_preserved_and_secret_values_masked() {
         val json = JSONObject().put("ktlintAutoFormatted", true).put("githubToken", "ghp_zzzzzzzz12345678")
         val out = VpsOutputRedactor.json(json, emptyList())

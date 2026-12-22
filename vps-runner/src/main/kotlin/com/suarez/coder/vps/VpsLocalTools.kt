@@ -216,12 +216,13 @@ class VpsLocalTools(
     /**
      * `TMPDIR`, `TEMP` and `TMP` for `run_shell`: the worktree's `.tessera/tmp` directory, created on first use.
      * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks. `git status` does not show
-     * the directory: a worker that saw it spent several turns on finding out what it was and deleting it.
+     * the directory, nor what the command's own tools leave behind: a worker that saw such files spent turns on deleting them,
+     * and those that the last check left behind were delivered.
      */
     private fun shellTmpEnvironment(): Map<String, String> {
         val dir = File(root.canonicalFile, SHELL_TMP_RELATIVE_DIR)
         dir.mkdirs()
-        GitExclude.add(root, "/$SHELL_TMP_RELATIVE_DIR/")
+        GitExclude.add(root, listOf("/$SHELL_TMP_RELATIVE_DIR/") + GitExclude.GENERATED)
         val path = dir.path
         return mapOf("TMPDIR" to path, "TEMP" to path, "TMP" to path)
     }
@@ -2367,13 +2368,8 @@ class VpsLocalTools(
                         runCatching {
                             commandRunner.run(listOf("git", "diff", "--cached", "--stat"), root).output
                         }.getOrDefault("")
-                    val computed =
-                        listOf(unstagedStat, stagedStat)
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .joinToString("\n")
-                            .ifBlank { "(git diff --stat boş)" }
+                    // The staged change has everything the unstaged one had, and the new files too.
+                    val computed = stagedStat.trim().ifBlank { unstagedStat.trim() }.ifBlank { "(git diff --stat boş)" }
                     lastDiffStat = computed
                     checked(
                         listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),

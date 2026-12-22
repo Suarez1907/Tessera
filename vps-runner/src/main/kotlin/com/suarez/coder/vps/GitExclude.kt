@@ -7,17 +7,25 @@ import java.io.File
  * repository share. Works on the files directly, so it costs no git process and can run before every command.
  */
 internal object GitExclude {
+    /** What build and test tools leave in a repository that has no `.gitignore` for it. No name here is ever a source file. */
+    val GENERATED =
+        listOf(
+            "__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".tox/", ".venv/", "*.egg-info/", ".coverage",
+            "node_modules/", ".next/", ".turbo/", ".parcel-cache/", ".nyc_output/", ".gradle/", ".kotlin/", ".DS_Store",
+        )
+
     /** Returns false when [worktree] is not a git worktree or the file cannot be written. */
     fun add(
         worktree: File,
-        pattern: String,
+        patterns: List<String>,
     ): Boolean =
         runCatching {
             val file = File(commonGitDir(worktree) ?: return false, "info/exclude")
             val text = if (file.isFile) file.readText() else ""
-            if (text.lineSequence().none { it.trim() == pattern }) {
+            val missing = patterns - text.lineSequence().map { it.trim() }.toSet()
+            if (missing.isNotEmpty()) {
                 file.parentFile.mkdirs()
-                file.appendText((if (text.isEmpty() || text.endsWith("\n")) "" else "\n") + pattern + "\n")
+                file.appendText((if (text.isEmpty() || text.endsWith("\n")) "" else "\n") + missing.joinToString("") { "$it\n" })
             }
             true
         }.getOrDefault(false)

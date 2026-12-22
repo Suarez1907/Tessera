@@ -160,6 +160,8 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertTrue(messages(requests[1]).last(), messages(requests[1]).last().contains("greets() FAILED"))
         assertTrue(pushed("src/main/kotlin/demo/Hello.kt").orEmpty().contains("hello world"))
         assertEquals("https://github.com/Suarez1907/Tessera/pull/9", JSONObject(job.events.last().data).getString("prUrl"))
+        val stat = JSONObject(job.events.last().data).getString("diffStat")
+        assertEquals("every file is listed once: $stat", 1, stat.lines().count { "Hello.kt" in it })
         assertEquals(listOf("landing", "loop", "start", "batch", "map", "suite", "wrapup", "contract", "verify", "tests_first", "stuck", "checkpoint"), layersOf(job))
         val builds = File(workspaces, "gradle.log").readLines()
         assertTrue("the finish ran only the test that covers the change: $builds", ":test --tests *.HelloTest" in builds)

@@ -33,8 +33,8 @@ class GitExcludeTest {
         File(worktree, ".tessera/tmp/check-1.log").writeText("log")
         assertEquals("?? .tessera/", git(worktree, "status", "--short").trim())
 
-        assertTrue(GitExclude.add(worktree, "/.tessera/tmp/"))
-        assertTrue(GitExclude.add(worktree, "/.tessera/tmp/"))
+        assertTrue(GitExclude.add(worktree, listOf("/.tessera/tmp/")))
+        assertTrue(GitExclude.add(worktree, listOf("/.tessera/tmp/", "*.pyc")))
         assertEquals("", git(worktree, "status", "--short").trim())
         assertEquals("written once", 1, File(clone, ".git/info/exclude").readLines().count { it == "/.tessera/tmp/" })
     }
@@ -42,7 +42,7 @@ class GitExcludeTest {
     @Test
     fun aFolderWithoutGitIsLeftAlone() {
         val plain = tmp.newFolder("plain")
-        assertFalse(GitExclude.add(plain, "/x/"))
+        assertFalse(GitExclude.add(plain, listOf("/x/")))
         assertEquals(0, plain.listFiles()!!.size)
     }
 
@@ -53,5 +53,14 @@ class GitExcludeTest {
         val run = VpsLocalTools(root = dir).runRawShell("echo x > \"\$TMPDIR/note.txt\"; git status --short", 20)
         assertEquals(run.output, 0, run.exitCode)
         assertEquals("", run.output.trim())
+    }
+
+    @Test
+    fun whatTestToolsLeaveBehindIsNoChange() {
+        val dir = tmp.newFolder("python")
+        git(dir, "init", "-q")
+        val leave = "mkdir -p app/__pycache__ web/node_modules/x && touch app/__pycache__/a.cpython-312.pyc web/node_modules/x/index.js .coverage app/a.py"
+        val run = VpsLocalTools(root = dir).runRawShell("$leave && git status --short --untracked-files=all", 20)
+        assertEquals("?? app/a.py", run.output.trim())
     }
 }
