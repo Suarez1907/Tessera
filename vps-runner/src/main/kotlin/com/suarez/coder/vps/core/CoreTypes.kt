@@ -124,7 +124,10 @@ internal interface CoreHost {
         tools: JSONArray,
     ): CoreReply
 
-    /** One question in a fresh context, for paid layers. Null when the job has no model for it. */
+    /** The stronger model the job has beside its worker, or null when there is none. */
+    val architect: String? get() = null
+
+    /** One question in a fresh context, for paid layers. Null when the job has no model for it or the model gave no answer. */
     suspend fun ask(
         purpose: String,
         system: String,

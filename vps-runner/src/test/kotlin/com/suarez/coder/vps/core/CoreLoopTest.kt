@@ -23,6 +23,7 @@ internal class ScriptedHost(
     val inbox = ArrayDeque<List<String>>()
     var answer: CoreReply? = null
     val questions = ArrayList<String>()
+    override var architect: String? = null
 
     override suspend fun callWorker(
         messages: List<JSONObject>,

@@ -42,6 +42,7 @@ internal class CoreHarness(
             add(LandingLayer(setup.limits, setup.readOnly) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host))
             val contract = TaskContract.extract(setup.task)
+            if (!setup.readOnly) add(ArchitectLayer(host, toolbox, setup.limits, ::diffOf, isQuestion = setup.talk && setup.task.trimEnd().endsWith("?")))
             if (!setup.readOnly) add(StartLayer(contract, worktreeRoot, setup.talk))
             add(BatchLayer(setup.readOnly))
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))

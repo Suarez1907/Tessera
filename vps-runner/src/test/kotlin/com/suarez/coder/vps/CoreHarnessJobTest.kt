@@ -211,6 +211,53 @@ class CoreHarnessJobTest : CoreJobTestBase() {
     }
 
     @Test
+    fun aCheapWorkerThatLooksAroundForLongGetsAPlanFromTheArchitect() {
+        val files = listOf("Hello.kt", "Bye.kt", "Hello.kt", "Bye.kt", "Hello.kt", "Bye.kt")
+        var worked = 0
+        answer = { request ->
+            when {
+                request.getString("model") == "gpt-5.5" -> response(text = "Return hello world from Hello.kt.")
+                worked < files.size -> response(call("read_file", "path" to "src/main/kotlin/demo/${files[worked++]}"))
+                worked++ == files.size -> response(edit("\"hello\"", "\"hello world\""))
+                else -> response(call("finish", "summary" to "done"))
+            }
+        }
+
+        val job = run(spec(binding("worker", "deepseek-v4.1-flash"), binding("architect", "gpt-5.5"), evalOnly = true))
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
+        val asked = requests.single { it.getString("model") == "gpt-5.5" }
+        assertFalse("the architect only answers", asked.has("tools"))
+        assertTrue(messages(asked)[1], messages(asked)[1].contains("hello() must return") && messages(asked)[1].contains("fun hello()"))
+        assertEquals("plan", job.payloads("core_architect").single().getString("purpose"))
+        val next = requests[requests.indexOf(asked) + 1]
+        assertTrue(messages(next).last(), messages(next).last().contains("Return hello world from Hello.kt."))
+        val before = requests[requests.indexOf(asked) - 1]
+        assertEquals("the plan comes after everything the worker's cache holds", messages(before), messages(next).take(messages(before).size))
+    }
+
+    @Test
+    fun anArchitectThatDoesNotAnswerCostsTheWorkerNothing() {
+        var worked = 0
+        answer = { request ->
+            when {
+                request.getString("model") == "gpt-5.5" -> JSONObject().put(STATUS, 400)
+                worked++ < 6 -> response(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"))
+                worked == 7 -> response(edit("\"hello\"", "\"hello world\""))
+                else -> response(call("finish", "summary" to "done"))
+            }
+        }
+
+        val job = run(spec(binding("worker", "deepseek-v4.1-flash"), binding("architect", "gpt-5.5"), evalOnly = true))
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
+        assertEquals(0, job.payloads("core_architect").size)
+        assertEquals("a layer without an answer stays on", 0, job.payloads("core_layer_off").size)
+    }
+
+    @Test
     fun aLayerThatFailsDoesNotStopTheJob() {
         reply(edit("\"hello\"", "\"hello world\""), call("finish", "summary" to "done"))
         // The review gets an error from the server: no reply is left for it.

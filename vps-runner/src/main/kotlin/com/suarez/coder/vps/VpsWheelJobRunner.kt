@@ -68,6 +68,7 @@ import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.conversation.ConversationStore
 import com.suarez.coder.vps.conversation.JobConversation
 import com.suarez.coder.vps.core.AffectedTests
+import com.suarez.coder.vps.core.ArchitectLayer
 import com.suarez.coder.vps.core.CheckRun
 import com.suarez.coder.vps.core.CoreHarness
 import com.suarez.coder.vps.core.CoreHost
@@ -5144,14 +5145,67 @@ class VpsWheelJobRunner(
                 return call(messages + added, tools, effort, role, endpoint)
             }
 
+            /** The model the user bound for the hard moments. A swarm branch and a free job work without it. */
+            private val architectBinding: VpsModelBinding?
+                get() =
+                    roles.architect.takeIf { it.model.isNotBlank() && it.baseUrl.isNotBlank() && branch == null && freeRouter == null }
+
+            override val architect: String?
+                get() =
+                    architectBinding
+                        ?.takeIf { !sameModelBinding(it, worker) && spec.bindings.any { b -> b.role.trim().equals("architect", ignoreCase = true) && b.model.isNotBlank() } }
+                        ?.model
+
             override suspend fun ask(
                 purpose: String,
                 system: String,
                 user: String,
-            ): CoreReply {
+            ): CoreReply? {
                 val messages = listOf(JSONObject().put("role", "system").put("content", system), JSONObject().put("role", "user").put("content", user))
+                if (purpose == ArchitectLayer.PURPOSE) return askArchitect(messages)
                 val effort = WheelGearAndThinkingController.TurnEffortContext(modelId = worker.model, isVerifierBackpressure = true, wheelNode = WheelNode.VERIFIER)
                 return call(messages, null, effort, purpose)
+            }
+
+            /** The worker gets on without an answer, so the architect has one try and not much time for it. */
+            private suspend fun askArchitect(messages: List<JSONObject>): CoreReply? {
+                val architect = architectBinding ?: return null
+                val spentBefore = telemetry.estimatedUsd
+                val effort = WheelGearAndThinkingController.TurnEffortContext(modelId = architect.model, isVerifierBackpressure = true, wheelNode = WheelNode.PLANNER)
+                val resp =
+                    try {
+                        withTimeoutOrNull(CORE_ARCHITECT_LIMIT_MS) {
+                            callLlmMessages(
+                                watchdog = watchdog,
+                                binding = architect,
+                                messages = messages,
+                                decision = gearCtl.resolveTurnEffort(effort, recordTelemetry = true),
+                                readOnly = spec.readOnly,
+                                secretMasker = secretMasker,
+                                immutablePrefixCount = 1,
+                                sse = ::emit,
+                                allowEmptyResponse = true,
+                                maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        if (endsJob(t)) throw t
+                        null
+                    }
+                watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "core_architect")
+                if (resp == null) {
+                    emit("status", JSONObject().put("message", "Mimar yanıt vermedi, işçi kendi yolunda sürüyor"))
+                    return null
+                }
+                telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: architect, resp.usage, roleOverride = "architect")
+                return CoreReply(
+                    text = resp.text,
+                    rawMessage = resp.rawMessage,
+                    promptTokens = resp.usage.input,
+                    completionTokens = resp.usage.output,
+                    cachedTokens = resp.usage.cached,
+                    costUsd = (telemetry.estimatedUsd - spentBefore).coerceAtLeast(0.0),
+                )
             }
 
             override suspend fun checkpoint() = ctx.checkpoint()
@@ -9173,6 +9227,9 @@ class VpsWheelJobRunner(
         /** About 5,000 tokens. The longest reply of a job that went well had 5,400, a written file included. */
         private const val CORE_MAX_THINKING_CHARS = 20_000
 
+        /** The worker waits for the architect, so an answer that takes longer than this comes too late. */
+        private const val CORE_ARCHITECT_LIMIT_MS = 240_000L
+
         /** After this many cut thoughts in a row the model may think as long as it wants, so the cap can never hold up a job. */
         private const val MAX_CUT_THOUGHTS = 2
 
@@ -9196,7 +9253,7 @@ class VpsWheelJobRunner(
 
         /** Core passes in a row that may end with a red check and no change before delivery gives up. */
         private const val MAX_IDLE_CORE_PASSES = 2
-        private val CORE_PREVIEW_KEYS = listOf("argsPreview", "target", "preview", "tail", "diff")
+        private val CORE_PREVIEW_KEYS = listOf("argsPreview", "target", "preview", "tail", "diff", "advice")
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
 
         /** Optional JSON object of [HarnessThresholds] overrides, read once per job (engel raporu D9). */
