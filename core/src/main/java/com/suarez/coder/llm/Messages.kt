@@ -79,6 +79,8 @@ sealed class ChatMessage {
         val deliveryReport: Any? = null,
         /** What the job behind this answer delivered. Saved with the chat, never sent to the model. */
         val delivery: Delivery? = null,
+        /** What Claude wrote, block by block, as JSON. It goes back to Claude like that; every other model gets [text] and [toolCalls]. */
+        val claudeBlocks: String? = null,
     ) : ChatMessage()
 
     data class ToolResult(
@@ -357,6 +359,7 @@ object MessageJson {
                 m.reasoning?.let { o.put("reasoning", it) }
                 m.textSignature?.let { o.put("tsig", it) }
                 m.delivery?.let { o.put("delivery", it.toJson()) }
+                m.claudeBlocks?.let { o.put("blocks", it) }
                 val calls = JSONArray()
                 m.toolCalls.forEach { c ->
                     val co = JSONObject().put("id", c.id).put("name", c.name).put("args", c.args)
@@ -458,6 +461,7 @@ object MessageJson {
                     textSignature = if (o.has("tsig")) o.getString("tsig") else null,
                     model = o.optString("model"),
                     delivery = o.optJSONObject("delivery")?.let { Delivery.from(it) },
+                    claudeBlocks = if (o.has("blocks")) o.getString("blocks") else null,
                 )
             }
         }

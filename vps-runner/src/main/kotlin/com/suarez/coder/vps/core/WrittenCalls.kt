@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -22,6 +23,8 @@ internal object WrittenCalls {
         reply: CoreReply,
         tools: Set<String>,
     ): CoreReply {
+        // What Claude wrote goes back as it came, so nothing can be made of it afterwards.
+        if (reply.rawMessage.has(ClaudeMessagesClient.BLOCKS)) return reply
         val start = START.find(reply.text) ?: return reply
         val written = callsOf(reply.text.substring(start.range.first), tools) ?: return reply
         val before = reply.text.substring(0, start.range.first).trimEnd()

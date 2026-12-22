@@ -20,6 +20,7 @@ object LlmRequestParams {
 
     /** Effort values from highest to lowest. */
     private val EFFORT_LADDER = listOf("xhigh", "high", "medium", "low")
+    private val ABOVE_HIGH = setOf("xhigh", "max")
 
     /**
      * Models verified to accept `reasoning_effort=xhigh`. Empty on purpose: until a model is verified, xhigh is sent as high.
@@ -105,8 +106,11 @@ object LlmRequestParams {
         effort: String,
     ): String {
         val normalized = effort.trim().lowercase(Locale.ROOT)
-        return if (normalized == "xhigh" && !acceptsXhigh(model)) "high" else normalized
+        return if (normalized in ABOVE_HIGH && !acceptsXhigh(model)) "high" else normalized
     }
+
+    /** The effort a user picked for a role, or an empty text when they left it to the loop. */
+    fun chosenEffort(raw: String): String = raw.trim().lowercase(Locale.ROOT).takeIf { it in EFFORT_LADDER || it in ABOVE_HIGH }.orEmpty()
 
     /**
      * True when an empty answer most likely spent its whole output budget on reasoning: the billed output reached

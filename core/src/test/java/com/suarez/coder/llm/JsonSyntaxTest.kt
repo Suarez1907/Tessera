@@ -1,10 +1,10 @@
-package com.suarez.coder.vps.llm
+package com.suarez.coder.llm
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class StrictJsonTest {
+class JsonSyntaxTest {
     @Test
     fun takesWhatTheStandardAllows() {
         for (text in listOf(
@@ -13,7 +13,7 @@ class StrictJsonTest {
             """{"a":1,"b":[true,false,null,-1.5e+3,0],"c":{"d":"x"}}""",
             """{"content":"line\nnext \"quoted\" \u00e7 ğüş"}""",
         )) {
-            assertTrue(text, StrictJson.isObject(text))
+            assertTrue(text, JsonSyntax.isObject(text))
         }
     }
 
@@ -38,13 +38,13 @@ class StrictJsonTest {
             """{"a":"\u12"}""",
             "{\"a\":\"line\nnext\"}",
         )) {
-            assertFalse(text, StrictJson.isObject(text))
+            assertFalse(text, JsonSyntax.isObject(text))
         }
     }
 
     @Test
     fun aLongFileInOneArgumentIsNoProblem() {
-        assertTrue(StrictJson.isObject("{\"content\":\"" + "val x = 1\\\\n\\\"".repeat(50_000) + "\"}"))
-        assertFalse("nesting has a limit", StrictJson.isObject("{\"a\":" + "[".repeat(5_000) + "]".repeat(5_000) + "}"))
+        assertTrue(JsonSyntax.isObject("{\"content\":\"" + "val x = 1\\\\n\\\"".repeat(50_000) + "\"}"))
+        assertFalse("nesting has a limit", JsonSyntax.isObject("{\"a\":" + "[".repeat(5_000) + "]".repeat(5_000) + "}"))
     }
 }

@@ -24,8 +24,10 @@ import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.handoff.OpenFailure
 import com.suarez.coder.handoff.TouchedFile
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.ClaudeModel
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
+import com.suarez.coder.llm.JsonSyntax
 import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.llm.OpenAiMessageSanitizer
 import com.suarez.coder.llm.RetryPolicy
@@ -110,11 +112,12 @@ import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
 import com.suarez.coder.vps.llm.BedrockConverseClient
+import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
 import com.suarez.coder.vps.llm.ReasoningField
-import com.suarez.coder.vps.llm.StrictJson
+import com.suarez.coder.vps.llm.StreamFormat
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -5030,6 +5033,9 @@ class VpsWheelJobRunner(
                     else -> distinctAvailableFailoverCandidates(worker, lowTpmLast(listOf(roles.inner) + escalationTiers + listOf(roles.architect)))
                 }
 
+            /** Claude's cache of the conversation holds for one effort only, and a thought of its own that was cut off cannot go back. */
+            private val isClaude: Boolean get() = ClaudeMessagesClient.serves(worker.baseUrl, worker.model)
+
             /** One model call. A model that fails hands over to the job's other models; a busy one is waited for. */
             private suspend fun call(
                 messages: List<JSONObject>,
@@ -5039,7 +5045,7 @@ class VpsWheelJobRunner(
                 freeTier: FreeTierCallContext? = null,
             ): CoreReply {
                 val spentBefore = telemetry.estimatedUsd
-                val mayCut = toolDefinitions != null && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(worker).isOn("think_cap", LayerCost.FREE)
+                val mayCut = toolDefinitions != null && !isClaude && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(worker).isOn("think_cap", LayerCost.FREE)
                 val decision = gearCtl.resolveTurnEffort(effort, recordTelemetry = true)
                 val resp =
                     outlastOutages {
@@ -5125,12 +5131,14 @@ class VpsWheelJobRunner(
                     failureStreak = maxOf(failureStreak, current.work.sameFailureStreak())
                 }
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "core_turn${branch?.subtask?.id.orEmpty()}")
+                // A cheap model makes up for its size by thinking longer, and its thinking costs next to nothing.
+                val thinksLonger = gear == WheelGear.GEAR_3_ARCHITECT || coreSwitches(worker).isOn("think", LayerCost.PAID)
                 val effort =
                     WheelGearAndThinkingController.TurnEffortContext(
                         modelId = worker.model,
+                        roleEffortOverride = worker.effort.ifBlank { if (!isClaude) null else if (thinksLonger) "high" else ClaudeModel.DEFAULT_EFFORT },
                         isSingleFilePatch = true,
-                        // A cheap model makes up for its size by thinking longer, and its thinking costs next to nothing.
-                        isVerifierBackpressure = gear == WheelGear.GEAR_3_ARCHITECT || coreSwitches(worker).isOn("think", LayerCost.PAID),
+                        isVerifierBackpressure = thinksLonger,
                         repeatedErrorCount = failureStreak,
                         wheelNode = WheelNode.WORKER,
                         followsCutThought = cutThoughts > 0,
@@ -5185,7 +5193,7 @@ class VpsWheelJobRunner(
                                 immutablePrefixCount = 1,
                                 sse = ::emit,
                                 allowEmptyResponse = true,
-                                maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
+                                maxOutputTokens = CORE_ARCHITECT_MAX_OUTPUT_TOKENS,
                             )
                         }
                     } catch (t: Throwable) {
@@ -5319,7 +5327,7 @@ class VpsWheelJobRunner(
         ) = CoreLimits(
             maxTurns = maxTurns,
             maxBudgetUsd = spec.maxBudgetUsd,
-            compactAtTokens = CoreLimits.compactAtTokensFor(ModelPresetRegistry.resolve(worker.model).contextWindow, CoreLimits.cachedPriceShareOf(worker)),
+            compactAtTokens = CoreLimits.compactAtTokensOf(worker),
         )
 
         private suspend fun newCore(
@@ -7215,8 +7223,13 @@ class VpsWheelJobRunner(
                     currentBinding.model,
                     isZeroMarginalCostEndpoint(currentBinding.baseUrl, currentBinding.model, currentBinding.provider),
                 )
+            val chatCompletions = !ClaudeMessagesClient.serves(currentBinding.baseUrl, currentBinding.model) &&
+                !BedrockConverseClient.isConverseBinding(currentBinding.provider, currentBinding.model, currentBinding.baseUrl)
             for (m in OpenAiMessageSanitizer.sanitize(eligibleMessages)) {
-                msgArray.put(ReasoningField.forEndpoint(dropNullReasoningContent(JSONObject(m.toString())), currentBinding.baseUrl, currentBinding.model))
+                val message = dropNullReasoningContent(JSONObject(m.toString()))
+                // A strict server refuses a message with a field it does not know.
+                if (chatCompletions) NATIVE_BLOCK_KEYS.forEach { message.remove(it) }
+                msgArray.put(ReasoningField.forEndpoint(message, currentBinding.baseUrl, currentBinding.model))
             }
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
@@ -7225,6 +7238,18 @@ class VpsWheelJobRunner(
             binding: VpsModelBinding,
             currentMessages: List<JSONObject>,
         ): JSONObject {
+            val effort = binding.effort.ifBlank { decision.wireValue }
+            if (ClaudeMessagesClient.serves(binding.baseUrl, binding.model)) {
+                return ClaudeMessagesClient.requestBody(
+                    baseUrl = binding.baseUrl,
+                    model = binding.model,
+                    messages = buildBody(binding, currentMessages).getJSONArray("messages"),
+                    tools = if (includeTools) (customTools ?: workerToolDefinitions(readOnly)) else null,
+                    // Claude thinks before it answers, and only what it writes is paid for. A cap could cut an answer, not a cost.
+                    maxTokens = LlmRequestParams.outputCapFor(binding.model, binding.role, Int.MAX_VALUE),
+                    effort = effort,
+                )
+            }
             if (BedrockConverseClient.isConverseBinding(binding.provider, binding.model, binding.baseUrl)) {
                 // Bedrock native Converse: same messages and tools, Converse body. The client places the cache points.
                 val oa = buildBody(binding, currentMessages)
@@ -7262,11 +7287,11 @@ class VpsWheelJobRunner(
             // B8a: effort mapped to the provider's valid set (xhigh -> high unless the model is known to accept it).
             val wireEffort =
                 if (GeminiClient.isGemini4(binding.model)) {
-                    GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let {
+                    GeminiClient.normalizeGemini4ThinkingLevel(binding.model, effort).let {
                         if (it == "minimal") "low" else it
                     }
                 } else {
-                    decision.wireValue
+                    effort
                 }
             payload.put("reasoning_effort", LlmRequestParams.mapEffort(binding.model, wireEffort))
             // B6: stream every OpenAI-compatible answer so progress is visible and usage arrives in the final chunk.
@@ -7282,9 +7307,13 @@ class VpsWheelJobRunner(
                 Request
                     .Builder()
                     .url(url)
-                    .header("Authorization", "Bearer ${activeBinding.apiKey}")
                     .header("Accept", "application/json")
                     .post(CanonicalJson.write(payload).toRequestBody(Http.JSON))
+            if (ClaudeMessagesClient.serves(activeBinding.baseUrl, activeBinding.model)) {
+                ClaudeMessagesClient.headers(activeBinding.baseUrl, activeBinding.model, activeBinding.apiKey).forEach { (name, value) -> reqBuilder.header(name, value) }
+            } else {
+                reqBuilder.header("Authorization", "Bearer ${activeBinding.apiKey}")
+            }
             if (isAzureEndpoint(activeBinding.baseUrl, activeBinding.provider)) {
                 reqBuilder.header("api-key", activeBinding.apiKey)
             }
@@ -7541,8 +7570,10 @@ class VpsWheelJobRunner(
                             ) { _, freshSocket, heartbeat ->
                                 val client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient)
                                 live?.begin()
-                                if (body.optBoolean("stream")) {
-                                    OpenAiSseReader.read(currentRequest, client, streamLimits, { live?.update(it) }, heartbeat)
+                                val claude = ClaudeMessagesClient.serves(activeBinding.baseUrl, activeBinding.model)
+                                if (claude || body.optBoolean("stream")) {
+                                    val format = if (claude) ClaudeMessagesClient.streamOf(body) else StreamFormat.ChatCompletions
+                                    OpenAiSseReader.read(currentRequest, client, streamLimits, { live?.update(it) }, format, heartbeat)
                                 } else {
                                     Http.executeWithRetry(
                                         request = currentRequest,
@@ -8043,7 +8074,7 @@ class VpsWheelJobRunner(
                     is String -> ToolArgsRepair.parseArguments(rawArgs, if (alwaysRepair) ({ "on" }) else envProvider)
                     else -> JSONObject()
                 }
-            if (rawArgs !is String || !StrictJson.isObject(rawArgs)) {
+            if (rawArgs !is String || !JsonSyntax.isObject(rawArgs)) {
                 fn.put("arguments", if (ToolArgsRepair.unrepairableHint(args) == null) args.toString() else "{}")
             }
             kept.put(item.put("id", id))
@@ -9224,6 +9255,9 @@ class VpsWheelJobRunner(
         /** Reasoning counts as output, so the core gets room for a long file plus the thinking before it. */
         private const val CORE_MAX_OUTPUT_TOKENS = 16_384
 
+        /** One plan in two ended without a word at 16,384 tokens: the model had thought that long. */
+        private const val CORE_ARCHITECT_MAX_OUTPUT_TOKENS = 49_152
+
         /** About 5,000 tokens. The longest reply of a job that went well had 5,400, a written file included. */
         private const val CORE_MAX_THINKING_CHARS = 20_000
 
@@ -9379,9 +9413,12 @@ class VpsWheelJobRunner(
             return msg
         }
 
+        /** What a model wrote, as its own API wants it back. No other API knows these fields. */
+        private val NATIVE_BLOCK_KEYS = listOf(ClaudeMessagesClient.BLOCKS, "converse_reasoning_blocks")
+
         /** Strips provider-specific reasoning/thinking keys so a new provider never gets HTTP 400. */
         internal fun stripProviderSpecificMessageKeys(messages: List<JSONObject>): List<JSONObject> {
-            val strip = setOf("reasoning_content", "thinking", "thinking_signature", "signature", "reasoning_details")
+            val strip = setOf("reasoning_content", "thinking", "thinking_signature", "signature", "reasoning_details") + NATIVE_BLOCK_KEYS
             return messages.map { msg ->
                 val copy = JSONObject(msg.toString())
                 strip.forEach { copy.remove(it) }
@@ -10021,12 +10058,12 @@ class VpsWheelJobRunner(
                 "(onbellek %$cachePct) · Tahmini: \$$usdStr"
         }
 
-        /** Converse models use their own endpoint; every other binding uses the chat-completions one. */
+        /** Converse models and Claude have an address of their own; every other binding uses the chat-completions one. */
         fun endpointUrl(b: VpsModelBinding): String =
-            if (BedrockConverseClient.isConverseBinding(b.provider, b.model, b.baseUrl)) {
-                BedrockConverseClient.converseUrl(b.baseUrl, b.model)
-            } else {
-                resolveChatCompletionsUrl(b.baseUrl)
+            when {
+                BedrockConverseClient.isConverseBinding(b.provider, b.model, b.baseUrl) -> BedrockConverseClient.converseUrl(b.baseUrl, b.model)
+                ClaudeMessagesClient.serves(b.baseUrl, b.model) -> ClaudeMessagesClient.url(b.baseUrl, b.model)
+                else -> resolveChatCompletionsUrl(b.baseUrl)
             }
 
         /**

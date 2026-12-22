@@ -31,7 +31,7 @@ export TESSERA_MAX_CONCURRENT_PER_MODEL=4
 
 # Çalışma döngüsü ve katmanlar
 
-Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve işi `finish` ile bitirir. Konuşma geçmişine yalnızca ekleme yapılır; böylece sağlayıcının önbelleği işler. Geçmiş ancak 150 bin token'da kısaltılır (önbellekten okuması çok ucuz modellerde 240 bin) ve son 20 mesaj olduğu gibi kalır. Geri kalan her şey bu döngünün üstünde bir katmandır. Hata veren katman o iş için kapanır, iş sürer.
+Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve işi `finish` ile bitirir. Konuşma geçmişine yalnızca ekleme yapılır; böylece sağlayıcının önbelleği işler. Geçmiş ancak 150 bin token'da kısaltılır (önbellekten okuması çok ucuz modellerde 240 bin, uzun istemi pahalı satan modellerde o sınırın hemen altında) ve son 20 mesaj olduğu gibi kalır. Geri kalan her şey bu döngünün üstünde bir katmandır. Hata veren katman o iş için kapanır, iş sürer.
 
 | Katman | Ne yapar | Ek maliyet |
 |---|---|---|
@@ -46,6 +46,7 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `verify` | `finish` sırasında değişen türleri anan testleri koşar. | derleme süresi |
 | `suite` | Modelin istediği bütün Android test takımını önce aynı testlere indirir. | yok |
 | `checkpoint` | Sınıra takılan işin kodu derlenmiyorsa testten geçen son hâle döner. | yok |
+| `architect` | Mimar rolündeki model işçininkinden farklıysa ona iki yerde danışır: işçi koda baktıktan sonra bir plan, işçi aynı hatada takılırsa en çok iki kez yol. Konuşmayı işçi yürütür. | danışma başına bir çağrı; yalnız ucuz işçide |
 | `tests_first` | Görev bir hatayı anlatıyorsa önce başarısız bir test ister. | birkaç çağrı; yalnız ucuz modellerde |
 | `think` | Modeli yüksek düşünme düzeyiyle çalıştırır. | daha uzun yanıtlar; yalnız ucuz modellerde |
 | `think_cap` | 20 bin karakteri aşan düşünmeyi keser. Düşünce konuşmada kalır, sonraki yanıt düşük düşünme düzeyiyle işe geçer. | kesilen her düşüncede geçmişin bir kez önbelleksiz okunması |
@@ -63,6 +64,12 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 - **Canlı metin:** `GET /v2/jobs/{id}/events` isteğine `X-Tessera-Live: 1` başlığı eklenince yazılmakta olan yanıt da `live` olaylarıyla gelir (`offset` kadar karakter kalır, `text` eklenir). Bu olaylar saklanmaz.
 
 `conversation` göndermeyen istemci ve `wheel`/`minimal` döngüleri eskisi gibi `prompt` ile çalışır.
+
+## Claude modelleri ve düşünme düzeyi
+
+`https://api.anthropic.com` adresindeki, Amazon Bedrock'taki (`bedrock-runtime`) ve `/anthropic` ile biten uyumlu adreslerdeki Claude modelleri Anthropic'in kendi Messages API'siyle çağrılır. Araçlar, kurallar ve konuşma önbelleğe alınır, modelin düşünceleri ona aynen geri verilir. Model isteği güvenlik kuralları gereği yanıtlamazsa iş nedenini söyleyerek biter.
+
+`modelBindings` satırlarındaki `effort` alanı o modelin ne kadar düşüneceğini seçer: `low`, `medium`, `high`, modeli destekliyorsa `xhigh` ve `max`. Boş bırakılırsa döngü seçer. Claude'da düzey iş boyunca değişmez, çünkü değişince konuşma önbelleğe yeniden yazılır.
 
 ## Ayarlar
 

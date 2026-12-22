@@ -1,6 +1,7 @@
 package com.suarez.coder.vps.core
 
 import com.suarez.coder.diff.UnifiedDiff
+import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
@@ -52,6 +53,10 @@ internal class CoreLoop(
                     WrittenCalls.recovered(host.callWorker(session.messages.toList(), toolbox.definitions), toolbox.names)
                 } catch (e: IOException) {
                     if (CONTEXT_OVERFLOW.containsMatchIn(e.message.orEmpty()) && compactor.makeRoom(session, host::emit)) {
+                        session.turns--
+                        continue
+                    }
+                    if (REFUSED_THOUGHTS.containsMatchIn(e.message.orEmpty()) && session.forgetSignedThoughts()) {
                         session.turns--
                         continue
                     }
@@ -410,7 +415,7 @@ internal class CoreLoop(
 
         /** Message keys that carry the model's private reasoning, per provider. */
         val REASONING_KEYS =
-            listOf("reasoning_content", "converse_reasoning_blocks", "reasoning", "reasoning_details", "thinking", "thinking_signature")
+            listOf("reasoning_content", "converse_reasoning_blocks", ClaudeMessagesClient.BLOCKS, "reasoning", "reasoning_details", "thinking", "thinking_signature")
 
         const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
         private const val IN_PARTS = "Write a long file in parts: create it with the first part, then add the rest with edit_file."
@@ -437,6 +442,9 @@ internal class CoreLoop(
                 """^LLM HTTP 4(?:00|13|22)\b.*(?:context.?(?:length|window)|maximum context|too many (?:input )?tokens|(?:prompt|input)\b.{0,60}(?:too long|longer than|exceeds))""",
                 setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
             )
+
+        /** Claude signs its thoughts and refuses them once anything before them has changed. */
+        private val REFUSED_THOUGHTS = Regex("""^LLM HTTP 400\b.*\bthinking\b""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
         /** The runner reports an empty model reply as an [IOException] with one of these texts. */
         private fun isEmptyReplyError(e: IOException): Boolean {

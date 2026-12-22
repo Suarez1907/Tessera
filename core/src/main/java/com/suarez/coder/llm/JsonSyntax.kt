@@ -1,10 +1,10 @@
-package com.suarez.coder.vps.llm
+package com.suarez.coder.llm
 
 /**
  * Checks JSON as strictly as model servers do. `org.json` also reads single quotes, bare words and trailing commas, so a
  * text it can parse may still be refused.
  */
-internal class StrictJson private constructor(
+class JsonSyntax private constructor(
     private val text: String,
 ) {
     private var at = 0
@@ -71,7 +71,7 @@ internal class StrictJson private constructor(
 
         /** True when [text] is one JSON object with nothing but space around it. */
         fun isObject(text: String): Boolean =
-            with(StrictJson(text)) {
+            with(JsonSyntax(text)) {
                 skipSpace()
                 text.getOrNull(at) == '{' && value(0) && run {
                     skipSpace()

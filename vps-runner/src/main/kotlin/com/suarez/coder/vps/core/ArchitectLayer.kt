@@ -68,6 +68,7 @@ internal class ArchitectLayer(
         session.costUsd += reply.costUsd
         val text = reply.text.trim().take(MAX_ADVICE_CHARS)
         val ms = (System.nanoTime() - startedNs) / 1_000_000L
+        val outcome = if (text.isEmpty()) "Mimar yanıta varamadı, işçi kendi yolunda sürüyor" else if (purpose == "plan") "Mimar planı verdi" else "Mimar nedeni söyledi"
         host.emit(
             "core_architect",
             JSONObject()
@@ -79,7 +80,7 @@ internal class ArchitectLayer(
                 .put("costUsd", reply.costUsd)
                 .put("inputTokens", reply.promptTokens)
                 .put("outputTokens", reply.completionTokens)
-                .put("message", (if (purpose == "plan") "Mimar planı verdi" else "Mimar nedeni söyledi") + String.format(Locale.US, " · %d sn · $%.3f", ms / 1_000, reply.costUsd)),
+                .put("message", outcome + String.format(Locale.US, " · %d sn · $%.3f", ms / 1_000, reply.costUsd)),
         )
         session.advisedAtTurn = session.turns
         return text.ifBlank { null }

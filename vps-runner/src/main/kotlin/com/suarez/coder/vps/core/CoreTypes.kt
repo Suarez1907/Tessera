@@ -1,8 +1,10 @@
 package com.suarez.coder.vps.core
 
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.vps.FreeTierEndpointResolver
 import com.suarez.coder.vps.VpsModelBinding
+import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -83,6 +85,9 @@ internal data class CoreLimits(
         private const val LARGE_WINDOW = 500_000
         private const val CHEAP_CACHE_SHARE = 0.05
 
+        /** The next prompt may be a good deal longer than the last one. */
+        private const val PRICE_STEP_SHARE = 0.85
+
         /** AMD Token Lab takes a fiftieth of the input price for a cached token. The price table has its models as free. */
         private const val AMD_CACHED_SHARE = 0.02
 
@@ -100,19 +105,27 @@ internal data class CoreLimits(
         /** How long [worker]'s provider goes on reading a conversation from its cache after the last call. */
         fun cacheLifetimeMsOf(worker: VpsModelBinding): Long = if ("api.deepseek.com" in worker.baseUrl) DISK_CACHE_LIFETIME_MS else CACHE_LIFETIME_MS
 
+        /** The compaction threshold for [worker]. */
+        fun compactAtTokensOf(worker: VpsModelBinding): Long =
+            compactAtTokensFor(ModelPresetRegistry.resolve(worker.model).contextWindow, cachedPriceShareOf(worker), Pricing.defaultFor(worker.model).longPromptFrom)
+
         /**
-         * The compaction threshold for a model whose context window is [contextWindow] tokens and that charges
-         * [cachedPriceShare] of the price of a new token for a cached one.
+         * The compaction threshold for a model whose context window is [contextWindow] tokens, that charges [cachedPriceShare]
+         * of the price of a new token for a cached one, and that raises its prices for prompts beyond [dearerFrom] tokens.
          */
         fun compactAtTokensFor(
             contextWindow: Int,
             cachedPriceShare: Double = 1.0,
-        ): Long =
-            when {
-                contextWindow <= 0 -> DEFAULT_COMPACT_AT_TOKENS
-                contextWindow >= LARGE_WINDOW && cachedPriceShare <= CHEAP_CACHE_SHARE -> LATE_COMPACT_AT_TOKENS
-                else -> minOf(DEFAULT_COMPACT_AT_TOKENS, (contextWindow * WINDOW_SHARE).toLong())
-            }
+            dearerFrom: Long? = null,
+        ): Long {
+            val limit =
+                when {
+                    contextWindow <= 0 -> DEFAULT_COMPACT_AT_TOKENS
+                    contextWindow >= LARGE_WINDOW && cachedPriceShare <= CHEAP_CACHE_SHARE -> LATE_COMPACT_AT_TOKENS
+                    else -> minOf(DEFAULT_COMPACT_AT_TOKENS, (contextWindow * WINDOW_SHARE).toLong())
+                }
+            return if (dearerFrom == null) limit else minOf(limit, (dearerFrom * PRICE_STEP_SHARE).toLong())
+        }
     }
 }
 
@@ -198,6 +211,13 @@ internal class CoreSession private constructor(
 
     fun addUserMessage(text: String) {
         messages += message("user", text)
+    }
+
+    /** Takes the blocks Claude signed out of every message; its text and calls stay. False when there are none. */
+    fun forgetSignedThoughts(): Boolean {
+        val signed = messages.indices.filter { messages[it].has(ClaudeMessagesClient.BLOCKS) }
+        for (i in signed) messages[i] = JSONObject(messages[i].toString()).also { it.remove(ClaudeMessagesClient.BLOCKS) }
+        return signed.isNotEmpty()
     }
 
     companion object {

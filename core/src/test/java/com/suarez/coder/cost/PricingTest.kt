@@ -528,7 +528,38 @@ class PricingTest {
         assertEquals(0.0022 + 0.011 + 0.00297 + 0.0033, Pricing.cost(call, Pricing.defaultFor("us.amazon.ergo-1.0")), 1e-9)
         assertEquals("a provider without such a price takes them as input", 0.010 * 0.20 + 0.090 * 0.05 + 0.001 * 0.50, Pricing.cost(call, Price(0.20, 0.50, 0.05)), 1e-9)
         assertEquals("both calls count", 16_000L, (call + call).cacheWrite)
-        assertEquals("the highest tier never makes them cheaper than input", 3.00, Pricing.highestTier(listOf("us.amazon.ergo-1.0", "claude-sonnet-4-6")).cacheWrite!!, 1e-9)
+        assertEquals("the highest tier never makes them cheaper than input", 2.00, Pricing.highestTier(listOf("us.amazon.ergo-1.0", "grok-4.6")).cacheWrite!!, 1e-9)
+    }
+
+    /** Read on 2026-12-22 at https://platform.claude.com/docs/en/about-claude/pricing. */
+    @Test
+    fun claudeModelsHaveThePricesOfTheirVersion() {
+        val rows =
+            listOf(
+                Row("claude-opus-5-6", 4.00, 20.00, 0.20),
+                Row("global.anthropic.claude-opus-5-6", 4.00, 20.00, 0.20),
+                Row("anthropic/claude-opus-5.5", 4.00, 20.00, 0.20),
+                Row("claude-opus-5", 5.00, 25.00, 0.50),
+                Row("claude-opus-4-7", 5.00, 25.00, 0.50),
+                Row("claude-sonnet-5-6", 2.00, 10.00, 0.10),
+                Row("claude-sonnet-5", 2.00, 10.00, 0.20),
+                Row("claude-sonnet-4-5-20250929", 3.00, 15.00, 0.30),
+                Row("claude-fable-5-2", 8.00, 40.00, 0.20),
+                Row("claude-haiku-4-5", 1.00, 5.00, 0.10),
+            )
+        for (row in rows) {
+            val p = Pricing.defaultFor(row.model)
+            assertEquals(row.model, listOf(row.input, row.output, row.cached, row.input * 1.25), listOf(p.input, p.output, p.cachedInput, p.cacheWrite))
+        }
+    }
+
+    @Test
+    fun aLongPromptOfHaikuCostsFiveTimesAsMuch() {
+        val haiku = Pricing.defaultFor("claude-haiku-5-5")
+        val short = Usage(input = 100_000, output = 1_000, cached = 90_000, cacheWrite = 10_000)
+        assertEquals(0.00125 + 0.0009 + 0.0005, Pricing.cost(short, haiku), 1e-9)
+        assertEquals(5 * (0.0000001 + 0.00125 + 0.0009 + 0.0005), Pricing.cost(short.copy(input = 100_001), haiku), 1e-9)
+        assertEquals("an estimate for an unknown model reckons with it", 0.50, Pricing.highestTier(listOf("claude-haiku-5-5")).input, 1e-9)
     }
 
     private data class Row(val model: String, val input: Double, val output: Double, val cached: Double)

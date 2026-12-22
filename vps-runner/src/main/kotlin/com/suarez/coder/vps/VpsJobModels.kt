@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
+import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.TaskComplexity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,6 +17,8 @@ data class VpsModelBinding(
     val baseUrl: String = "",
     var apiKey: String = "",
     val locked: Boolean = false,
+    /** How hard the model is to think, `low` to `max`, as the user chose it for this role. Empty: the loop decides. */
+    val effort: String = "",
 )
 
 /**
@@ -605,6 +608,7 @@ data class VpsJobSpec(
                 baseUrl = rawBaseUrl.ifBlank { defaultBaseUrlForProvider(provider) },
                 apiKey = b.optString("apiKey"),
                 locked = b.optBoolean("locked", false),
+                effort = LlmRequestParams.chosenEffort(b.optString("effort")),
             )
         }
     }

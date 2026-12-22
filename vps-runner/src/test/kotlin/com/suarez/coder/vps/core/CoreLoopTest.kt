@@ -222,6 +222,10 @@ class CoreLoopTest {
             assertTrue("$cheap", cheap in 0.0..0.05)
         }
         assertEquals("nothing is known about a free model", 1.0, share("nvidia_nim", "nvidia/nemotron-3-ultra-550b"), 1e-9)
+
+        fun limit(model: String) = CoreLimits.compactAtTokensOf(VpsModelBinding("worker", "anthropic", model))
+        assertEquals(240_000L, limit("claude-opus-5-6"))
+        assertEquals("beyond 100,000 tokens every token of this one costs five times as much", 85_000L, limit("claude-haiku-5-5"))
     }
 
     @Test

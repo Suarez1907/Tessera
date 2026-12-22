@@ -58,7 +58,7 @@ abstract class CoreJobTestBase {
                     return if (reply == null) {
                         MockResponse().setResponseCode(400).setBody("""{"error":{"message":"no reply left"}}""")
                     } else if (reply.has(STATUS)) {
-                        MockResponse().setResponseCode(reply.getInt(STATUS)).setBody("""{"error":{"message":"try later"}}""")
+                        MockResponse().setResponseCode(reply.getInt(STATUS)).setBody(JSONObject().put("error", JSONObject().put("message", reply.optString(ERROR, "try later"))).toString())
                     } else if (reply.has(STREAM)) {
                         MockResponse().setResponseCode(200).setHeader("Content-Type", "text/event-stream").setBody(reply.getString(STREAM))
                     } else {
@@ -314,5 +314,8 @@ abstract class CoreJobTestBase {
         /** A scripted reply with this key is sent as an event stream, exactly as it stands. */
         const val STREAM = "stream"
         const val STATUS = "_status"
+
+        /** What the server says to a [STATUS]. */
+        const val ERROR = "_error"
     }
 }

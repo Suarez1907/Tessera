@@ -160,22 +160,23 @@ data class ModelPreset(
 }
 
 /**
- * Central registry of 47 curated model presets across 11 LLM families, with alias/prefix resolution,
+ * Central registry of curated model presets across 11 LLM families, with alias/prefix resolution,
  * family-level fallback synthesis for unseen model versions, and JSON override merging.
  */
 object ModelPresetRegistry {
 
-    val PRESETS: List<ModelPreset> = listOf(
-        // ---- 1. ANTHROPIC CLAUDE (5) ----
-        ModelPreset(
-            id = "anthropic/claude-opus-4.6",
-            displayName = "Claude Opus 4.6",
+    /** Claude from 4.6 on: it reads a million tokens, writes up to 128,000 and takes an effort, but no sampling settings. */
+    private fun claude(line: String, version: String): ModelPreset {
+        val slug = "claude-$line-${version.replace('.', '-')}"
+        return ModelPreset(
+            id = "anthropic/claude-$line-$version",
+            displayName = "Claude ${line.replaceFirstChar { it.uppercase() }} $version",
             family = ModelFamily.ANTHROPIC,
-            aliases = listOf("claude-opus-4-6", "anthropic/claude-opus-4-6", "claude-opus-4.6"),
-            contextWindow = 200_000,
+            aliases = listOf(slug, "anthropic/$slug", "claude-$line-$version").distinct(),
+            contextWindow = 1_000_000,
             maxOutputTokens = 128_000,
-            defaultArchitectMaxOut = 16_384,
-            defaultEditorMaxOut = 16_384,
+            defaultArchitectMaxOut = 32_000,
+            defaultEditorMaxOut = 32_000,
             editorTemperature = null,
             architectTemperature = null,
             topP = null,
@@ -183,38 +184,32 @@ object ModelPresetRegistry {
             supportsTopP = false,
             thinkingMode = ThinkingMode.EFFORT,
             defaultArchitectThinking = "high",
-            defaultEditorThinking = "low",
-            reasoningMaxTokens = 8_192,
+            defaultEditorThinking = ClaudeModel.DEFAULT_EFFORT,
+            reasoningMaxTokens = null,
             cacheStrategy = CacheStrategy.EXPLICIT_BREAKPOINTS,
             supportsParallelToolCalls = true,
             supportsStrictJson = false,
             editFormat = EditFormatPreference.SEARCH_REPLACE,
             watchdogProseLimit = 1_400,
-        ),
-        ModelPreset(
-            id = "anthropic/claude-sonnet-4.6",
-            displayName = "Claude Sonnet 4.6",
-            family = ModelFamily.ANTHROPIC,
-            aliases = listOf("claude-sonnet-4-6", "anthropic/claude-sonnet-4-6", "claude-sonnet-4.6"),
-            contextWindow = 200_000,
-            maxOutputTokens = 64_000,
-            defaultArchitectMaxOut = 16_384,
-            defaultEditorMaxOut = 16_384,
-            editorTemperature = 0.0,
-            architectTemperature = 0.2,
-            topP = null,
-            supportsTemperature = true,
-            supportsTopP = false,
-            thinkingMode = ThinkingMode.EFFORT,
-            defaultArchitectThinking = "high",
-            defaultEditorThinking = "low",
-            reasoningMaxTokens = 4_096,
-            cacheStrategy = CacheStrategy.EXPLICIT_BREAKPOINTS,
-            supportsParallelToolCalls = true,
-            supportsStrictJson = false,
-            editFormat = EditFormatPreference.SEARCH_REPLACE,
-            watchdogProseLimit = 1_400,
-        ),
+        )
+    }
+
+    val PRESETS: List<ModelPreset> = listOf(
+        // ---- 1. ANTHROPIC CLAUDE (17) ----
+        claude("fable", "5.2"),
+        claude("fable", "5.1"),
+        claude("fable", "5"),
+        claude("opus", "5.6"),
+        claude("opus", "5.5"),
+        claude("opus", "5"),
+        claude("opus", "4.8"),
+        claude("opus", "4.7"),
+        claude("opus", "4.6"),
+        claude("sonnet", "5.6"),
+        claude("sonnet", "5.5"),
+        claude("sonnet", "5"),
+        claude("sonnet", "4.6"),
+        claude("haiku", "5.5"),
         ModelPreset(
             id = "anthropic/claude-opus-4.5",
             displayName = "Claude Opus 4.5",
@@ -269,7 +264,7 @@ object ModelPresetRegistry {
             family = ModelFamily.ANTHROPIC,
             aliases = listOf("claude-haiku-4-5", "anthropic/claude-3.5-haiku", "claude-3-5-haiku"),
             contextWindow = 200_000,
-            maxOutputTokens = 32_768,
+            maxOutputTokens = 64_000,
             defaultArchitectMaxOut = 8_192,
             defaultEditorMaxOut = 12_288,
             editorTemperature = 0.0,
@@ -1376,7 +1371,26 @@ object ModelPresetRegistry {
         map
     }
 
+    /** Claude on Anthropic's own API, the current models first. */
+    val ANTHROPIC_CURATED_MODELS: List<String> = listOf(
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-haiku-5-5",
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5",
+    )
+
+    /** The efforts a person can choose for [modelId], lowest first. Those above "high" show only where the model has them. */
+    fun effortChoices(modelId: String): List<String> = ClaudeModel(modelId).efforts.ifEmpty { listOf("low", "medium", "high") }
+
     val BEDROCK_CURATED_MODELS: List<String> = listOf(
+        "us.anthropic.claude-opus-5-6",
+        "us.anthropic.claude-sonnet-5-6",
+        "us.anthropic.claude-haiku-5-5",
         "anthropic.claude-sonnet-4-6",
         "anthropic.claude-opus-4-6",
         "anthropic.claude-haiku-4-5",
@@ -1558,7 +1572,7 @@ object ModelPresetRegistry {
     /** Synthesizes a family-aware safe preset for unseen future model versions. */
     private fun synthesizeFallback(norm: String): ModelPreset = when {
         norm.contains("claude") || norm.startsWith("anthropic/") ->
-            PRESETS.first { it.id == "anthropic/claude-sonnet-4.6" }.copy(id = norm, displayName = norm)
+            PRESETS.first { it.id == "anthropic/claude-opus-5.6" }.copy(id = norm, displayName = norm)
         norm.startsWith("openai/o") || Regex("^o[1345](-|$)").containsMatchIn(norm.substringAfterLast('/')) || norm.contains("gpt-5") ->
             PRESETS.first { it.id == "openai/gpt-5.4" }.copy(id = norm, displayName = norm)
         norm.contains("gpt-") || norm.startsWith("openai/") ->

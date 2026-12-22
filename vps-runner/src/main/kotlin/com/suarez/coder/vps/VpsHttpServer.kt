@@ -25,6 +25,7 @@ import com.suarez.coder.vps.chat.VpsJobLifecycle
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.evolution.JobLessonLog
 import com.suarez.coder.vps.resume.JobResumeService
+import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.web.VpsChatWebTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1406,6 +1407,7 @@ class VpsHttpServer(
                 baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
                 apiKey = b.optString("apiKey"),
                 locked = b.optBoolean("locked", false),
+                effort = LlmRequestParams.chosenEffort(b.optString("effort")),
             )
         }
         return when (raw) {
