@@ -4729,6 +4729,41 @@ class VpsWheelJobRunner(
                     .put("maxTurns", minimalMaxTurns)
                     .put("message", "Minimal Coding Harness aktif · ${roles.outer.model} (maxTurns=$minimalMaxTurns)"),
             )
+            // S3: one critic call when the worker first finishes with a diff. Its tokens and cost go to the critic role.
+            val finishCriticBinding = if (spec.readOnly) null else resolveCriticBinding(spec, roles)
+            val finishCritic =
+                finishCriticBinding?.let { cb ->
+                    com.suarez.coder.vps.harness.FinalDiffCritic.Llm { system, user ->
+                        val beforeUsd = telemetry.estimatedUsd
+                        val resp =
+                            callLlm(
+                                watchdog = watchdog,
+                                binding = cb,
+                                system = system,
+                                user = user,
+                                decision =
+                                    gearCtl.resolveTurnEffort(
+                                        WheelGearAndThinkingController.TurnEffortContext(
+                                            modelId = cb.model,
+                                            activeRing = WheelRing.INNER_STRATEGY,
+                                            wheelNode = WheelNode.VERIFIER,
+                                            isPlanOrAuditTurn = true,
+                                        ),
+                                        recordTelemetry = true,
+                                    ),
+                                sse = { t, p -> ctx.emit(t, p) },
+                                escalationCandidates = providerFailoverChain(cb, emptyList(), emptyList()),
+                            )
+                        telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: cb, resp.usage, roleOverride = "critic")
+                        com.suarez.coder.vps.harness.FinalDiffCritic.RawReply(
+                            text = resp.text,
+                            promptTokens = resp.usage.input,
+                            completionTokens = resp.usage.output,
+                            cachedTokens = resp.usage.cached,
+                            costUsd = (telemetry.estimatedUsd - beforeUsd).coerceAtLeast(0.0),
+                        )
+                    }
+                }
             val loop =
                 com.suarez.coder.vps.harness.MinimalCodingLoop(
                     worktreeRoot = workdir,
@@ -4736,6 +4771,13 @@ class VpsWheelJobRunner(
                     readOnly = spec.readOnly,
                     maxTurns = minimalMaxTurns,
                     maxBudgetUsd = spec.maxBudgetUsd,
+                    finalDiffCritic = finishCritic,
+                    diffSnapshot = {
+                        tools.finalUnifiedDiff(
+                            spec.baseBranch,
+                            listOfNotNull(spec.githubToken, spec.apiKey, finishCriticBinding?.apiKey) + spec.bindings.map { it.apiKey },
+                        )
+                    },
                 )
             val decision =
                 gearCtl.resolveTurnEffort(
