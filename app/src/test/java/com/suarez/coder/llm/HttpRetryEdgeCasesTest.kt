@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -296,12 +297,8 @@ class HttpRetryEdgeCasesTest {
     @Test
     fun executeWithRetry_cancelsInFlightCallAndDoesNotRetryOnCancellation() = runBlocking {
         val server = MockWebServer()
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("delayed")
-                .setHeadersDelay(5, TimeUnit.SECONDS),
-        )
+        // Never answers, and lets go as soon as the client hangs up. A delayed answer could outlast the 5 s that shutdown() waits.
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         server.start()
         try {
             val attempts = AtomicInteger(0)
