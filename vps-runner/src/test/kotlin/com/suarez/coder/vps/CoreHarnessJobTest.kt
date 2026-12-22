@@ -502,6 +502,7 @@ class CoreHarnessJobTest {
         assertTrue(job.trace(), JSONObject(job.events.last().data).toString().contains("Hello.kt:3"))
         val tools = requests[0].getJSONArray("tools").let { t -> (0 until t.length()).map { t.getJSONObject(it).getJSONObject("function").getString("name") } }
         assertFalse(tools.toString(), "edit_file" in tools || "write_file" in tools)
+        assertFalse("nothing was built", File(workspaces, "gradle.log").exists())
         assertEquals("main", git(origin, "branch", "--format=%(refname:short)").trim())
     }
 

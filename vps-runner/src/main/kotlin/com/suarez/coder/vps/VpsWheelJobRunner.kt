@@ -1167,12 +1167,12 @@ class VpsWheelJobRunner(
                         ),
                 )
                 // E10: warm the Gradle caches in the background while the model still reads. A replay job of the core does it
-                // too, because it measures what a real job gets.
+                // too, because it measures what a real job gets. A job that only reads builds nothing.
                 val coreChosen = CoreHarness.isEnabled(spec, envProvider)
-                if (coreChosen) {
-                    tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir, TaskContract.extract(spec.prompt).files) }.getOrDefault(""))
-                } else if (!spec.evalOnly) {
-                    tools.startGradlePrewarm()
+                when {
+                    spec.readOnly -> Unit
+                    coreChosen -> tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir, TaskContract.extract(spec.prompt).files) }.getOrDefault(""))
+                    !spec.evalOnly -> tools.startGradlePrewarm()
                 }
                 // CodeGraph index, in the background. Inert without the binary; eval jobs score a fixed snapshot, so skip them.
                 if (!spec.evalOnly) tools.codeGraph.startIndexInBackground()
