@@ -9,6 +9,8 @@ package com.suarez.coder.vps
  *  - `VPS_RUNNER_DATA_DIR` (varsayılan /opt/workspaces/tool-endpoints): iş geçmişi, kuyruk ve kayıtlar
  *  - `VPS_RUNNER_WORKTREES_DIR` (varsayılan /opt/workspaces/worktrees)
  *  - `SANDBOX_TOKEN`     (zorunlu, en az 32 karakter; yoksa sunucu başlamaz)
+ *  - `TESSERA_CORE_HARNESS` (varsayılan açık): işler yeni çekirdek döngüde koşar. `0` eski çark döngüsüne döner;
+ *    tek bir iş için `harness: "wheel"` aynı işi görür
  *
  * Aynı makinede ikinci bir örnek (ör. ölçüm için) kendi portunu ve bu iki dizini ayrı almalıdır: ortak dizinle açılan
  * örnek, çalışan örneğin işlerini yarım kalmış sayıp yeniden başlatır.
@@ -51,6 +53,7 @@ fun main() {
                 speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0",
                 explorationDuplicateReadBlock = System.getenv("TESSERA_BLOCK_DUPLICATE_READS") != "0",
                 checkpointStore = checkpointStore,
+                coreByDefault = true,
             ),
         toolWorkspacesRoot = dataDir,
         enablePricingCatalogSync = true,

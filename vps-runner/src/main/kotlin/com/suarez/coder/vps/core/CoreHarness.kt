@@ -77,14 +77,17 @@ internal class CoreHarness(
         const val ENV_FLAG = "TESSERA_CORE_HARNESS"
         const val NAME = "core"
 
-        /** The job's own choice counts first, then its flags, then the runner's environment. */
+        /** The job's own choice counts first, then its flags, then the runner's environment. [byDefault] decides when none of them names a loop. */
         fun isEnabled(
             spec: VpsJobSpec,
             env: (String) -> String?,
+            byDefault: Boolean = false,
         ): Boolean {
             val chosen = spec.harness.trim()
             if (chosen.isNotEmpty()) return chosen.equals(NAME, ignoreCase = true)
-            return HarnessFlagOverrides(spec.harnessFlags).isEnabled(ENV_FLAG, env, defaultValue = env(MinimalCodingLoop.ENV_MODE)?.trim().equals(NAME, ignoreCase = true))
+            val mode = env(MinimalCodingLoop.ENV_MODE)?.trim().orEmpty()
+            val otherwise = if (mode.isEmpty() && !MinimalCodingLoop.isEnabled(spec, env)) byDefault else mode.equals(NAME, ignoreCase = true)
+            return HarnessFlagOverrides(spec.harnessFlags).isEnabled(ENV_FLAG, env, defaultValue = otherwise)
         }
     }
 }

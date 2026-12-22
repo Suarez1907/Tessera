@@ -225,6 +225,11 @@ class VpsWheelJobRunner(
      * The 20-step exploration steering warning and 40-step `read_file`/`list_files` block are always active.
      */
     private val explorationDuplicateReadBlock: Boolean = false,
+    /**
+     * Run jobs that name no loop on the core ([CoreHarness]). The production runner turns it on; it stays off by default
+     * because the tests of the wheel loop name none either.
+     */
+    private val coreByDefault: Boolean = false,
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -1168,7 +1173,7 @@ class VpsWheelJobRunner(
                 )
                 // E10: warm the Gradle caches in the background while the model still reads. A replay job of the core does it
                 // too, because it measures what a real job gets. A job that only reads builds nothing.
-                val coreChosen = CoreHarness.isEnabled(spec, envProvider)
+                val coreChosen = CoreHarness.isEnabled(spec, envProvider, coreByDefault)
                 when {
                     spec.readOnly -> Unit
                     coreChosen -> tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir, TaskContract.extract(spec.prompt).files) }.getOrDefault(""))
