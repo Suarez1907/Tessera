@@ -291,6 +291,28 @@ class CoreToolboxTest {
     }
 
     @Test
+    fun oneCallMayEditSeveralFiles() {
+        repo.write("a.txt", "one\n")
+        repo.write("b.txt", "two\nthree\n")
+        val session = repo.session()
+
+        fun edit(
+            path: String,
+            old: String,
+            new: String,
+        ) = JSONObject().put("path", path).put("old_string", old).put("new_string", new)
+
+        val all = repo.call(session, "edit_file", "edits" to JSONArray(listOf(edit("a.txt", "one", "1"), edit("b.txt", "two", "2"), edit("b.txt", "three", "3"))))
+        assertEquals("OK: changed 2 files.\nOK: edited a.txt at line 1.\nOK: made 2 edits in b.txt, the first at line 1.", all)
+        assertEquals("2\n3\n", repo.read("b.txt"))
+
+        val some = repo.toolbox.execute(CoreToolCall("c", "edit_file", JSONObject().put("edits", JSONArray(listOf(edit("a.txt", "1", "uno"), edit("b.txt", "nine", "9"))))), session)
+        assertTrue(some.text, some.text.startsWith("PARTLY DONE: 1 of 2 files are changed. Send only what is missing again.\nOK: edited a.txt at line 1.\nERROR: b.txt not changed"))
+        assertEquals("b.txt", some.failedEditPath)
+        assertEquals("uno\n", repo.read("a.txt"))
+    }
+
+    @Test
     fun textThatOnlyLooksLikeAStandInIsOrdinaryText() {
         repo.write("MaskerTest.kt", "val first = \"__TESSERA_SECRET_1__\"\n")
         val session = repo.session()

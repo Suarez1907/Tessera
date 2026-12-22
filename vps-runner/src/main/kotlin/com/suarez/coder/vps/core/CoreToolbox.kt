@@ -233,12 +233,31 @@ internal class CoreToolbox(
 
     // ---- edit ------------------------------------------------------------------------------------------------------
 
+    /** Some models put the path into each edit and change several files with one call. What fits is kept, file by file. */
     private fun editFile(
         args: JSONObject,
         session: CoreSession,
     ): ToolResult {
-        val edits = editsOf(args)
-        val named = args.optString("path").trim()
+        val everywhere = args.optBoolean("replace_all", false)
+        val byFile = editsOf(args).groupBy { it.optString("path").trim().ifEmpty { args.optString("path").trim() } }
+        val results = byFile.map { (path, edits) -> editOneFile(path, edits, everywhere, session) }
+        if (results.size == 1) return results.single()
+        val failed = results.filter { it.failedEditPath != null }
+        val summary =
+            when (failed.size) {
+                0 -> "OK: changed ${results.size} files.\n"
+                results.size -> ""
+                else -> "PARTLY DONE: ${results.size - failed.size} of ${results.size} files are changed. Send only what is missing again.\n"
+            }
+        return ToolResult(summary + results.joinToString("\n") { it.text }, failed.firstOrNull()?.failedEditPath)
+    }
+
+    private fun editOneFile(
+        named: String,
+        edits: List<JSONObject>,
+        everyPlace: Boolean,
+        session: CoreSession,
+    ): ToolResult {
         val rawPath = named.ifEmpty { onlyFileWith(edits.map { it.optString("old_string") }).orEmpty() }
         val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
         if (!file.isFile) return ToolResult(if (rawPath.isEmpty()) "ERROR: path is missing." else notFound(rawPath), rawPath.ifEmpty { "a file" })
@@ -249,7 +268,7 @@ internal class CoreToolbox(
         if (named.isEmpty()) notes += "path was missing; only this file has the text"
         val open = ArrayList<String>()
         for ((n, edit) in edits.withIndex()) {
-            val everywhere = edit.optBoolean("replace_all", args.optBoolean("replace_all", false))
+            val everywhere = edit.optBoolean("replace_all", everyPlace)
             when (val outcome = EditEngine.apply(content, revealed(edit.optString("old_string"), content), revealed(edit.optString("new_string"), content), everywhere)) {
                 is EditEngine.Outcome.Applied -> {
                     content = outcome.content

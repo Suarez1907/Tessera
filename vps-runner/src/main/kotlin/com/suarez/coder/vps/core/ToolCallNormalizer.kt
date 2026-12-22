@@ -33,7 +33,7 @@ internal object ToolCallNormalizer {
             "edits" to listOf("changes", "replacements"),
         )
 
-    private val EDIT_ARGS = setOf("old_string", "new_string", "replace_all")
+    private val EDIT_ARGS = setOf("path", "old_string", "new_string", "replace_all")
 
     private val ARGS_BY_TOOL =
         mapOf(
