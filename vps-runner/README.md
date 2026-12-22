@@ -48,7 +48,7 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `checkpoint` | Sınıra takılan işin kodu derlenmiyorsa testten geçen son hâle döner. | yok |
 | `tests_first` | Görev bir hatayı anlatıyorsa önce başarısız bir test ister. | birkaç çağrı; yalnız ucuz modellerde |
 | `think` | Modeli yüksek düşünme düzeyiyle çalıştırır. | daha uzun yanıtlar; yalnız ucuz modellerde |
-| `think_cap` | 20 bin karakteri aşan düşünmeyi keser ve modeli işe döndürür. | yok |
+| `think_cap` | 20 bin karakteri aşan düşünmeyi keser. Düşünce konuşmada kalır, sonraki yanıt düşük düşünme düzeyiyle işe geçer. | kesilen her düşüncede geçmişin bir kez önbelleksiz okunması |
 | `review` | Bitmeden önce değişikliği bir kez inceletir. | bir çağrı; ölçülen 20 işte hiçbir şey bulmadığı için kapalı |
 | `swarm` | Büyük görevi kendiliğinden kollara böler. | kol başına bir konuşma; kapalı. Uygulamadaki paralel sürü ayarı bundan bağımsız çalışır. |
 

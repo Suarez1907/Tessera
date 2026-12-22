@@ -42,6 +42,15 @@ class ArchitectSplitEffortTest {
     }
 
     @Test
+    fun the_turn_after_a_cut_thought_thinks_little_whatever_else_holds() {
+        val wire =
+            effort(
+                WheelGearAndThinkingController.TurnEffortContext(modelId = model, followsCutThought = true, isVerifierBackpressure = true, repeatedErrorCount = 3),
+            )
+        assertEquals("low", wire)
+    }
+
+    @Test
     fun plan_or_audit_turn_outside_a_split_is_still_high() {
         val wire = effort(WheelGearAndThinkingController.TurnEffortContext(modelId = model, isPlanOrAuditTurn = true, activeRing = WheelRing.INNER_STRATEGY))
         assertEquals("high", wire)

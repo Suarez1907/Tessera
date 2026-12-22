@@ -5027,7 +5027,8 @@ class VpsWheelJobRunner(
                         turn = current.turns
                         toolStep = current.toolCalls
                     }
-                    // Effort only goes up: moving it back and forth would cost the provider's prompt cache each time.
+                    // Effort only goes up: moving it back and forth would cost the provider's prompt cache each time. The one
+                    // exception is the turn after a cut thought, where reading the history once more is cheaper than thinking on.
                     failureStreak = maxOf(failureStreak, current.work.sameFailureStreak())
                 }
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "core_turn${branch?.subtask?.id.orEmpty()}")
@@ -5039,6 +5040,7 @@ class VpsWheelJobRunner(
                         isVerifierBackpressure = gear == WheelGear.GEAR_3_ARCHITECT || coreSwitches(worker).isOn("think", LayerCost.PAID),
                         repeatedErrorCount = failureStreak,
                         wheelNode = WheelNode.WORKER,
+                        followsCutThought = cutThoughts > 0,
                     )
                 val role = if (branch == null) "worker" else "swarm"
                 val router = freeRouter?.takeIf { branch == null && freeActiveEndpointId != null } ?: return call(messages, tools, effort, role)

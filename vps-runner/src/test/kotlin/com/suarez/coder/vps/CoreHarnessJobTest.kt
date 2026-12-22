@@ -340,6 +340,20 @@ class CoreHarnessJobTest {
     }
 
     @Test
+    fun aThoughtThatWasCutIsFollowedByAnActWithLittleThinking() {
+        val thought = "data: " + JSONObject().put("choices", JSONArray().put(JSONObject().put("index", 0).put("delta", JSONObject().put("reasoning_content", "so ".repeat(7_000))))) + "\n\n"
+        replies += { JSONObject().put(STREAM, thought + "data: [DONE]\n\n") }
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+
+        val job = run(spec(evalOnly = true))
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(listOf("high", "low", "high"), requests.map { it.getString("reasoning_effort") })
+        assertTrue("the thought is not lost", requests[1].getJSONArray("messages").toString().contains("so so so"))
+    }
+
+    @Test
     fun aStreamThatBreaksOffIsAskedForAgain() {
         reply(edit("\"hello\"", "\"hello world\""))
         replies += { JSONObject().put(STREAM, "data: [DONE]\n\n") }
