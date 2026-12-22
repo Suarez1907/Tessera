@@ -43,6 +43,8 @@ class OutputCapBoundsTest {
         for (id in listOf("DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "amd_tokenlab/DeepSeek-V4.1-Flash", "deepseek/deepseek-v4-pro")) {
             assertEquals(id, 1_000_000, ModelPresetRegistry.resolve(id).contextWindow)
         }
+        assertEquals(1_000_000, ModelPresetRegistry.resolve("custom/my-deepseek-v4-pro").contextWindow)
         assertEquals("an unknown model gets a careful guess", 163_840, ModelPresetRegistry.defaultAmdTokenLabPreset("custom-model").contextWindow)
+        assertEquals("an unknown model gets a careful guess", 163_840, ModelPresetRegistry.resolve("custom/my-deepseek-r1").contextWindow)
     }
 }

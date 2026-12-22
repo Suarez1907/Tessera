@@ -58,6 +58,18 @@ class BuildCommandsTest {
     }
 
     @Test
+    fun runsOnlyTheNamedTasksAgain() {
+        for ((asked, better) in listOf(
+            "./gradlew :core:test --rerun-tasks 2>&1 | tail -40" to "./gradlew :core:test --rerun 2>&1 | tail -40",
+            "./gradlew --rerun-tasks :core:test :app:testDebugUnitTest --tests '*A' -x lint && ls" to "./gradlew :core:test --rerun :app:testDebugUnitTest --rerun --tests '*A' -x lint && ls",
+            "cd app && ../gradlew \":core:compileKotlin\" --rerun-tasks > out.log" to "cd app && ../gradlew \":core:compileKotlin\" --rerun > out.log",
+        )) assertEquals(better, BuildCommands.withNarrowRerun(asked))
+        for (kept in listOf("./gradlew :core:check --rerun-tasks", "./gradlew --rerun-tasks", "./gradlew :core:test", "rg -- '--rerun-tasks' docs")) {
+            assertEquals(kept, BuildCommands.withNarrowRerun(kept))
+        }
+    }
+
+    @Test
     fun pipelineStatusReplacesTheStaleOne() {
         val statuses = BuildCommands.parseStatuses(listOf("S 0", "C cd x", "S 0", "C ./gradlew test 2>&1", "S 0", "C tail -1", "S 1 0"))
         assertEquals(listOf(0, 1, 0), statuses.map { it.code })

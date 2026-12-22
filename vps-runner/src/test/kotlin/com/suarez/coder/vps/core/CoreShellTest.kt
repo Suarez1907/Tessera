@@ -145,6 +145,20 @@ class CoreShellTest {
     }
 
     @Test
+    fun aForcedRerunBuildsOnlyWhatWasAskedFor() {
+        repo.gradlew("echo \"args: $@\"")
+        fun shellWith(gradle: String): CoreShell {
+            repo.write("gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-$gradle-bin.zip\n")
+            return CoreShell(repo.root, repo.tools)
+        }
+        val run = shellWith("8.14.3").run("./gradlew :core:test --rerun-tasks", null)
+        assertEquals("args: :core:test --rerun\n[harness] Ran the named tasks again with --rerun. --rerun-tasks builds every module again.", run.text.substringAfter('\n'))
+        assertEquals("args: :core:test", shellWith("8.14.3").run("./gradlew :core:test", null).text.substringAfter('\n'))
+        assertEquals("the option is newer than this Gradle", "args: :core:test --rerun-tasks", shellWith("7.5.1").run("./gradlew :core:test --rerun-tasks", null).text.substringAfter('\n'))
+        assertEquals("args: :core:test --rerun-tasks", shell.run("./gradlew :core:test --rerun-tasks", null).text.substringAfter('\n'))
+    }
+
+    @Test
     fun plainCommandsKeepTheirExitCode() {
         val run = shell.run("echo hi; exit 3", null)
         assertEquals(3, run.exitCode)

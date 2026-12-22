@@ -1570,7 +1570,10 @@ object ModelPresetRegistry {
         norm.contains("gemini") ->
             PRESETS.first { it.id == "gemini-2.5-flash" }.copy(id = norm, displayName = norm)
         norm.contains("deepseek") && (norm.contains("v4") || norm.contains("r1") || norm.contains("r2") || norm.contains("reason")) ->
-            PRESETS.first { it.id == "deepseek/deepseek-v4-pro" }.copy(id = norm, displayName = norm)
+            PRESETS.first { it.id == "deepseek/deepseek-v4-pro" }.let { v4 ->
+                // Only V4 is known to read a million tokens.
+                v4.copy(id = norm, displayName = norm, contextWindow = if (norm.contains("v4")) v4.contextWindow else 163_840)
+            }
         norm.contains("deepseek") ->
             PRESETS.first { it.id == "deepseek/deepseek-chat" }.copy(id = norm, displayName = norm)
         norm.contains("qwen4") || norm.contains("qwen-4") || norm.contains("qwen3-max") || norm.contains("thinking") || norm.contains("qwq") ->

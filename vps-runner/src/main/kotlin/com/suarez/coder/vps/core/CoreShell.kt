@@ -37,7 +37,8 @@ internal class CoreShell(
         rawCommand: String,
         timeoutSec: Int?,
     ): Run {
-        val command = BuildCommands.withoutNoDaemon(rawCommand.trim())
+        val asked = BuildCommands.withoutNoDaemon(rawCommand.trim())
+        val command = if (rerunsSingleTasks) BuildCommands.withNarrowRerun(asked) else asked
         if (command.isEmpty()) return Run(2, "ERROR: command must not be empty.")
         VpsLocalTools.shellBlockReason(command)?.let { return Run(126, "exit=126\nBLOCKED: $it") }
         VpsLocalTools.shellWorktreeBlockReason(command, worktreeRoot)?.let {
@@ -46,7 +47,16 @@ internal class CoreShell(
 
         val kind = BuildCommands.kindOfLine(command)
         val limit = (timeoutSec ?: if (kind != null) CHECK_TIMEOUT_SEC else DEFAULT_TIMEOUT_SEC).coerceIn(5, MAX_TIMEOUT_SEC)
-        return if (kind == null) runPlain(command, limit) else runCheck(command, limit, kind)
+        if (kind == null) return runPlain(command, limit)
+        val run = runCheck(command, limit, kind)
+        return if (command == asked) run else run.copy(text = run.text + "\n[harness] Ran the named tasks again with --rerun. --rerun-tasks builds every module again.")
+    }
+
+    /** The option `--rerun` came with Gradle 7.6. */
+    private val rerunsSingleTasks: Boolean by lazy {
+        val wrapper = readLines(File(worktreeRoot, "gradle/wrapper/gradle-wrapper.properties")).firstOrNull { it.startsWith("distributionUrl") }.orEmpty()
+        val (major, minor) = GRADLE_VERSION.find(wrapper)?.destructured ?: return@lazy false
+        major.toInt() > 7 || (major.toInt() == 7 && minor.toInt() >= 6)
     }
 
     private fun runPlain(
@@ -200,6 +210,7 @@ internal class CoreShell(
         private const val MAX_COMPILE_ERRORS = 8
         private const val MAX_NAMED_CLASSES = 8
         private val CARD_ON = mapOf(SurgicalCompileErrorCard.ENV_FLAG to "on")
+        private val GRADLE_VERSION = Regex("""/gradle-(\d+)\.(\d+)""")
 
         private val BUILD_FAILED = Regex("""(?m)^(?:BUILD FAILED\b|FAILURE: Build (?:failed|completed with))""")
 

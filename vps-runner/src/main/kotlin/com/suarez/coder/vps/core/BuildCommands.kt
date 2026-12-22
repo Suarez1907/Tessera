@@ -44,8 +44,8 @@ internal object BuildCommands {
 
     /** What [command] (one simple command) checks, or null when it is no build or test. */
     fun kindOf(command: String): Kind? {
-        GRADLE.find(command)?.let { m ->
-            val tasks = gradleTasks(m.groupValues[1])
+        if (GRADLE.containsMatchIn(command)) {
+            val tasks = gradleTasks(command).map { it.value.trim('"', '\'') }
             return when {
                 tasks.any { GRADLE_TEST_TASK.matches(it) } -> Kind.TEST
                 tasks.any { GRADLE_BUILD_TASK.matches(it) } -> Kind.BUILD
@@ -59,16 +59,18 @@ internal object BuildCommands {
         }
     }
 
-    private fun gradleTasks(args: String): List<String> {
-        val words = args.split(Regex("""\s+""")).filter { it.isNotBlank() }
-        val tasks = ArrayList<String>()
+    /** The words of [call] that name Gradle tasks. */
+    private fun gradleTasks(call: String): List<MatchResult> {
+        val args = GRADLE.find(call)?.groups?.get(1) ?: return emptyList()
+        val tasks = ArrayList<MatchResult>()
         var skipNext = false
-        for (word in words) {
+        for (match in WORD.findAll(call, args.range.first)) {
+            val word = match.value
             when {
                 skipNext -> skipNext = false
-                word in GRADLE_VALUE_OPTIONS -> skipNext = true
+                word in GRADLE_VALUE_OPTIONS || word.endsWith('>') || word.endsWith('<') -> skipNext = true
                 word.startsWith("-") || word.contains('>') || word.contains('<') -> {}
-                else -> tasks += word.trim('"', '\'')
+                else -> tasks += match
             }
         }
         return tasks
@@ -126,6 +128,26 @@ internal object BuildCommands {
         for (part in checks.reversed()) {
             val cleaned = part.text.replace(Regex("""\s--no-daemon\b"""), "")
             if (cleaned != part.text) out = out.replaceRange(part.start, part.end, cleaned)
+        }
+        return out
+    }
+
+    private const val RERUN_ALL = "--rerun-tasks"
+
+    /** Tasks that do nothing themselves; to run them again means to run what they start. */
+    private val GRADLE_STARTER_TASK = Regex("""^(?:.*:)?(?:check|build|allTests|assemble\w*|classes|testClasses)$""")
+
+    /**
+     * Turns `--rerun-tasks` into `--rerun` on the tasks the line names (Gradle 7.6 and later). Models add it to see their
+     * tests run once more; it also builds every module those tests need again, which takes minutes on an Android project.
+     */
+    fun withNarrowRerun(command: String): String {
+        var out = command
+        for (part in parts(command).filter { RERUN_ALL in it.text }.reversed()) {
+            val tasks = gradleTasks(part.text)
+            if (tasks.isEmpty() || tasks.any { GRADLE_STARTER_TASK.matches(it.value.trim('"', '\'')) }) continue
+            val named = tasks.reversed().fold(part.text) { text, task -> text.replaceRange(task.range.last + 1, task.range.last + 1, " --rerun") }
+            out = out.replaceRange(part.start, part.end, named.replace(Regex("""\s$RERUN_ALL\b"""), ""))
         }
         return out
     }
