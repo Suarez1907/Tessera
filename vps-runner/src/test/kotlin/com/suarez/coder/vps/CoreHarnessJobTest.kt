@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.llm.UserMessage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -7,6 +8,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Whole jobs on the core harness, from the description of the work to the draft pull request. */
 class CoreHarnessJobTest : CoreJobTestBase() {
@@ -56,8 +61,11 @@ class CoreHarnessJobTest : CoreJobTestBase() {
     }
 
     @Test
-    fun aBedrockModelGetsRoomForALongThoughtBecauseNobodySeesItThink() {
-        fun converse(vararg calls: JSONObject) {
+    fun aBedrockModelThatWasCutOffInItsThoughtHasToCallATool() {
+        fun converse(
+            stop: String,
+            vararg calls: JSONObject,
+        ) {
             val content = JSONArray().put(JSONObject().put("reasoningContent", JSONObject().put("redactedContent", "c2VhbGVk")))
             for (call in calls) {
                 val function = call.getJSONObject("function")
@@ -66,18 +74,20 @@ class CoreHarnessJobTest : CoreJobTestBase() {
             replies += {
                 JSONObject()
                     .put("output", JSONObject().put("message", JSONObject().put("role", "assistant").put("content", content)))
-                    .put("stopReason", "tool_use")
-                    .put("usage", JSONObject().put("inputTokens", 1_000).put("outputTokens", 25_000))
+                    .put("stopReason", stop)
+                    .put("usage", JSONObject().put("inputTokens", 1_000).put("outputTokens", 16_384))
             }
         }
-        converse(edit("\"hello\"", "\"hello world\""))
-        converse(call("finish", "summary" to "hello() now greets the world."))
+        converse("max_tokens")
+        converse("tool_use", edit("\"hello\"", "\"hello world\""))
+        converse("tool_use", call("finish", "summary" to "hello() now greets the world."))
         val ergo = VpsModelBinding("worker", "bedrock", "us.amazon.ergo-1.0", llm.url("/openai/v1").toString(), "sk-test-key-123456")
 
         val job = run(spec(ergo, evalOnly = true))
 
         assertEquals(job.trace(), "completed", job.status)
-        assertEquals(listOf(49_152, 49_152), requests.map { it.getJSONObject("inferenceConfig").getInt("maxTokens") })
+        assertEquals(listOf(16_384), requests.map { it.getJSONObject("inferenceConfig").getInt("maxTokens") }.distinct())
+        assertEquals("only right after the cut", listOf(false, true, false), requests.map { it.getJSONObject("toolConfig").has("toolChoice") })
         assertTrue("its sealed thought goes back", requests[1].toString().contains("c2VhbGVk"))
     }
 
@@ -249,7 +259,7 @@ class CoreHarnessJobTest : CoreJobTestBase() {
             }
         }
 
-        val job = run(spec(binding("worker", "deepseek-v4.1-flash"), binding("architect", "gpt-5.5"), evalOnly = true))
+        val job = run(spec(binding("worker", "deepseek-v4.1-flash"), binding("architect", "gpt-5.5"), evalOnly = true, flags = mapOf("TESSERA_CORE_ARCHITECT" to true)))
 
         assertEquals(job.trace(), "completed", job.status)
         assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
@@ -275,7 +285,7 @@ class CoreHarnessJobTest : CoreJobTestBase() {
             }
         }
 
-        val job = run(spec(binding("worker", "deepseek-v4.1-flash"), binding("architect", "gpt-5.5"), evalOnly = true))
+        val job = run(spec(binding("worker", "deepseek-v4.1-flash"), binding("architect", "gpt-5.5"), evalOnly = true, flags = mapOf("TESSERA_CORE_ARCHITECT" to true)))
 
         assertEquals(job.trace(), "completed", job.status)
         assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
@@ -306,8 +316,8 @@ class CoreHarnessJobTest : CoreJobTestBase() {
             val task = messages[1]
             when {
                 "PARALEL SWARM DAG" in messages[0] -> response(text = split)
-                "[PARALEL SWARM ALT GÖREVİ a]" in task && messages.size == 2 -> response(edit("\"hello\"", "\"hello world\""), edit("\"bye\"", "\"mine now\"", "Bye"))
-                "[PARALEL SWARM ALT GÖREVİ b]" in task && messages.size == 2 -> response(edit("\"bye\"", "\"goodbye\"", "Bye"))
+                "Your part is \\\"Hello\\\"" in task && messages.size == 2 -> response(edit("\"hello\"", "\"hello world\""), edit("\"bye\"", "\"mine now\"", "Bye"))
+                "Your part is \\\"Bye\\\"" in task && messages.size == 2 -> response(edit("\"bye\"", "\"goodbye\"", "Bye"))
                 else -> response(call("finish", "summary" to "done"))
             }
         }
@@ -323,6 +333,65 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertTrue(main[1], "hello() must return" in main[1])
         val builds = File(workspaces, "gradle.log").readLines()
         assertTrue("the last conversation checked the work of both branches: $builds", ":test --tests *.ByeTest --tests *.HelloTest" in builds)
+    }
+
+    @Test
+    fun aBranchIsNotAskedForTheFilesOfTheOthers() {
+        val part = { name: String ->
+            """{"id":"$name","title":"$name","ownedPaths":["src/main/kotlin/demo/$name.kt","docs/$name.md"],"moduleScope":"src","instructions":"Change $name.kt","verifyCommand":"","dependsOn":[]}"""
+        }
+        val split = """{"sharedInterfaceContract":"none","subtasks":[${part("Hello")},${part("Bye")}],"integrationVerifyCommand":""}"""
+        answer = { request ->
+            val messages = messages(request)
+            val name = Regex("""Your part is \\"(\w+)\\"""").find(messages[1])?.groupValues?.get(1)
+            when {
+                "PARALEL SWARM DAG" in messages[0] -> response(text = split)
+                name != null && messages.size == 2 ->
+                    response(
+                        call("run_shell", "command" to "cat > $name.txt <<'EOF'\n$(date)\nEOF\nrm $name.txt"),
+                        if (name == "Hello") edit("\"hello\"", "\"hello world\"") else edit("\"bye\"", "\"goodbye\"", "Bye"),
+                        call("write_file", "path" to "docs/$name.md", "content" to "# $name\n"),
+                    )
+                else -> response(call("finish", "summary" to "done"))
+            }
+        }
+
+        val job = run(spec(swarm = true, prompt = "hello() must return \"hello world\" and bye() \"goodbye\". Say so in docs/Hello.md and docs/Bye.md."))
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals("# Hello\n# Bye\n", pushed("docs/Hello.md").orEmpty() + pushed("docs/Bye.md").orEmpty())
+        assertEquals("no branch was sent back", emptyList<String>(), job.payloads("contract_check").map { it.getString("message") })
+        assertEquals("a heredoc is no set-up", emptyList<String>(), job.payloads("tool_result").map { it.getString("preview") }.filter { "BLOCKED" in it })
+        val last = requests.map { messages(it) }.first { "[SWARM v2" in it[1] }
+        assertTrue(last[1], "Do not go through finished parts again" in last[1])
+    }
+
+    @Test
+    fun turboTakesTheFirstGoodReplyAndWaitsForNoOther() {
+        val asked = ConcurrentHashMap<Int, AtomicInteger>()
+        val released = CountDownLatch(1)
+        answer = { request ->
+            val turn = messages(request).size
+            val nth = asked.getOrPut(turn) { AtomicInteger() }.incrementAndGet()
+            val good = if (turn == 2) response(edit("\"hello\"", "\"hello world\"")) else response(call("finish", "summary" to "hello() now greets the world."))
+            when (nth) {
+                1 -> response(reasoning = "so so so").apply { getJSONArray("choices").getJSONObject(0).put("finish_reason", "length") }
+                2 -> good
+                else -> good.also { released.await(20, TimeUnit.SECONDS) }
+            }
+        }
+
+        val startedAt = System.nanoTime()
+        val job = run(spec(evalOnly = true, flags = mapOf("TESSERA_CORE_TURBO" to true)))
+        val seconds = (System.nanoTime() - startedAt) / 1_000_000_000
+        released.countDown()
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
+        assertTrue("nobody waited for the slow ones: $seconds s", seconds < 15)
+        assertEquals(mapOf(2 to 3, 4 to 3), asked.mapValues { it.value.get() })
+        val bill = JSONObject(job.events.last().data).getJSONArray("modelBreakdown").let { b -> (0 until b.length()).associate { b.getJSONObject(it).let { m -> m.getString("role") to m.getInt("calls") } } }
+        assertEquals("the unused ones are on the bill", mapOf("worker" to 2, "turbo" to 4), bill)
     }
 
     @Test
@@ -343,7 +412,7 @@ class CoreHarnessJobTest : CoreJobTestBase() {
     @Test
     fun aMessageSentDuringTheJobReachesTheModel() {
         lateinit var running: VpsJobRegistry.Job
-        reply(edit("\"hello\"", "\"hello world\""), before = { running.inbox.add("Please also keep the function public.") })
+        reply(edit("\"hello\"", "\"hello world\""), before = { running.inbox.add(UserMessage("Please also keep the function public.")) })
         reply(call("finish", "summary" to "done"))
 
         val job = run(spec(evalOnly = true)) { running = it }

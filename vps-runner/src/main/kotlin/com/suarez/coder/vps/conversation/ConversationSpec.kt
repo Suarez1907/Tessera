@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.conversation
 
+import com.suarez.coder.vps.llm.Picture
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,6 +14,8 @@ data class ConversationSpec(
     val message: String,
     /** What was said before this message, oldest first, as the client shows it. */
     val history: List<Turn> = emptyList(),
+    /** What the user attached to this message. Megabytes, so the job lets go of them when it ends. */
+    var pictures: List<Picture> = emptyList(),
 ) {
     data class Turn(
         val fromUser: Boolean,
@@ -36,7 +39,7 @@ data class ConversationSpec(
                     val text = turn.optString("text").trim().take(MAX_TURN_CHARS)
                     if (text.isEmpty()) null else Turn(turn.optString("role").trim().equals("user", ignoreCase = true), text)
                 }
-            return ConversationSpec(id, message, history.takeLast(MAX_TURNS))
+            return ConversationSpec(id, message, history.takeLast(MAX_TURNS), Picture.listFrom(raw?.optJSONArray("images")))
         }
     }
 }

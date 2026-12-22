@@ -4,6 +4,7 @@ import com.suarez.coder.vps.VpsJobSpec
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.MinimalCodingLoop
+import com.suarez.coder.vps.llm.Picture
 import org.json.JSONObject
 import java.io.File
 
@@ -17,6 +18,8 @@ internal class CoreHarness(
 ) {
     data class Setup(
         val task: String,
+        /** What of [task] can be checked without a model. */
+        val contract: TaskContract = TaskContract.extract(task),
         val readOnly: Boolean = false,
         /** True when [task] is one message of a running chat: the model may answer it instead of working on it. */
         val talk: Boolean = false,
@@ -32,6 +35,8 @@ internal class CoreHarness(
         val base: String = TreeState.HEAD,
         /** See [CoreToolbox]. */
         val reveal: (String) -> String = { it },
+        /** What the user attached to [task], for a worker that can see. */
+        val pictures: List<Picture> = emptyList(),
     )
 
     private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }
@@ -41,17 +46,16 @@ internal class CoreHarness(
         buildList {
             add(LandingLayer(setup.limits, setup.readOnly) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host))
-            val contract = TaskContract.extract(setup.task)
             if (!setup.readOnly) add(ArchitectLayer(host, toolbox, setup.limits, ::diffOf, isQuestion = setup.talk && setup.task.trimEnd().endsWith("?")))
-            if (!setup.readOnly) add(StartLayer(contract, worktreeRoot, setup.talk))
+            if (!setup.readOnly) add(StartLayer(setup.contract, worktreeRoot, setup.talk))
             add(BatchLayer(setup.readOnly))
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
             add(SuiteLayer(setup.task, toolbox, affected, host))
-            add(WrapUpLayer(contract, worktreeRoot, toolbox))
-            add(ContractLayer(contract, worktreeRoot, toolbox))
+            add(WrapUpLayer(setup.contract, worktreeRoot, toolbox))
+            add(ContractLayer(setup.contract, worktreeRoot, toolbox))
             add(VerifyLayer(toolbox, affected, host))
-            add(TestsFirstLayer(contract, worktreeRoot, toolbox))
+            add(TestsFirstLayer(setup.contract, worktreeRoot, toolbox))
             if (!setup.reviewedLater) add(ReviewLayer(toolbox, host, ::diffOf))
             add(StuckLayer())
             add(CheckpointLayer(toolbox, affected, host))
@@ -62,7 +66,7 @@ internal class CoreHarness(
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
         val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + setup.lessons
-        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk), setup.task, withNotes(context))
+        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk), setup.task, withNotes(context), setup.pictures)
     }
 
     /** Goes on with the [earlier] messages of the chat. They stay as they are, the system message too, so the provider still has them in its cache. */
@@ -71,7 +75,7 @@ internal class CoreHarness(
         /** What the provider counted for [earlier]. */
         earlierTokens: Long,
         context: String = "",
-    ): CoreSession = CoreSession.continuing(earlier, earlierTokens, setup.task, withNotes(context))
+    ): CoreSession = CoreSession.continuing(earlier, earlierTokens, setup.task, withNotes(context), setup.pictures)
 
     private fun withNotes(context: String): String = (layers.map { optional { it.taskNote(setup.task) } } + context).filter { it.isNotBlank() }.joinToString("\n\n")
 

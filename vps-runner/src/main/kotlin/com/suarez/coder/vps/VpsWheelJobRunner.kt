@@ -32,6 +32,7 @@ import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.llm.OpenAiMessageSanitizer
 import com.suarez.coder.llm.RetryPolicy
 import com.suarez.coder.llm.Usage
+import com.suarez.coder.llm.VisionModels
 import com.suarez.coder.orchestrator.SecretScanner
 import com.suarez.coder.prompt.AppendOnlyTail
 import com.suarez.coder.prompt.CanonicalJson
@@ -71,6 +72,7 @@ import com.suarez.coder.vps.conversation.ConversationStore
 import com.suarez.coder.vps.conversation.JobConversation
 import com.suarez.coder.vps.core.AffectedTests
 import com.suarez.coder.vps.core.ArchitectLayer
+import com.suarez.coder.vps.core.BranchTask
 import com.suarez.coder.vps.core.CheckRun
 import com.suarez.coder.vps.core.CoreHarness
 import com.suarez.coder.vps.core.CoreHost
@@ -84,6 +86,7 @@ import com.suarez.coder.vps.core.CoreToolCall
 import com.suarez.coder.vps.core.CoreToolbox
 import com.suarez.coder.vps.core.LayerCost
 import com.suarez.coder.vps.core.LayerSwitches
+import com.suarez.coder.vps.core.PictureWords
 import com.suarez.coder.vps.core.TaskContract
 import com.suarez.coder.vps.core.TreeState
 import com.suarez.coder.vps.critic.CriticVerifierContext
@@ -116,8 +119,10 @@ import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
+import com.suarez.coder.vps.llm.PictureParts
 import com.suarez.coder.vps.llm.ReasoningField
 import com.suarez.coder.vps.llm.StreamFormat
+import com.suarez.coder.vps.llm.UserMessage
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -147,6 +152,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -278,6 +284,16 @@ class VpsWheelJobRunner(
         val servedBy: VpsModelBinding? = null,
         /** True when the reply was cut at the output cap. */
         val truncated: Boolean = false,
+    ) {
+        /** It says or does something, and is not just a thought. */
+        val isUsable: Boolean get() = text.isNotBlank() || toolCalls.isNotEmpty()
+    }
+
+    /** What came of asking one question several times at once: [unused] replies came too, and [stopped] requests were still running. */
+    private class Race(
+        val reply: LlmResponse,
+        val unused: List<LlmResponse> = emptyList(),
+        val stopped: Int = 0,
     )
 
     private data class ReadSearchEntry(
@@ -803,6 +819,17 @@ class VpsWheelJobRunner(
 
         /** What the user asks for. The prompt of a chat message also tells what came before, for the loops that keep no conversation. */
         private val task = if (chat == null) spec.prompt else spec.conversation!!.message
+
+        /** What the user attached to [task]. */
+        private val pictures = if (chat == null) emptyList() else spec.conversation!!.pictures
+        private var pictureWords: String? = null
+
+        /** Blank when [worker] sees the pictures itself, or when there are none. */
+        private suspend fun picturesInWords(worker: VpsModelBinding): String {
+            if (pictures.isEmpty() || VisionModels.canSee(worker.model)) return ""
+            return pictureWords ?: inWords(UserMessage(task, pictures), worker).also { pictureWords = it }
+        }
+
         private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
         var fileMutatingTurns = 0
@@ -2015,19 +2042,76 @@ class VpsWheelJobRunner(
         /** What the user wrote while the job ran, as the client sent it. The next job of the chat compares it with the client's history. */
         private val heard = ArrayList<String>()
 
-        private fun hearUser(): List<String> {
-            val texts = ctx.drainUserMessages()
-            heard += texts
-            return texts.map { secretMasker.mask(it) }
+        private suspend fun hearUser(): List<UserMessage> {
+            val messages = ctx.drainUserMessages()
+            heard += messages.map { it.text }
+            return messages.map { forWorker(it.copy(text = secretMasker.mask(it.text)), roles.outer) }
         }
 
+        /** [message] as [worker] can take it: with words in the place of pictures that it cannot see. */
+        private suspend fun forWorker(
+            message: UserMessage,
+            worker: VpsModelBinding,
+        ): UserMessage = if (message.pictures.isEmpty() || VisionModels.canSee(worker.model)) message else UserMessage("${message.text}\n\n${inWords(message, worker)}")
+
+        /** What the pictures of [message] show. The models of this job that can see are asked in turn, so that [blind] can work with the pictures too. */
+        private suspend fun inWords(
+            message: UserMessage,
+            blind: VpsModelBinding,
+        ): String {
+            val count = message.pictures.size
+            val candidates =
+                PictureWords.eyesFor(blind, listOf(roles.architect, roles.inner) + escalationTiers + spec.bindings).filter {
+                    freeRouter == null || isZeroMarginalCostEndpoint(it.baseUrl, it.model, it.provider)
+                }
+            for (eyes in candidates) {
+                val startedAt = watchdogClock()
+                val resp =
+                    try {
+                        withTimeoutOrNull(PictureWords.LIMIT_MS) {
+                            callLlmMessages(
+                                watchdog = watchdog,
+                                binding = eyes,
+                                messages = PictureWords.question(message),
+                                decision = gearCtl.resolveTurnEffort(WheelGearAndThinkingController.TurnEffortContext(modelId = eyes.model, roleEffortOverride = "low")),
+                                secretMasker = secretMasker,
+                                immutablePrefixCount = 1,
+                                sse = ctx::emit,
+                                allowEmptyResponse = true,
+                                maxOutputTokens = PictureWords.MAX_TOKENS,
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        if (endsJob(t)) throw t
+                        null
+                    } ?: continue
+                telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: eyes, resp.usage, roleOverride = PictureWords.ROLE)
+                if (resp.text.isBlank()) continue
+                val words = secretMasker.mask(resp.text.trim())
+                ctx.emit(
+                    "pictures",
+                    JSONObject()
+                        .put("count", count)
+                        .put("model", eyes.model)
+                        .put("durationMs", watchdogClock() - startedAt)
+                        .put("words", words.take(MAX_ANSWER_CHARS))
+                        .put("message", "${blind.model} görsel göremiyor; ${if (count > 1) "görselleri" else "görseli"} ona ${eyes.model} anlattı"),
+                )
+                return PictureWords.note(words, count)
+            }
+            ctx.emit("pictures", JSONObject().put("count", count).put("message", "${blind.model} görsel göremiyor ve bu işte görebilen başka bir model yok"))
+            return PictureWords.unseen(count)
+        }
+
+        private fun endsJob(t: Throwable): Boolean =
+            (t is CancellationException && t !is TimeoutCancellationException) || t is InterruptedException || t is StopException
+
         /** The user wrote while CI was running. The conversation goes on, and what it changes joins the same pull request. */
-        private fun reopenForUser(workerMessages: AppendOnlyTail) {
-            val texts = hearUser()
-            workerMessages +=
-                JSONObject()
-                    .put("role", "user")
-                    .put("content", CoreLoop.USER_MESSAGE_PREFIX + texts.joinToString("\n\n") + "\n\n[harness] Your change is delivered in $heldPrUrl, and GitHub CI is checking it. What you change now is added to it.")
+        private suspend fun reopenForUser(workerMessages: AppendOnlyTail) {
+            val messages = hearUser()
+            val text = messages.joinToString("\n\n") { it.text }
+            val said = UserMessage("${CoreLoop.USER_MESSAGE_PREFIX}$text\n\n[harness] Your change is delivered in $heldPrUrl, and GitHub CI is checking it. What you change now is added to it.", messages.flatMap { it.pictures })
+            workerMessages += JSONObject().put("role", "user").put("content", said.content())
             verified = false
             allowWipCheckpointOnStop = true
             deliveryPass = true
@@ -3340,12 +3424,13 @@ class VpsWheelJobRunner(
         fun takeUserMessages(workerMessages: AppendOnlyTail): Boolean {
             val msgs = ctx.drainUserMessages()
             if (msgs.isEmpty()) return false
-            msgs.forEach { text ->
+            msgs.forEach { message ->
                 workerMessages += JSONObject().put("role", "user").put(
                     "content",
-                    "Kullanıcı iş sürerken şunu yazdı (asıl görev geçerli; bunu da dikkate al):\n${secretMasker.mask(text)}",
+                    "Kullanıcı iş sürerken şunu yazdı (asıl görev geçerli; bunu da dikkate al):\n${secretMasker.mask(message.text)}" +
+                        if (message.pictures.isEmpty()) "" else "\n\n" + PictureWords.unseen(message.pictures.size),
                 )
-                handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${secretMasker.mask(text).take(160)}")
+                handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${secretMasker.mask(message.text).take(160)}")
             }
             ctx.emit("status", JSONObject().put("message", "Kullanıcı mesajı işçiye iletildi (${msgs.size})"))
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "user_message")
@@ -5035,7 +5120,9 @@ class VpsWheelJobRunner(
 
             /** Claude's cache of the conversation holds for one effort only, and a thought of its own that was cut off cannot go back. */
             private val isClaude: Boolean get() = ClaudeMessagesClient.serves(worker.baseUrl, worker.model)
-            private val isConverse: Boolean get() = BedrockConverseClient.isConverseBinding(worker.provider, worker.model, worker.baseUrl)
+
+            /** Speed counts more than money: every turn is asked several times at once, and the first good reply is taken. */
+            private val turbo: Boolean get() = freeRouter == null && coreSwitches(worker).isOn("turbo", LayerCost.PAID, defaultOn = false)
 
             /** One model call. A model that fails hands over to the job's other models; a busy one is waited for. */
             private suspend fun call(
@@ -5048,33 +5135,40 @@ class VpsWheelJobRunner(
                 val spentBefore = telemetry.estimatedUsd
                 val mayCut = toolDefinitions != null && !isClaude && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(worker).isOn("think_cap", LayerCost.FREE)
                 val decision = gearCtl.resolveTurnEffort(effort, recordTelemetry = true)
-                val resp =
+                val race =
                     outlastOutages {
-                        callLlmMessages(
-                            watchdog = watchdog,
-                            binding = worker,
-                            messages = messages,
-                            decision = decision,
-                            includeTools = toolDefinitions != null,
-                            readOnly = spec.readOnly,
-                            secretMasker = secretMasker,
-                            immutablePrefixCount = 1,
-                            sse = ::emit,
-                            freeTier = freeTier,
-                            stallFailoverCandidates = backups(),
-                            customTools = toolDefinitions,
-                            allowEmptyResponse = true,
-                            repairToolArgs = true,
-                            maxOutputTokens = if (isConverse) CORE_MAX_CONVERSE_TOKENS else CORE_MAX_OUTPUT_TOKENS,
-                            streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
-                            live = ctx.live.takeIf { branch == null && toolDefinitions != null },
-                        )
+                        firstUsable(if (toolDefinitions != null && turbo) TURBO_TRIES else 1) { attempt ->
+                            callLlmMessages(
+                                watchdog = watchdog,
+                                binding = worker,
+                                messages = messages,
+                                decision = decision,
+                                includeTools = toolDefinitions != null,
+                                readOnly = spec.readOnly,
+                                secretMasker = secretMasker,
+                                immutablePrefixCount = 1,
+                                sse = ::emit,
+                                freeTier = freeTier,
+                                stallFailoverCandidates = backups(),
+                                customTools = toolDefinitions,
+                                allowEmptyResponse = true,
+                                repairToolArgs = true,
+                                maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
+                                mustCallTool = cutThoughts > 0,
+                                streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
+                                live = ctx.live.takeIf { attempt == 0 && branch == null && toolDefinitions != null },
+                            )
+                        }
                     }
-                cutThoughts = if (resp.truncated && resp.text.isBlank() && resp.toolCalls.isEmpty()) cutThoughts + 1 else 0
+                val resp = race.reply
+                cutThoughts = if (!resp.isUsable && resp.truncated) cutThoughts + 1 else 0
                 // A stream the reader cut has no token count of its own. Its input was the conversation so far, most of it cached.
                 val known = session?.contextTokens?.takeIf { resp.truncated && resp.usage.input == 0L && it > 0L }
                 val usage = if (known == null) resp.usage else resp.usage.copy(input = known, cached = known)
                 telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, resp.servedBy ?: worker, usage, roleOverride = role)
+                race.unused.forEach { telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, worker, it.usage, roleOverride = "turbo") }
+                // Nobody counts the tokens of a request that was stopped. It wrote as long as the one that won, so it is booked like it.
+                repeat(race.stopped) { telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, worker, usage, roleOverride = "turbo") }
                 return CoreReply(
                     text = resp.text,
                     rawMessage = resp.rawMessage,
@@ -5085,6 +5179,34 @@ class VpsWheelJobRunner(
                     costUsd = (telemetry.estimatedUsd - spentBefore).coerceAtLeast(0.0),
                     truncated = resp.truncated,
                 )
+            }
+
+            /**
+             * Asks the same question [times] times at once and takes the first reply that holds an answer or a tool call. How long a model
+             * thinks differs a lot from one try to the next, and nothing it writes has an effect before its reply is taken.
+             */
+            private suspend fun firstUsable(
+                times: Int,
+                ask: suspend (attempt: Int) -> LlmResponse,
+            ): Race {
+                if (times <= 1) return Race(ask(0))
+                return coroutineScope {
+                    val running = (0 until times).map { attempt -> async { runCatching { ask(attempt) } } }.toMutableList()
+                    val unusable = ArrayList<LlmResponse>()
+                    var failure: Throwable? = null
+                    while (running.isNotEmpty()) {
+                        val (done, result) = select { running.forEach { one -> one.onAwait { one to it } } }
+                        running -= done
+                        val reply = result.getOrElse { failure = failure ?: it; null } ?: continue
+                        if (reply.isUsable && !reply.truncated) {
+                            running.forEach { it.cancel() }
+                            return@coroutineScope Race(reply, unusable, running.size)
+                        }
+                        unusable += reply
+                    }
+                    val best = unusable.firstOrNull { it.isUsable } ?: unusable.firstOrNull() ?: throw failure!!
+                    Race(best, unusable - best)
+                }
             }
 
             /**
@@ -5242,21 +5364,22 @@ class VpsWheelJobRunner(
                 ctx.emit(type, payload)
             }
 
-            override fun userMessages(): List<String> {
+            override suspend fun userMessages(): List<UserMessage> {
                 if (branch != null) return emptyList()
-                val texts = hearUser()
-                if (texts.isNotEmpty()) {
-                    texts.forEach { handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${it.take(160)}") }
-                    ctx.emit("status", JSONObject().put("message", "Kullanıcı mesajı işçiye iletildi (${texts.size})"))
+                val messages = hearUser()
+                if (messages.isNotEmpty()) {
+                    messages.forEach { handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${it.text.take(160)}") }
+                    ctx.emit("status", JSONObject().put("message", "Kullanıcı mesajı işçiye iletildi (${messages.size})"))
                 }
-                return texts
+                return messages
             }
+
+            override suspend fun inWords(message: UserMessage): String = inWords(message, worker)
 
             override fun spentUsd(): Double =
                 if (isZeroMarginalCostEndpoint(worker.baseUrl, worker.model, worker.provider)) 0.0 else telemetry.estimatedUsd
 
-            override fun endsJob(t: Throwable): Boolean =
-                (t is CancellationException && t !is TimeoutCancellationException) || t is InterruptedException || t is StopException
+            override fun endsJob(t: Throwable): Boolean = this@JobRun.endsJob(t)
         }
 
         /**
@@ -5348,6 +5471,7 @@ class VpsWheelJobRunner(
                     reviewedLater = !spec.evalOnly && spec.enableCriticReview && freeRouter == null && resolveCriticBinding(spec, roles) != null,
                     base = base,
                     reveal = ::revealSecret,
+                    pictures = if (VisionModels.canSee(worker.model)) pictures else emptyList(),
                 )
             return CoreHarness(workdir, tools, setup, host)
         }
@@ -5357,7 +5481,7 @@ class VpsWheelJobRunner(
          * Returns what the branches did, for the conversation that finishes the job; blank when there was no split.
          */
         private suspend fun coreSwarm(gear: WheelGear): String {
-            if (spec.readOnly || spec.evalOnly) return ""
+            if (spec.readOnly || spec.evalOnly || pictures.isNotEmpty()) return ""
             val activation =
                 FastVerifyWiring.resolveSwarmActivation(
                     // In a chat the setting stands for work that can be split, not for every message.
@@ -5387,7 +5511,7 @@ class VpsWheelJobRunner(
                 ) ?: return ""
             allTouchedFiles += result.subtaskResults.flatMap { it.changedFiles }
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "post_swarm")
-            return telemetry.swarmIntegrationSummary
+            return telemetry.swarmIntegrationSummary.let { if (it.isBlank()) it else BranchTask.afterMerge(it) }
         }
 
         /** One swarm branch: the same loop, tools and checks as the main conversation, held to the files the branch owns. */
@@ -5399,7 +5523,8 @@ class VpsWheelJobRunner(
             val worker = host.worker
             val setup =
                 CoreHarness.Setup(
-                    task = branch.workerPrompt(),
+                    task = BranchTask.task(branch),
+                    contract = BranchTask.contract(branch),
                     limits = coreLimits(worker, MAX_CORE_BRANCH_TURNS),
                     switches = coreSwitches(worker),
                     sections = listOf(repoRulesBlock),
@@ -5413,11 +5538,11 @@ class VpsWheelJobRunner(
                         val foreign = SwarmDagPlan.ownedPathViolations(listOf(path), branch.subtask).isNotEmpty() && !branch.claimPath(path)
                         if (foreign) "$path belongs to another branch of this job. Change only: ${branch.subtask.ownedPaths.joinToString(", ")}." else null
                     },
-                    commandBlock = SwarmCommandGuard::blockedReason,
+                    commandBlock = SwarmCommandGuard::setUpReason,
                     reveal = ::revealSecret,
                 )
             val core = CoreHarness(branch.worktreeDir, branch.tools, setup, host, toolbox)
-            val session = core.newSession()
+            val session = core.newSession(BranchTask.context(branch))
             host.session = session
             val outcome = core.work(session)
             val finished = outcome.stop == CoreStop.FINISHED
@@ -5452,7 +5577,7 @@ class VpsWheelJobRunner(
                 base = if (fromBranches.isBlank() && spec.resumeHeadSha.isBlank()) TreeState.HEAD else before
                 host = JobCoreHost(gear)
                 core = newCore(host, base)
-                val context = listOf(fromBranches, opening?.context.orEmpty()).filter { it.isNotBlank() }
+                val context = listOf(picturesInWords(host.worker), fromBranches, opening?.context.orEmpty()).filter { it.isNotBlank() }
                 session =
                     if (opening == null || opening.earlier.isEmpty()) {
                         core.newSession(context.joinToString("\n\n"))
@@ -5480,7 +5605,7 @@ class VpsWheelJobRunner(
             var read = mailbox.size
 
             fun readMail() {
-                while (read < mailbox.size) session.addUserMessage(mailbox[read++].optString("content"))
+                while (read < mailbox.size) PictureParts.read(mailbox[read++]).let { session.addUserMessage(it.text, it.pictures) }
             }
 
             /** Hands the job to the next stronger model. It starts a conversation of its own and gets the state of the work, not the history. */
@@ -5491,7 +5616,7 @@ class VpsWheelJobRunner(
                 val packet = coreHandoff(core, session)
                 emitHandoff(from, roles.outer.model, packet)
                 core = newCore(host, base)
-                session = core.newSession(listOf(HandoffRenderer.render(packet), chat?.transcript().orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n"))
+                session = core.newSession(listOf(picturesInWords(host.worker), HandoffRenderer.render(packet), chat?.transcript().orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n"))
                 read = mailbox.size
                 return true
             }
@@ -7124,6 +7249,8 @@ class VpsWheelJobRunner(
         repairToolArgs: Boolean = false,
         /** Output cap of this call; null means the cap of the binding's role. */
         maxOutputTokens: Int? = null,
+        /** Takes no answer without a tool call, where the provider lets a request ask for that. */
+        mustCallTool: Boolean = false,
         streamLimits: OpenAiSseReader.Limits = OpenAiSseReader.Limits(),
         /** Shows the reply while it is being written. */
         live: LiveReply? = null,
@@ -7226,8 +7353,9 @@ class VpsWheelJobRunner(
                 )
             val chatCompletions = !ClaudeMessagesClient.serves(currentBinding.baseUrl, currentBinding.model) &&
                 !BedrockConverseClient.isConverseBinding(currentBinding.provider, currentBinding.model, currentBinding.baseUrl)
+            val sees = VisionModels.canSee(currentBinding.model)
             for (m in OpenAiMessageSanitizer.sanitize(eligibleMessages)) {
-                val message = dropNullReasoningContent(JSONObject(m.toString()))
+                val message = dropNullReasoningContent(JSONObject((if (sees) m else PictureParts.inWords(m)).toString()))
                 // A strict server refuses a message with a field it does not know.
                 if (chatCompletions) NATIVE_BLOCK_KEYS.forEach { message.remove(it) }
                 msgArray.put(ReasoningField.forEndpoint(message, currentBinding.baseUrl, currentBinding.model))
@@ -7266,6 +7394,7 @@ class VpsWheelJobRunner(
                     tools = if (includeTools) (customTools ?: workerToolDefinitions(readOnly)) else null,
                     maxTokens = LlmRequestParams.outputCapFor(binding.model, binding.role, maxOutputTokens),
                     temperature = temperature,
+                    mustCallTool = mustCallTool,
                 )
             }
             val payload = buildBody(binding, currentMessages)
@@ -9253,14 +9382,12 @@ class VpsWheelJobRunner(
         const val MAX_FREE_VERIFY_SHELL_CALLS = 8
         const val RECENT_TOOL_CALLS_KEPT = 3
 
-        /** Reasoning counts as output, so the core gets room for a long file plus the thinking before it. */
-        private const val CORE_MAX_OUTPUT_TOKENS = 16_384
-
         /**
-         * On Bedrock nobody sees how long the model thinks until its answer is there. Asked for three new modules, Ergo thought for
-         * up to 25,600 tokens in one go; cut at 16,384 it began anew twice and lost 80 seconds. Only written tokens are paid for.
+         * Reasoning counts as output, so the core gets room for a long file plus the thinking before it: the longest useful one
+         * of 1,666 replies of Ergo had 15,294 tokens. With 49,152 it thought on until there in two jobs of three, and all three
+         * took longer than the same job with this cap.
          */
-        private const val CORE_MAX_CONVERSE_TOKENS = 49_152
+        private const val CORE_MAX_OUTPUT_TOKENS = 16_384
 
         /** One plan in two ended without a word at 16,384 tokens: the model had thought that long. */
         private const val CORE_ARCHITECT_MAX_OUTPUT_TOKENS = 49_152
@@ -9270,6 +9397,8 @@ class VpsWheelJobRunner(
 
         /** The worker waits for the architect, so an answer that takes longer than this comes too late. */
         private const val CORE_ARCHITECT_LIMIT_MS = 240_000L
+
+        private const val TURBO_TRIES = 3
 
         /** After this many cut thoughts in a row the model may think as long as it wants, so the cap can never hold up a job. */
         private const val MAX_CUT_THOUGHTS = 2

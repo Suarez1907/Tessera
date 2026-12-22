@@ -1,6 +1,8 @@
 package com.suarez.coder.vps.core
 
 import com.suarez.coder.vps.VpsModelBinding
+import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.UserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -20,7 +22,7 @@ internal class ScriptedHost(
 ) : CoreHost {
     val requests = ArrayList<List<String>>()
     val events = ArrayList<Pair<String, JSONObject>>()
-    val inbox = ArrayDeque<List<String>>()
+    val inbox = ArrayDeque<List<UserMessage>>()
     var answer: CoreReply? = null
     val questions = ArrayList<String>()
     override var architect: String? = null
@@ -49,7 +51,7 @@ internal class ScriptedHost(
         events += type to payload
     }
 
-    override fun userMessages(): List<String> = inbox.removeFirstOrNull().orEmpty()
+    override suspend fun userMessages(): List<UserMessage> = inbox.removeFirstOrNull().orEmpty()
 
     fun lastSeen(): String = requests.last().last()
 
@@ -362,6 +364,24 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aModelThatCannotSeeGetsThePictureInWords() {
+        val refusals =
+            listOf(
+                "This model doesn't support the image content block.",
+                "Invalid content type. image_url is only supported by certain models.",
+                "Qwen4-35B-A3B is not a multimodal model",
+            )
+        for (message in refusals) {
+            val host = ScriptedHost(refusal(message), reply(call("finish", "summary" to "ok")))
+            val out = run(host, CoreSession("sys", "look", pictures = listOf(Picture("image/png", "AAAA"))))
+            assertEquals(message, CoreStop.FINISHED, out.stop)
+            assertEquals("a refused call is no turn", 1, out.turns)
+            assertTrue(host.requests[0].last(), "AAAA" in host.requests[0].last())
+            assertTrue(host.lastSeen(), "AAAA" !in host.lastSeen() && "You cannot see it" in host.lastSeen())
+        }
+    }
+
+    @Test
     fun anErrorThatShorteningCannotCureEndsTheRun() {
         val lookAround = reply(call("run_shell", "command" to "seq 1 3000"))
         val other = ScriptedHost(lookAround, refusal("Invalid input: messages must alternate"))
@@ -432,7 +452,7 @@ class CoreLoopTest {
     @Test
     fun passesUserMessagesOn() {
         val host = ScriptedHost(reply(call("finish", "summary" to "ok")))
-        host.inbox += listOf("use Turkish texts")
+        host.inbox += listOf(UserMessage("use Turkish texts"))
         run(host)
         assertTrue(host.lastSeen().contains("use Turkish texts"))
     }

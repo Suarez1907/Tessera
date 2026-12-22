@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.llm.UserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -93,7 +94,7 @@ class VpsJobRegistry(
         val live = LiveReply(monitor, { VpsOutputRedactor.text(it, secrets()) })
 
         /** Messages the user sent while the job runs; the worker reads them at the start of its next turn. */
-        val inbox = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val inbox = java.util.concurrent.ConcurrentLinkedQueue<UserMessage>()
 
         @Volatile
         var coroutine: kotlinx.coroutines.Job? = null
@@ -608,7 +609,7 @@ class VpsJobRegistry(
             if (job.terminal) return
             // What the user wrote too late for this job goes back to the client, which sends it as the next message.
             val unread = generateSequence { job.inbox.poll() }.toList()
-            if (unread.isNotEmpty()) payload.put("unreadMessages", JSONArray(unread))
+            if (unread.isNotEmpty()) payload.put("unreadMessages", JSONArray(unread.map { it.text }))
             job.status = when (type) {
                 "completed", "done" -> "completed"
                 "cancelled", "canceled" -> "cancelled"
@@ -744,8 +745,8 @@ class VpsJobContext(
     internal val hasUserMessages: Boolean get() = job.inbox.isNotEmpty()
 
     /** Takes the user's messages that arrived since the last call (oldest first). */
-    fun drainUserMessages(): List<String> {
-        val out = ArrayList<String>()
+    fun drainUserMessages(): List<UserMessage> {
+        val out = ArrayList<UserMessage>()
         while (true) out += job.inbox.poll() ?: break
         return out
     }

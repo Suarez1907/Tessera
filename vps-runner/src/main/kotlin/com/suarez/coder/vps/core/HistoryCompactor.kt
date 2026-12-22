@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.vps.llm.PictureParts
 import org.json.JSONObject
 
 /**
@@ -165,6 +166,6 @@ internal class HistoryCompactor(
          * times longer than the tokens they count for it, which made a 44K-token history look like 94K.
          */
         private fun visibleChars(message: JSONObject): Long =
-            message.toString().length.toLong() - CoreLoop.REASONING_KEYS.sumOf { message.opt(it)?.toString()?.length?.toLong() ?: 0L }
+            PictureParts.lengthOf(message) - CoreLoop.REASONING_KEYS.sumOf { message.opt(it)?.toString()?.length?.toLong() ?: 0L }
     }
 }

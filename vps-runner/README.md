@@ -46,7 +46,8 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `verify` | `finish` sırasında değişen türleri anan testleri koşar. | derleme süresi |
 | `suite` | Modelin istediği bütün Android test takımını önce aynı testlere indirir. | yok |
 | `checkpoint` | Sınıra takılan işin kodu derlenmiyorsa testten geçen son hâle döner. | yok |
-| `architect` | Mimar rolündeki model işçininkinden farklıysa ona iki yerde danışır: işçi koda baktıktan sonra bir plan, işçi aynı hatada takılırsa en çok iki kez yol. Konuşmayı işçi yürütür. | danışma başına bir çağrı; yalnız ucuz işçide |
+| `architect` | Mimar rolündeki modele iki yerde danışır: işçi koda baktıktan sonra bir plan, işçi aynı hatada takılırsa en çok iki kez yol. Konuşmayı işçi yürütür. | danışma başına bir çağrı; kapalı. Ergo mimar, Qwen4-35B işçiyken beş görevin hiçbirinde sonucu değiştirmedi, dördünü %38–74 yavaşlattı ve maliyeti en az dokuz katına çıkardı. |
+| `turbo` | Her turu aynı anda üç kez sorar ve ilk işe yarar yanıtı alır; uzun düşünen denemeyi beklemez. | yaklaşık üç kat; kapalı |
 | `tests_first` | Görev bir hatayı anlatıyorsa önce başarısız bir test ister. | birkaç çağrı; yalnız ucuz modellerde |
 | `think` | Modeli yüksek düşünme düzeyiyle çalıştırır. | daha uzun yanıtlar; yalnız ucuz modellerde |
 | `think_cap` | 20 bin karakteri aşan düşünmeyi keser. Düşünce konuşmada kalır, sonraki yanıt düşük düşünme düzeyiyle işe geçer. | kesilen her düşüncede geçmişin bir kez önbelleksiz okunması |

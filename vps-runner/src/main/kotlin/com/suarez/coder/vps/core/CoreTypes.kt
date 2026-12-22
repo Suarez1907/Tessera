@@ -5,6 +5,9 @@ import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.vps.FreeTierEndpointResolver
 import com.suarez.coder.vps.VpsModelBinding
 import com.suarez.coder.vps.llm.ClaudeMessagesClient
+import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.PictureParts
+import com.suarez.coder.vps.llm.UserMessage
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -160,7 +163,10 @@ internal interface CoreHost {
     }
 
     /** Messages the user sent since the last call. */
-    fun userMessages(): List<String> = emptyList()
+    suspend fun userMessages(): List<UserMessage> = emptyList()
+
+    /** What the pictures of [message] show, for a worker that turned out not to see them. */
+    suspend fun inWords(message: UserMessage): String = PictureWords.unseen(message.pictures.size)
 
     /** Money the whole job has spent, or null when only the loop's own calls count. */
     fun spentUsd(): Double? = null
@@ -180,8 +186,8 @@ internal class CoreSession private constructor(
     val taskAt: Int,
 ) {
     /** A new conversation. [context] follows the task in its message, for example what an earlier model left behind. */
-    constructor(systemText: String, task: String, context: String = "") :
-        this(mutableListOf(message("system", systemText), message("user", withContext(task, context))), task, 1)
+    constructor(systemText: String, task: String, context: String = "", pictures: List<Picture> = emptyList()) :
+        this(mutableListOf(message("system", systemText), message("user", UserMessage(withContext(task, context), pictures).content())), task, 1)
 
     /** True when the conversation began in an earlier job. */
     val isContinued: Boolean get() = taskAt > 1
@@ -209,8 +215,18 @@ internal class CoreSession private constructor(
     /** How often [CoreLoop.run] started on this conversation: once for the work, once more each time a gate sent it back. */
     var passes = 0
 
-    fun addUserMessage(text: String) {
-        messages += message("user", text)
+    fun addUserMessage(
+        text: String,
+        pictures: List<Picture> = emptyList(),
+    ) {
+        messages += message("user", UserMessage(text, pictures).content())
+    }
+
+    /** Puts [words] in the place of every picture. False when there are none. */
+    suspend fun replacePictures(words: suspend (UserMessage) -> String): Boolean {
+        val pictured = messages.indices.filter { PictureParts.isPictured(messages[it]) }
+        for (i in pictured) messages[i] = PictureParts.inWords(messages[i], words(PictureParts.read(messages[i])))
+        return pictured.isNotEmpty()
     }
 
     /** Takes the blocks Claude signed out of every message; its text and calls stay. False when there are none. */
@@ -227,15 +243,16 @@ internal class CoreSession private constructor(
             earlierTokens: Long,
             task: String,
             context: String = "",
-        ) = CoreSession((earlier + message("user", withContext(task, context))).toMutableList(), task, earlier.size).also {
+            pictures: List<Picture> = emptyList(),
+        ) = CoreSession((earlier + message("user", UserMessage(withContext(task, context), pictures).content())).toMutableList(), task, earlier.size).also {
             it.contextTokens = earlierTokens
             it.countedMessages = earlier.size
         }
 
         private fun message(
             role: String,
-            text: String,
-        ) = JSONObject().put("role", role).put("content", text)
+            content: Any,
+        ) = JSONObject().put("role", role).put("content", content)
 
         private fun withContext(
             task: String,

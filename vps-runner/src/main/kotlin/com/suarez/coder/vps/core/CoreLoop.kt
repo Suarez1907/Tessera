@@ -39,7 +39,7 @@ internal class CoreLoop(
         while (true) {
             host.checkpoint()
             host.userMessages().forEach {
-                session.addUserMessage(USER_MESSAGE_PREFIX + it)
+                session.addUserMessage(USER_MESSAGE_PREFIX + it.text, it.pictures)
                 announced = null
             }
             limitReached(session)?.let { return forcedStop(session, it) }
@@ -57,6 +57,10 @@ internal class CoreLoop(
                         continue
                     }
                     if (REFUSED_THOUGHTS.containsMatchIn(e.message.orEmpty()) && session.forgetSignedThoughts()) {
+                        session.turns--
+                        continue
+                    }
+                    if (REFUSED_PICTURES.containsMatchIn(e.message.orEmpty()) && session.replacePictures(host::inWords)) {
                         session.turns--
                         continue
                     }
@@ -445,6 +449,10 @@ internal class CoreLoop(
 
         /** Claude signs its thoughts and refuses them once anything before them has changed. */
         private val REFUSED_THOUGHTS = Regex("""^LLM HTTP 400\b.*\bthinking\b""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+        /** The model cannot see after all. Some servers do not take the message, others have no such model for it. */
+        private val REFUSED_PICTURES =
+            Regex("""^LLM HTTP 4(?:00|04|15|22)\b.*(?:\bimages?\b|image_url|multi-?modal|\bvision\b)""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
         /** The runner reports an empty model reply as an [IOException] with one of these texts. */
         private fun isEmptyReplyError(e: IOException): Boolean {

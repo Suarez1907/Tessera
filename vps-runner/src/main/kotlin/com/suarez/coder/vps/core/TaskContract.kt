@@ -90,6 +90,12 @@ internal data class TaskContract(
         }
     }
 
+    /** The part that concerns the files [owns] accepts, for a worker that writes only those. An assertion names no file, so the caller says which ones belong to it. */
+    fun within(
+        assertions: List<String>,
+        owns: (String) -> Boolean,
+    ): TaskContract = TaskContract(files.filter(owns), declarations.filter { owns(it.file.orEmpty()) }, assertions)
+
     /** Files and declarations the task spells out that are not in [root] yet. */
     fun notYetThere(root: File): List<String> {
         val missing = files.filterNot { File(root, it).exists() }

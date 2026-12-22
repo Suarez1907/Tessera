@@ -65,6 +65,7 @@ object BedrockConverseClient {
      * - A `cachePoint` closes the message right before the newest user or tool turn, so the stable history is cached.
      * - [tools] is the OpenAI tool array (`{"type":"function","function":{...}}`); null sends no toolConfig.
      * - [temperature] is dropped for models in [NO_TEMPERATURE_MODELS].
+     * - [mustCallTool] takes no answer without a tool call.
      */
     fun buildRequestBody(
         model: String,
@@ -72,6 +73,7 @@ object BedrockConverseClient {
         tools: JSONArray?,
         maxTokens: Int,
         temperature: Double?,
+        mustCallTool: Boolean = false,
     ): JSONObject {
         val system = JSONArray()
         val groups = ArrayList<Group>()
@@ -85,8 +87,7 @@ object BedrockConverseClient {
                 }
                 "user" -> {
                     newestIdx = i
-                    val text = textOf(m)
-                    if (text.isNotBlank()) groups.addTurn(i, "user", JSONObject().put("text", text))
+                    userBlocks(m).forEach { groups.addTurn(i, "user", it) }
                 }
                 "assistant" -> {
                     val reasoningBlocks = m.optJSONArray("converse_reasoning_blocks")
@@ -156,7 +157,9 @@ object BedrockConverseClient {
         }
         body.put("inferenceConfig", inference)
         if (tools != null && tools.length() > 0) {
-            body.put("toolConfig", JSONObject().put("tools", toolSpecs(tools)))
+            val config = JSONObject().put("tools", toolSpecs(tools))
+            if (mustCallTool) config.put("toolChoice", JSONObject().put("any", JSONObject()))
+            body.put("toolConfig", config)
         }
         return body
     }
@@ -243,6 +246,12 @@ object BedrockConverseClient {
                     .joinToString("\n")
             else -> ""
         }
+    }
+
+    private fun userBlocks(m: JSONObject): List<JSONObject> {
+        val said = if (PictureParts.isPictured(m)) PictureParts.read(m) else UserMessage(textOf(m))
+        return listOf(said.text).filter { it.isNotBlank() }.map { JSONObject().put("text", it) } +
+            said.pictures.map { JSONObject().put("image", JSONObject().put("format", it.mime.substringAfter('/')).put("source", JSONObject().put("bytes", it.data))) }
     }
 
     private fun argsObject(raw: Any?): JSONObject =

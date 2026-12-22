@@ -1,5 +1,7 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.UserMessage
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,7 +25,7 @@ class VpsJobMessagesTest {
 
     @Test
     fun runningJobReceivesTheUsersMessageAndAFinishedOneRefusesIt() {
-        val got = AtomicReference<List<String>>(emptyList())
+        val got = AtomicReference<List<UserMessage>>(emptyList())
         val engine =
             object : VpsJobEngine {
                 override suspend fun run(ctx: VpsJobContext) {
@@ -59,13 +61,14 @@ class VpsJobMessagesTest {
         val startDeadline = System.currentTimeMillis() + 5_000
         while (!job.started && System.currentTimeMillis() < startDeadline) Thread.sleep(10)
 
-        val (okCode, ok) = post("/v2/jobs/$jobId/messages", JSONObject().put("text", "şunu da ekle"))
+        val images = JSONArray().put(JSONObject().put("mime", "image/png").put("data", "iVBORw0KGgo="))
+        val (okCode, ok) = post("/v2/jobs/$jobId/messages", JSONObject().put("text", "şunu da ekle").put("images", images))
         assertEquals(200, okCode)
         assertTrue(ok.getBoolean("ok"))
 
         val endDeadline = System.currentTimeMillis() + 5_000
         while (!job.terminal && System.currentTimeMillis() < endDeadline) Thread.sleep(10)
-        assertEquals(listOf("şunu da ekle"), got.get())
+        assertEquals(listOf(UserMessage("şunu da ekle", listOf(Picture("image/png", "iVBORw0KGgo=")))), got.get())
 
         val (lateCode, _) = post("/v2/jobs/$jobId/messages", JSONObject().put("text", "geç kaldım"))
         assertEquals(409, lateCode)

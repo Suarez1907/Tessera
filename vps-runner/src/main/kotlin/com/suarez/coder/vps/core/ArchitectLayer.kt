@@ -8,6 +8,9 @@ import java.util.Locale
  * answers single questions from a short brief, so its price counts a few times and not in every reply, and the worker's
  * prompt cache stays warm. An easy job never needs it. It is asked for a plan when the worker is still looking around
  * after [LOOK_AROUND] replies, and for the cause when failures outlive several edits.
+ *
+ * Off unless a job asks for it: with Ergo beside Qwen4-35B none of five tasks ended differently than without it, four took
+ * 38 to 74% longer, and each cost at least nine times as much. A pair with a wider gap between the models has not been measured.
  */
 internal class ArchitectLayer(
     private val host: CoreHost,
@@ -19,7 +22,7 @@ internal class ArchitectLayer(
 ) : CoreLayer {
     override val id = "architect"
     override val cost = LayerCost.PAID
-    override val onByDefault get() = host.architect != null
+    override val onByDefault = false
 
     private var planned = false
     private var rescues = 0

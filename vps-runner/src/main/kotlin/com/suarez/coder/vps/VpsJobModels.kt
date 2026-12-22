@@ -258,12 +258,13 @@ data class VpsJobSpec(
 
     fun clampedSpinBreakerMaxHandoffs(): Int = spinBreakerMaxHandoffs.coerceIn(0, MAX_SPIN_BREAKER_MAX_HANDOFFS)
 
-    /** finally bloğunda çağrılır: tüm API/GitHub token'larını bellekten siler. */
+    /** finally bloğunda çağrılır: tüm API/GitHub token'larını ve kullanıcının görsellerini bellekten siler. */
     fun wipeSecrets() {
         githubToken = ""
         apiKey = ""
         bindings.forEach { it.apiKey = "" }
         freeTierPool.forEach { it.apiKey = "" }
+        conversation?.pictures = emptyList()
     }
 
     companion object {

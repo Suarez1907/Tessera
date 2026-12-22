@@ -60,6 +60,13 @@ object SwarmCommandGuard {
         return null
     }
 
+    /**
+     * Like [blockedReason], but it lets shell syntax pass that it cannot take apart, as long as nothing in it looks like a set-up. The core
+     * harness uses it: its branches run commands under the same rules as a job without branches, and most quick checks are heredocs.
+     */
+    fun setUpReason(command: String?): String? =
+        blockedReason(command)?.takeIf { reason -> blockedPatterns.any { it.containsMatchIn(quoteNoise.replace(command.orEmpty(), "")) } }
+
     private val quotedArgument = Regex("""(?<=\s)(?:"[^"]*"|'[^']*')(?=\s|$)""")
 
     private fun splitCommands(command: String): List<String>? {

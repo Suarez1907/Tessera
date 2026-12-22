@@ -24,6 +24,8 @@ import com.suarez.coder.vps.chat.VpsJobChatMirror
 import com.suarez.coder.vps.chat.VpsJobLifecycle
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.evolution.JobLessonLog
+import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.UserMessage
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.web.VpsChatWebTools
@@ -1845,9 +1847,9 @@ class VpsHttpServer(
     }
 
     /**
-     * A message for a running job (`POST /v2/jobs/{id}/messages {"text": ...}`): the worker reads it at its next
-     * turn, so the user can steer the work ("şunu da ekle", "dur, yanlış dosya") without starting a new job that
-     * knows nothing of the current one. 409 once the job is finished: the app then starts a new job.
+     * A message for a running job (`POST /v2/jobs/{id}/messages {"text": ..., "images": [{"mime", "data"}]}`): the worker
+     * reads it at its next turn, so the user can steer the work ("şunu da ekle", "dur, yanlış dosya") without starting a
+     * new job that knows nothing of the current one. 409 once the job is finished: the app then starts a new job.
      */
     private fun postUserMessage(
         exchange: HttpExchange,
@@ -1858,13 +1860,15 @@ class VpsHttpServer(
             sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı"))
             return
         }
-        val text = (readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return).optString("text").trim()
+        val body = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
+        val text = body.optString("text").trim()
         if (text.isEmpty()) {
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Boş mesaj"))
             return
         }
         // Under the job's lock, because an ending job hands back what it did not read.
-        val taken = synchronized(job.monitor) { !job.terminal && !job.spec.readOnly && job.inbox.add(text.take(MAX_USER_MESSAGE_CHARS)) }
+        val message = UserMessage(text.take(MAX_USER_MESSAGE_CHARS), Picture.listFrom(body.optJSONArray("images")))
+        val taken = synchronized(job.monitor) { !job.terminal && !job.spec.readOnly && job.inbox.add(message) }
         if (!taken) {
             sendJson(exchange, 409, JSONObject().put("ok", false).put("status", job.status).put("error", "İş artık mesaj almıyor"))
             return
@@ -2182,7 +2186,9 @@ class VpsHttpServer(
         /** Shortest accepted SANDBOX_TOKEN (32 random bytes hex-encode to 64 characters). */
         const val MIN_TOKEN_CHARS = 32
         const val MAX_HTTP_THREADS = 96
-        const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
+
+        /** Room for ten pictures of the size the phone makes them. */
+        const val MAX_JOB_BODY_BYTES = 12 * 1024 * 1024
         private const val RESTART_INTERRUPTION_REASON = "runner restarted; resubmit the job"
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
         /**

@@ -2,6 +2,7 @@ package com.suarez.coder.vps.conversation
 
 import com.suarez.coder.vps.core.HistoryCompactor
 import com.suarez.coder.vps.core.TreeState
+import com.suarez.coder.vps.llm.PictureParts
 import org.json.JSONObject
 
 /** What became of a pull request. */
@@ -109,7 +110,7 @@ internal class JobConversation(
                 branch = if (prUrl.isNotBlank()) branch else before?.branch.orEmpty(),
                 prUrl = prUrl.ifBlank { before?.prUrl.orEmpty() },
                 worker = worker,
-                messages = masked(withAnswers(messages)),
+                messages = masked(withAnswers(withNewestPictures(messages))),
                 contextTokens = contextTokens,
                 head = head,
                 unfinished = unfinished,
@@ -210,10 +211,22 @@ internal class JobConversation(
         private const val MAX_SAID = 400
         private const val MAX_TRANSCRIPT_TURN = 2_000
         private const val MAX_TRANSCRIPT = 16_000
+        private const val MAX_PICTURE_CHARS = 6_000_000L
         private const val STOPPED = "The job was stopped before this call was done."
         private const val RESUMED = "[harness] You were cut off while you worked on this message. What you had done is in the worktree."
 
-        private fun sizeOf(messages: List<JSONObject>): Long = messages.sumOf { it.toString().length.toLong() }
+        private fun sizeOf(messages: List<JSONObject>): Long = messages.sumOf(PictureParts::lengthOf)
+
+        /** The store takes no chat of unlimited size, so words take the place of the older pictures when there are many. */
+        private fun withNewestPictures(messages: List<JSONObject>): List<JSONObject> {
+            var room = MAX_PICTURE_CHARS
+            return messages
+                .asReversed()
+                .map { message ->
+                    room -= PictureParts.charsIn(message)
+                    if (room >= 0) message else PictureParts.inWords(message)
+                }.asReversed()
+        }
 
         /** [messages] with an answer for every tool call: a job that was stopped leaves some without, and providers refuse that. */
         private fun withAnswers(messages: List<JSONObject>): List<JSONObject> {

@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
+import com.suarez.coder.vps.llm.UserMessage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -189,7 +190,7 @@ class ChatJobTest : CoreJobTestBase() {
     @Test
     fun aMessageThatArrivesWithTheAnswerIsAnsweredToo() {
         lateinit var running: VpsJobRegistry.Job
-        reply(text = "Selam!", before = { running.inbox.add("Bir de saat kaç?") })
+        reply(text = "Selam!", before = { running.inbox.add(UserMessage("Bir de saat kaç?")) })
         reply(text = "Saati bilmiyorum.")
 
         val job = say("selam") { running = it }
@@ -215,7 +216,7 @@ class ChatJobTest : CoreJobTestBase() {
         val waiting = ArrayDeque(messages.toList())
         checkRuns = {
             val next = waiting.removeFirstOrNull()
-            if (next != null) running.inbox.add(next)
+            if (next != null) running.inbox.add(UserMessage(next))
             JSONArray().apply { if (next == null && running.inbox.isEmpty()) put(JSONObject("""{"id":1,"name":"test","status":"completed","conclusion":"success"}""")) }
         }
         return say(message, waitForCi = true) { running = it }

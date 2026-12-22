@@ -47,6 +47,19 @@ class BedrockConverseClientTest {
         body.getJSONArray("messages").getJSONObject(index).getJSONArray("content")
 
     @Test
+    fun aPictureBecomesAnImageBlockAndTheCachePointStaysAtTheEnd() {
+        val said = UserMessage("What is wrong here?", listOf(Picture("image/jpeg", "/9j/4AAQ")))
+        val content = contentOf(build(nova, arr(sys("SYSTEM RULES"), JSONObject().put("role", "user").put("content", said.content()))), 0)
+
+        assertEquals("What is wrong here?", content.getJSONObject(0).getString("text"))
+        val image = content.getJSONObject(1).getJSONObject("image")
+        assertEquals("jpeg", image.getString("format"))
+        assertEquals("/9j/4AAQ", image.getJSONObject("source").getString("bytes"))
+        assertEquals("text", content.getJSONObject(2).keys().next())
+        assertEquals("default", content.getJSONObject(3).getJSONObject("cachePoint").getString("type"))
+    }
+
+    @Test
     fun systemPromptIsFollowedByCachePoint() {
         val body = build(nova, arr(sys("SYSTEM RULES"), user("hi")))
         val system = body.getJSONArray("system")

@@ -123,19 +123,13 @@ class ArchitectLayerTest {
         }
 
     @Test
-    fun itIsOnOnlyForACheapWorkerWithAModelBesideIt() {
-        fun isOn(
-            cheapWorker: Boolean,
-            vararg flags: Pair<String, Boolean>,
-        ): Boolean {
-            val switches = LayerSwitches(HarnessFlagOverrides(flags.toMap()), { null }, cheapWorker)
+    fun itWorksOnlyWhenAJobAsksForIt() {
+        fun isOn(vararg flags: Pair<String, Boolean>): Boolean {
+            val switches = LayerSwitches(HarnessFlagOverrides(flags.toMap()), { null }, cheapWorker = true)
             return layer().let { switches.isOn(it.id, it.cost, it.onByDefault) }
         }
-        assertFalse(isOn(cheapWorker = true))
-        assertTrue("a model can plan for itself when asked to", isOn(cheapWorker = true, "TESSERA_CORE_ARCHITECT" to true))
         host.architect = "smart-1"
-        assertTrue(isOn(cheapWorker = true))
-        assertFalse(isOn(cheapWorker = false))
-        assertFalse(isOn(cheapWorker = true, "TESSERA_CORE_ARCHITECT" to false))
+        assertFalse(isOn())
+        assertTrue(isOn("TESSERA_CORE_ARCHITECT" to true))
     }
 }
