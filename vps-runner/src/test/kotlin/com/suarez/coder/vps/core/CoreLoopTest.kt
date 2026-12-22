@@ -494,6 +494,44 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aCallThatWasWrittenAsTextIsMade() {
+        val host =
+            ScriptedHost(
+                reply(text = """{"name":"edit_file","arguments":{"path":"a.txt","old_string":"one","new_string":"1"}}"""),
+                reply(call("finish", "summary" to "ok")),
+            )
+        val session = CoreSession("sys", "do it")
+        talk(host, session)
+        assertEquals("1\ntwo\n", repo.read("a.txt"))
+        assertTrue("nobody has to read the call: ${host.events}", host.events.none { it.first == "assistant" && "edit_file" in it.second.toString() })
+        val (asked, answered) = session.messages.drop(2)
+        assertEquals(asked.getJSONArray("tool_calls").getJSONObject(0).getString("id"), answered.getString("tool_call_id"))
+    }
+
+    @Test
+    fun clientsLearnWhatEveryStepDidAndTheModelGetsNoneOfIt() {
+        val host =
+            ScriptedHost(
+                reply(call("read_file", "path" to "a.txt", "start_line" to 2, "end_line" to 2), call("rg_search", "pattern" to "two", "glob" to "*.txt")),
+                reply(call("edit_file", "path" to "a.txt", "old_string" to "two", "new_string" to "2\n3"), call("write_file", "path" to "b.txt", "content" to "x\n")),
+                reply(call("run_shell", "command" to "cat a.txt; exit 3"), call("edit_file", "path" to "a.txt", "old_string" to "nowhere", "new_string" to "y")),
+                reply(call("finish", "summary" to "ok")),
+            )
+        val session = CoreSession("sys", "do it")
+        run(host, session)
+
+        val steps = host.events.filter { it.first == "tool_result" }.map { it.second }
+        assertEquals(listOf("a.txt:2-2", "two · *.txt", "a.txt", "b.txt", "cat a.txt; exit 3", "a.txt", ""), steps.map { it.getString("target") })
+        assertEquals(steps.map { it.getString("target") }, host.events.filter { it.first == "tool_call" }.map { it.second.getString("target") })
+        assertEquals("--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n-two\n+2\n+3", steps[2].getString("diff"))
+        assertEquals(2 to 1, steps[2].getInt("added") to steps[2].getInt("removed"))
+        assertEquals("--- a/b.txt\n+++ b/b.txt\n@@ -0,0 +1,1 @@\n+x", steps[3].getString("diff"))
+        assertEquals(3, steps[4].getInt("exitCode"))
+        assertTrue(steps[5].getBoolean("failed") && !steps[5].has("diff"))
+        assertFalse(session.messages.any { "@@ -" in it.toString() })
+    }
+
+    @Test
     fun understandsToolNamesOfOtherAgents() {
         val host =
             ScriptedHost(

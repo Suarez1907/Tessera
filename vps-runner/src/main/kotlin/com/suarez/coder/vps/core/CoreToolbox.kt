@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.diff.UnifiedDiff
 import com.suarez.coder.prompt.InMemorySecretMasker
 import com.suarez.coder.vps.ToolArgsRepair
 import com.suarez.coder.vps.VpsLocalTools
@@ -29,12 +30,15 @@ internal class CoreToolbox(
         val text: String,
         /** Set when an edit could not be applied, so the loop does not test the old code. */
         val failedEditPath: String? = null,
+        /** What an edit changed, for clients that show it. The model does not get it. */
+        val changes: List<UnifiedDiff.Change> = emptyList(),
     )
 
     private val root = worktreeRoot.canonicalFile
     private val source = SourceSearch(VpsLocalTools.RIPGREP_AVAILABLE) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } }
 
     val definitions: JSONArray = definitions(readOnly)
+    val names: Set<String> = (0 until definitions.length()).mapTo(LinkedHashSet()) { definitions.getJSONObject(it).getJSONObject("function").getString("name") }
 
     /** The text of a `write_file` call that named no path. Writing a long file again would cost the model a whole reply. */
     private var contentWithoutPath: String? = null
@@ -50,6 +54,24 @@ internal class CoreToolbox(
     fun isCheck(call: CoreToolCall): Boolean = call.name == "run_shell" && BuildCommands.kindOfLine(call.args.optString("command")) != null
 
     fun isEdit(call: CoreToolCall): Boolean = call.name == "edit_file" || call.name == "write_file"
+
+    /** What [call] is about in one line, for people: a file, a pattern, a command. */
+    fun targetOf(call: CoreToolCall): String {
+        val path = call.args.optString("path").trim().let { if (it.startsWith(root.path)) it.removePrefix(root.path).removePrefix("/") else it }
+        val target =
+            when (call.name) {
+                "read_file" -> {
+                    val from = call.args.optInt("start_line")
+                    val to = call.args.optInt("end_line")
+                    val part = call.args.optString("symbol").trim().ifEmpty { if (from > 1 || to > 0) "${maxOf(from, 1)}-${if (to > 0) to else ""}" else "" }
+                    path.ifEmpty { "." } + if (part.isEmpty()) "" else ":$part"
+                }
+                "rg_search" -> call.args.optString("pattern") + (path.ifEmpty { call.args.optString("glob") }.let { if (it.isEmpty() || it == ".") "" else " · $it" })
+                "run_shell" -> call.args.optString("command").trim()
+                else -> path.ifEmpty { editsOf(call.args).map { it.optString("path").trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ") }
+            }
+        return target.take(MAX_TARGET_CHARS)
+    }
 
     fun execute(
         call: CoreToolCall,
@@ -254,7 +276,7 @@ internal class CoreToolbox(
                 results.size -> ""
                 else -> "PARTLY DONE: ${results.size - failed.size} of ${results.size} files are changed. Send only what is missing again.\n"
             }
-        return ToolResult(summary + results.joinToString("\n") { it.text }, failed.firstOrNull()?.failedEditPath)
+        return ToolResult(summary + results.joinToString("\n") { it.text }, failed.firstOrNull()?.failedEditPath, results.flatMap { it.changes })
     }
 
     private fun editOneFile(
@@ -310,6 +332,7 @@ internal class CoreToolbox(
                 (if (open.isEmpty()) "." else "") +
                 (warning?.let { "\nWARNING: $it" } ?: ""),
             failedEditPath = rawPath.takeIf { open.isNotEmpty() },
+            changes = changeOf(file, before, content),
         )
     }
 
@@ -361,6 +384,7 @@ internal class CoreToolbox(
         val warning = standInWarning(before.orEmpty(), content) ?: EditEngine.bracketWarning(rawPath, "", content)
         return ToolResult(
             "OK: ${if (before == null) "created" else "replaced"} $rawPath (${content.lines().size} lines)." + (warning?.let { "\nWARNING: $it" } ?: ""),
+            changes = changeOf(file, before.orEmpty(), content),
         )
     }
 
@@ -382,6 +406,12 @@ internal class CoreToolbox(
         InMemorySecretMasker.placeholdersIn(after).firstOrNull { it !in before && reveal(it) != it }?.let {
             "$it stands for a secret that was hidden from you, and the file now has these very characters. Let the code read the value from a setting or an environment variable."
         }
+
+    private fun changeOf(
+        file: File,
+        before: String,
+        after: String,
+    ): List<UnifiedDiff.Change> = listOfNotNull(UnifiedDiff.of(file.relativeTo(root).path, before, after))
 
     private fun saved(
         rawPath: String,
@@ -437,6 +467,7 @@ internal class CoreToolbox(
         private const val HEAD_LINES = 40
         private const val DEFAULT_READ_LINES = 400
         private const val MAX_READ_LINES = 800
+        private const val MAX_TARGET_CHARS = 300
         private const val MAX_READ_CHARS = 32_000
         private const val MAX_OUTLINE_CHARS = 12_000
         private const val MAX_SEARCH_CHARS = 9_000

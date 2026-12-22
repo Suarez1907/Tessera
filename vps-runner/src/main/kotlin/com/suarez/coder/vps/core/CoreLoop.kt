@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.diff.UnifiedDiff
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
@@ -48,7 +49,7 @@ internal class CoreLoop(
             val startedNs = System.nanoTime()
             val reply =
                 try {
-                    host.callWorker(session.messages.toList(), toolbox.definitions)
+                    WrittenCalls.recovered(host.callWorker(session.messages.toList(), toolbox.definitions), toolbox.names)
                 } catch (e: IOException) {
                     if (CONTEXT_OVERFLOW.containsMatchIn(e.message.orEmpty()) && compactor.makeRoom(session, host::emit)) {
                         session.turns--
@@ -149,6 +150,7 @@ internal class CoreLoop(
             emitToolCall(session, call)
             val startedNs = System.nanoTime()
             val editBefore = failedEdit
+            var outcome: CoreToolbox.ToolResult? = null
             val text =
                 when {
                     accepted -> "SKIPPED: finish was accepted earlier in this reply."
@@ -169,13 +171,13 @@ internal class CoreLoop(
                         val checks = session.work.checks.size
                         val swap = swapFor(session, call)
                         host.beforeTool(toolbox.isEdit(call) || toolbox.isCheck(call))
-                        val outcome = toolbox.execute(if (swap == null) call else CoreToolCall(call.id, call.name, JSONObject(call.args.toString()).put("command", swap.command)), session)
-                        if (outcome.failedEditPath != null) failedEdit = outcome.failedEditPath
+                        outcome = toolbox.execute(if (swap == null) call else CoreToolCall(call.id, call.name, JSONObject(call.args.toString()).put("command", swap.command)), session)
+                        outcome.failedEditPath?.let { failedEdit = it }
                         if (session.work.checks.size > checks) failedCheck = session.work.lastCheck?.passed == false
                         if (swap == null) outcome.text else "${outcome.text}\n[harness] ${swap.note}"
                     }
                 }
-            emitToolResult(session, call, text, startedNs)
+            emitToolResult(session, call, text, outcome?.changes.orEmpty(), startedNs)
             seen += CoreToolResult(call, text)
             results +=
                 JSONObject()
@@ -364,6 +366,7 @@ internal class CoreLoop(
             .put("step", session.toolCalls)
             .put("tool", call.name)
             .put("argsPreview", call.args.toString().take(300))
+            .put("target", toolbox.targetOf(call))
             .put("message", "[${session.turns}] ${call.name}"),
     )
 
@@ -371,19 +374,29 @@ internal class CoreLoop(
         session: CoreSession,
         call: CoreToolCall,
         text: String,
+        changes: List<UnifiedDiff.Change>,
         startedNs: Long,
-    ) = host.emit(
-        "tool_result",
-        JSONObject()
-            .put("turn", session.turns)
-            .put("step", session.toolCalls)
-            .put("tool", call.name)
-            .put("durationMs", (System.nanoTime() - startedNs) / 1_000_000L)
-            .put("failed", text.startsWith("ERROR") || text.startsWith("BLOCKED"))
-            .put("testsGreen", session.work.green && session.work.lastCheck?.kind == BuildCommands.Kind.TEST)
-            .put("chars", text.length)
-            .put("preview", text.take(400)),
-    )
+    ) {
+        val payload =
+            JSONObject()
+                .put("turn", session.turns)
+                .put("step", session.toolCalls)
+                .put("tool", call.name)
+                .put("target", toolbox.targetOf(call))
+                .put("durationMs", (System.nanoTime() - startedNs) / 1_000_000L)
+                .put("failed", text.startsWith("ERROR") || text.startsWith("BLOCKED"))
+                .put("testsGreen", session.work.green && session.work.lastCheck?.kind == BuildCommands.Kind.TEST)
+                .put("chars", text.length)
+                .put("preview", text.take(400))
+        EXIT_CODE.matchAt(text, 0)?.let { payload.put("exitCode", it.groupValues[1].toInt()) }
+        if (changes.isNotEmpty()) {
+            payload
+                .put("diff", changes.joinToString("\n") { it.text }.take(MAX_DIFF_CHARS))
+                .put("added", changes.sumOf { it.added })
+                .put("removed", changes.sumOf { it.removed })
+        }
+        host.emit("tool_result", payload)
+    }
 
     companion object {
         const val FINISH = "finish"
@@ -407,6 +420,10 @@ internal class CoreLoop(
             "Text alone does nothing here. Call a tool to go on, or call finish when every requirement is done and checked: " +
                 "with an empty summary the text you just wrote is kept as the summary."
         const val USER_MESSAGE_PREFIX = "The user sent this while you were working. The original task still stands; take this into account:\n"
+
+        /** What clients get to show of the edits of one call. */
+        private const val MAX_DIFF_CHARS = 8_000
+        private val EXIT_CODE = Regex("""exit=(-?\d{1,5})\b""")
 
         private fun hasReasoning(message: JSONObject): Boolean = REASONING_KEYS.any { message.has(it) && !message.isNull(it) }
 
