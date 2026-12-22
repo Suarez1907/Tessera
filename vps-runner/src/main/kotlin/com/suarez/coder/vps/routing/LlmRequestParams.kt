@@ -50,15 +50,17 @@ object LlmRequestParams {
         payload: JSONObject,
         model: String,
         role: String,
+        requested: Int? = null,
     ) {
-        payload.put(ModelPresetRegistry.maxOutputParamName(model), outputCapFor(model, role))
+        payload.put(ModelPresetRegistry.maxOutputParamName(model), outputCapFor(model, role, requested))
     }
 
-    /** The output cap for [model] and [role]: the role cap, never above the preset's own maximum. */
+    /** The output cap for [model]: [requested], or the cap of [role] without it; never above the preset's own maximum. */
     fun outputCapFor(
         model: String,
         role: String,
-    ): Int = minOf(maxOutputTokensForRole(role), ModelPresetRegistry.resolve(model).maxOutputTokens)
+        requested: Int? = null,
+    ): Int = minOf(requested ?: maxOutputTokensForRole(role), ModelPresetRegistry.resolve(model).maxOutputTokens)
 
     /** True when the model is known to reject `temperature` (grok-4*, o1/o3/o4, gpt-5*) regardless of the preset. */
     fun rejectsTemperature(model: String): Boolean = TEMPERATURE_REJECTING_REGEX.containsMatchIn(bareModel(model))

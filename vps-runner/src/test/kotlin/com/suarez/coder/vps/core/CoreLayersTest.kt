@@ -1,0 +1,209 @@
+package com.suarez.coder.vps.core
+
+import com.suarez.coder.vps.harness.HarnessFlagOverrides
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class CoreLayersTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val repo by lazy {
+        CoreTestRepo(tmp.newFolder("wt").canonicalFile).apply {
+            write("core/build.gradle.kts", "plugins { kotlin(\"jvm\") }\n")
+            write("core/src/main/kotlin/a/Price.kt", "package a\n\nclass Price\n")
+            write("core/src/test/kotlin/a/PriceTest.kt", "package a\n\nclass PriceTest {\n    @Test\n    fun t() { Price() }\n}\n")
+            // Passes only while the source holds the word `good`; the log counts how often a build ran.
+            gradlew(
+                """
+                echo run >> .tessera/runs.txt
+                if grep -q good core/src/main/kotlin/a/Price.kt; then echo "BUILD SUCCESSFUL in 1s"; exit 0; fi
+                echo "e: file://${'$'}PWD/core/src/main/kotlin/a/Price.kt:3:1 Expecting a declaration"
+                echo "BUILD FAILED in 1s"; exit 1
+                """.trimIndent(),
+            )
+            commit()
+        }
+    }
+    private val affected by lazy { AffectedTests(repo.root) { repo.tools.runCommand(it).output } }
+
+    private fun builds(): Int = repo.root.resolve(".tessera/runs.txt").let { if (it.isFile) it.readLines().size else 0 }
+
+    private fun edit(
+        session: CoreSession,
+        text: String,
+    ) = repo.call(session, "write_file", "path" to "core/src/main/kotlin/a/Price.kt", "content" to "package a\n\nclass Price // $text\n")
+
+    @Test
+    fun verifyRunsTheAffectedTestsOnceAndTrustsNothingElse() =
+        runBlocking {
+            val host = ScriptedHost()
+            val layer = VerifyLayer(repo.toolbox, affected, host)
+            val session = repo.session()
+            assertEquals("nothing changed, nothing to check", emptyList<String>(), layer.onFinish(session, "done"))
+            assertEquals(0, builds())
+
+            edit(session, "bad")
+            val gap = layer.onFinish(session, "done").single()
+            assertTrue(gap, gap.contains("./gradlew :core:test --tests '*.PriceTest'"))
+            assertTrue(gap, gap.contains("Price.kt:3:1 Expecting a declaration"))
+            assertFalse(session.work.green)
+
+            edit(session, "good")
+            assertEquals(emptyList<String>(), layer.onFinish(session, "done"))
+            assertTrue(session.work.green)
+            assertEquals(2, builds())
+            assertEquals("a green result for the same files is reused", emptyList<String>(), layer.onFinish(session, "done"))
+            assertEquals(2, builds())
+        }
+
+    @Test
+    fun verifyDoesNotTrapAModelThatCannotFixIt() =
+        runBlocking {
+            val layer = VerifyLayer(repo.toolbox, affected, ScriptedHost())
+            val session = repo.session()
+            edit(session, "bad")
+            assertEquals(1, layer.onFinish(session, "done").size)
+            edit(session, "still bad")
+            assertEquals("the same failure is not raised twice", 0, layer.onFinish(session, "done").size)
+        }
+
+    @Test
+    fun verifyAcceptsWhatTheModelTestedItself() =
+        runBlocking {
+            val layer = VerifyLayer(repo.toolbox, affected, ScriptedHost())
+            val session = repo.session()
+            edit(session, "good")
+            repo.call(session, "run_shell", "command" to "./gradlew :core:test 2>&1 | tail -3")
+            assertEquals(0, layer.onFinish(session, "done").size)
+            assertEquals(1, builds())
+        }
+
+    @Test
+    fun checkpointPutsWorkingCodeBackWhenALimitCutsTheJob() =
+        runBlocking {
+            val host = ScriptedHost()
+            val layer = CheckpointLayer(repo.toolbox, affected, host)
+            val session = repo.session()
+            edit(session, "good")
+            repo.call(session, "run_shell", "command" to "./gradlew :core:test")
+            layer.afterTurn(session)
+            edit(session, "bad")
+            layer.afterTurn(session)
+            layer.onForcedStop(session, CoreStop.BUDGET)
+            assertTrue(repo.read("core/src/main/kotlin/a/Price.kt").contains("good"))
+            assertEquals(1, host.events.count { it.first == "core_checkpoint_restored" })
+        }
+
+    @Test
+    fun checkpointKeepsNewerCodeThatBuilds() =
+        runBlocking {
+            val layer = CheckpointLayer(repo.toolbox, affected, ScriptedHost())
+            val session = repo.session()
+            edit(session, "good")
+            repo.call(session, "run_shell", "command" to "./gradlew :core:test")
+            layer.afterTurn(session)
+            edit(session, "good and newer")
+            layer.onForcedStop(session, CoreStop.TURNS)
+            assertTrue(repo.read("core/src/main/kotlin/a/Price.kt").contains("newer"))
+        }
+
+    @Test
+    fun landingSpeaksTwice() =
+        runBlocking {
+            var spent = 0.0
+            val layer = LandingLayer(CoreLimits(maxTurns = 1_000, maxBudgetUsd = 1.0)) { spent }
+            val session = CoreSession("s", "t")
+            assertEquals("", layer.afterTurn(session))
+            spent = 0.7
+            assertTrue(layer.afterTurn(session).contains("About 70%"))
+            assertEquals("", layer.afterTurn(session))
+            spent = 0.95
+            assertTrue(layer.afterTurn(session).contains("call finish now"))
+            assertEquals("", layer.afterTurn(session))
+        }
+
+    @Test
+    fun stuckSpeaksWhenEditsDoNotHelp() =
+        runBlocking {
+            val layer = StuckLayer()
+            val session = repo.session()
+            val notes =
+                (1..4).map {
+                    edit(session, "bad $it")
+                    repo.call(session, "run_shell", "command" to "./gradlew :core:test")
+                    layer.afterTurn(session)
+                }
+            assertEquals(listOf(false, false, true, false), notes.map { it.isNotEmpty() })
+            assertTrue(notes[2], notes[2].contains("survived 3 different edits"))
+        }
+
+    @Test
+    fun contractRaisesEachGapOnce() =
+        runBlocking {
+            val contract = TaskContract.extract("Do it.\n```kotlin\n// core/src/main/kotlin/a/Price.kt\nfun total(): Int\n```")
+            val layer = ContractLayer(contract, repo.root, repo.toolbox)
+            val session = repo.session()
+            edit(session, "good")
+            assertTrue(layer.onFinish(session, "done").single().contains("total (core/src/main/kotlin/a/Price.kt)"))
+            assertEquals(0, layer.onFinish(session, "done").size)
+        }
+
+    @Test
+    fun testsFirstAsksOnlyWhenTheTaskListsAssertions() =
+        runBlocking {
+            val none = TestsFirstLayer(TaskContract.extract("Fix the bug."), repo.root, repo.toolbox)
+            assertEquals("", none.systemNote())
+
+            val listed = TaskContract.extract("Must hold:\n```kotlin\nassertEquals(3, Price().sum(1, 2))\nassertTrue(Price().ok())\n```")
+            val layer = TestsFirstLayer(listed, repo.root, repo.toolbox)
+            assertTrue(layer.systemNote().contains("Before you change the code"))
+            val session = repo.session()
+            edit(session, "good")
+            assertTrue(layer.onFinish(session, "done").single().contains("assertEquals(3, Price().sum(1, 2))"))
+
+            val second = TestsFirstLayer(listed, repo.root, repo.toolbox)
+            repo.write("core/src/test/kotlin/a/SumTest.kt", "assertEquals(3,\n    Price().sum(1, 2))\nassertTrue(Price().ok())\n")
+            assertEquals(0, second.onFinish(session, "done").size)
+        }
+
+    @Test
+    fun reviewKeepsOnlyFindingsItCanQuote() =
+        runBlocking {
+            val host = ScriptedHost()
+            host.answer =
+                CoreReply(
+                    """Here: [{"quote": "return the  total in cents", "problem": "sum() returns euros"}, {"quote": "invented rule", "problem": "x"}]""",
+                    JSONObject(),
+                    costUsd = 0.02,
+                )
+            val layer = ReviewLayer(repo.toolbox, host) { "diff text" }
+            val session = CoreSession("s", "Add sum(). It must `return the total in cents`.")
+            repo.toolbox.sync(session)
+            edit(session, "good")
+            val gap = layer.onFinish(session, "done").single()
+            assertTrue(gap, gap.contains("sum() returns euros"))
+            assertFalse(gap, gap.contains("invented rule"))
+            assertEquals(0.02, session.costUsd, 1e-9)
+            assertEquals("one review per job", 0, layer.onFinish(session, "done").size)
+            assertEquals(1, host.questions.size)
+        }
+
+    @Test
+    fun paidLayersAreForCheapWorkersUnlessSwitched() {
+        val none = HarnessFlagOverrides(emptyMap())
+        val strong = LayerSwitches(none, { null }, cheapWorker = false)
+        val cheap = LayerSwitches(none, { null }, cheapWorker = true)
+        assertTrue(strong.isOn("verify", LayerCost.FREE))
+        assertFalse(strong.isOn("review", LayerCost.PAID))
+        assertTrue(cheap.isOn("review", LayerCost.PAID))
+        assertFalse(LayerSwitches(HarnessFlagOverrides(mapOf("TESSERA_CORE_VERIFY" to false)), { null }, true).isOn("verify", LayerCost.FREE))
+        assertTrue(LayerSwitches(none, { if (it == "TESSERA_CORE_REVIEW") "on" else null }, false).isOn("review", LayerCost.PAID))
+    }
+}

@@ -1,0 +1,81 @@
+package com.suarez.coder.vps.core
+
+import com.suarez.coder.vps.VpsJobSpec
+import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.harness.HarnessFlagOverrides
+import com.suarez.coder.vps.harness.MinimalCodingLoop
+import java.io.File
+
+/** Puts the core together for one worktree: tools, layers, limits and the fixed system message. */
+internal class CoreHarness(
+    worktreeRoot: File,
+    private val tools: VpsLocalTools,
+    private val setup: Setup,
+    private val host: CoreHost,
+    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base),
+) {
+    data class Setup(
+        val task: String,
+        val readOnly: Boolean = false,
+        val limits: CoreLimits = CoreLimits(),
+        val switches: LayerSwitches,
+        /** Blocks for the system message, such as the repository's own rules and start hints. */
+        val sections: List<String> = emptyList(),
+        /** Lessons of earlier jobs. They stand last, where the runner can cut them off for a model that does not need them. */
+        val lessons: String = "",
+        /** True when another model reviews the change after this loop, so a review inside it would only repeat that. */
+        val reviewedLater: Boolean = false,
+        /** See [TreeState.base]. */
+        val base: String = TreeState.HEAD,
+    )
+
+    private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommand(it).output }
+
+    /** At a finish the layers are asked in this order: cheap checks first, the build next, the second opinion last. */
+    val layers: List<CoreLayer> =
+        buildList {
+            add(LandingLayer(setup.limits) { host.spentUsd() ?: it.costUsd })
+            if (setup.readOnly) return@buildList
+            val contract = TaskContract.extract(setup.task)
+            add(ContractLayer(contract, worktreeRoot, toolbox))
+            add(VerifyLayer(toolbox, affected, host))
+            add(TestsFirstLayer(contract, worktreeRoot, toolbox))
+            if (!setup.reviewedLater) add(ReviewLayer(toolbox, host, ::diffOf))
+            add(StuckLayer())
+            add(CheckpointLayer(toolbox, affected, host))
+        }.filter { setup.switches.isOn(it.id, it.cost) }
+
+    private val loop = CoreLoop(toolbox, layers, setup.limits, host)
+
+    /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
+    fun newSession(context: String = ""): CoreSession {
+        val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + setup.lessons
+        return CoreSession(CorePrompt.system(setup.readOnly, sections), setup.task, context)
+    }
+
+    suspend fun work(session: CoreSession): CoreOutcome = loop.run(session)
+
+    /** The whole change of the job as a diff, new files included. The repository's own index stays as it is. */
+    private fun diffOf(paths: List<String>): String {
+        val tree = toolbox.tree.snapshot() ?: return ""
+        return tools.runCommand(listOf("git", "diff", "--no-color", "--no-ext-diff", setup.base, tree, "--") + paths).output
+    }
+
+    /** Text that only helps: without it the job runs just the same. */
+    private fun optional(text: () -> String): String = runCatching(text).getOrDefault("")
+
+    companion object {
+        const val ENV_FLAG = "TESSERA_CORE_HARNESS"
+        const val NAME = "core"
+
+        /** The job's own choice counts first, then its flags, then the runner's environment. */
+        fun isEnabled(
+            spec: VpsJobSpec,
+            env: (String) -> String?,
+        ): Boolean {
+            val chosen = spec.harness.trim()
+            if (chosen.isNotEmpty()) return chosen.equals(NAME, ignoreCase = true)
+            return HarnessFlagOverrides(spec.harnessFlags).isEnabled(ENV_FLAG, env, defaultValue = env(MinimalCodingLoop.ENV_MODE)?.trim().equals(NAME, ignoreCase = true))
+        }
+    }
+}

@@ -1,0 +1,79 @@
+package com.suarez.coder.vps.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EditEngineTest {
+    private val file = "class A {\n    fun one() = 1\n\n    fun two(): Int {\n        return 2\n    }\n}\n"
+
+    private fun applied(
+        old: String,
+        new: String,
+        content: String = file,
+        all: Boolean = false,
+    ) = EditEngine.apply(content, old, new, all) as EditEngine.Outcome.Applied
+
+    private fun rejected(
+        old: String,
+        new: String,
+        content: String = file,
+    ) = (EditEngine.apply(content, old, new) as EditEngine.Outcome.Rejected).reason
+
+    @Test
+    fun appliesAnExactEdit() {
+        val out = applied("fun one() = 1", "fun one() = 11")
+        assertTrue(out.content.contains("fun one() = 11"))
+        assertEquals("", out.note)
+    }
+
+    @Test
+    fun ignoresCopiedLineNumbers() {
+        val out = applied("    4 |     fun two(): Int {\n    5 |         return 2", "    4 |     fun two(): Int {\n    5 |         return 22")
+        assertTrue(out.content, out.content.contains("    fun two(): Int {\n        return 22\n    }"))
+    }
+
+    @Test
+    fun ignoresIndentationDrift() {
+        val out = applied("fun two(): Int {\n    return 2\n}", "fun two(): Int {\n    return 3\n}")
+        assertTrue(out.content, out.content.contains("    fun two(): Int {\n        return 3\n    }"))
+        assertTrue(out.note.contains("indentation"))
+    }
+
+    @Test
+    fun neverGuessesBetweenTwoPlaces() {
+        val twice = "a = 1\nb = 2\na = 1\n"
+        assertTrue(rejected("a = 1", "a = 3", twice).contains("lines 1, 3"))
+        assertEquals("a = 3\nb = 2\na = 3\n", applied("a = 1", "a = 3", twice, all = true).content)
+    }
+
+    @Test
+    fun aMissShowsTheClosestLines() {
+        val reason = rejected("    fun two(): Int {\n        return 5\n    }", "x")
+        assertTrue(reason, reason.contains("4 |     fun two(): Int {"))
+        assertTrue(reason, reason.contains("5 |         return 2"))
+    }
+
+    @Test
+    fun saysWhenTheEditIsAlreadyThere() {
+        assertTrue(rejected("fun zero() = 0 // old", "    fun two(): Int {\n        return 2").contains("already there"))
+    }
+
+    @Test
+    fun refusesPlaceholders() {
+        assertTrue(rejected("fun one() = 1", "fun one() = 1\n    // ... existing code ...").contains("placeholder"))
+        assertNull(EditEngine.placeholderIn("// the rest of the list is kept", null))
+        assertNotNull(EditEngine.placeholderIn("a\n    // ... rest of the file unchanged\n", null))
+    }
+
+    @Test
+    fun warnsAboutBracketsTheEditLeftOpen() {
+        val broken = file.replace("        return 2\n    }\n", "        return 2\n")
+        assertTrue(EditEngine.bracketWarning("A.kt", file, broken)!!.contains("1 '{' never closed"))
+        assertNull(EditEngine.bracketWarning("A.kt", file, file.replace("return 2", "return listOf(\"(\", \"\${a(\"x\")}\").size // (")))
+        assertNull(EditEngine.bracketWarning("A.kt", file, file.replace("return 2", "return if (c == '{') 1 else 2")))
+        assertNull(EditEngine.bracketWarning("notes.md", file, broken))
+    }
+}

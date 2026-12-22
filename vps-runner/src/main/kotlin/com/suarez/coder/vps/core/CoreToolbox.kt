@@ -1,0 +1,428 @@
+package com.suarez.coder.vps.core
+
+import com.suarez.coder.vps.ToolArgsRepair
+import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.WriteFileShrinkGuard
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * The tools of the [CoreLoop]: read, search, edit, write, shell and finish. Every tool returns text; a wrong call returns
+ * an error that says how to do it right. Nothing here refuses to read a file or to run a harmless command.
+ */
+internal class CoreToolbox(
+    private val worktreeRoot: File,
+    private val tools: VpsLocalTools,
+    private val readOnly: Boolean = false,
+    base: String = TreeState.HEAD,
+    val tree: TreeState = TreeState(worktreeRoot, base) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } },
+    private val shell: CoreShell = CoreShell(worktreeRoot, tools),
+    /** Says why this job may not write a path or run a command; null allows it. A swarm branch owns only some files. */
+    private val writeBlock: (String) -> String? = { null },
+    private val commandBlock: (String) -> String? = { null },
+) {
+    data class ToolResult(
+        val text: String,
+        /** Set when an edit could not be applied, so the loop does not test the old code. */
+        val failedEditPath: String? = null,
+    )
+
+    private val root = worktreeRoot.canonicalFile
+
+    val definitions: JSONArray = definitions(readOnly)
+
+    fun changedPaths(): List<String> = tree.changedFiles()
+
+    /** Notes changes made outside the tools (a formatter, a rebase, a delivery step) before the loop goes on. */
+    fun sync(session: CoreSession) {
+        session.work.syncTree(tree.fingerprint())
+    }
+
+    /** True for a shell call that builds or tests. */
+    fun isCheck(call: CoreToolCall): Boolean = call.name == "run_shell" && BuildCommands.kindOfLine(call.args.optString("command")) != null
+
+    fun execute(
+        call: CoreToolCall,
+        session: CoreSession,
+    ): ToolResult {
+        val isEdit = call.name == "edit_file" || call.name == "write_file"
+        if (readOnly && (isEdit || call.name == "run_shell")) return ToolResult("ERROR: ${call.name} is off: this job only reads.")
+        ToolArgsRepair.unrepairableHint(call.args)?.let { return ToolResult("ERROR: $it", failedEditPath = if (isEdit) "a file" else null) }
+        return try {
+            when (call.name) {
+                "read_file" -> ToolResult(readFile(call.args))
+                "rg_search" -> ToolResult(search(call.args))
+                "edit_file" -> editFile(call.args, session)
+                "write_file" -> writeFile(call.args, session)
+                "run_shell" -> ToolResult(runShell(call.args, session))
+                else -> ToolResult("ERROR: there is no tool '${call.name}'. Tools: ${toolNames()}.")
+            }
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            ToolResult("ERROR (${call.name}): ${e.message ?: e.javaClass.simpleName}", failedEditPath = if (isEdit) call.args.optString("path") else null)
+        }
+    }
+
+    /** Runs a command for the harness itself and records it like one the model ran. */
+    fun runForHarness(
+        command: String,
+        session: CoreSession,
+    ): CoreShell.Run = record(command, shell.run(command, CoreShell.MAX_TIMEOUT_SEC), session)
+
+    private fun runShell(
+        args: JSONObject,
+        session: CoreSession,
+    ): String {
+        val command = args.optString("command")
+        commandBlock(command)?.let { return "BLOCKED: $it" }
+        val timeout = args.opt("timeout_sec")?.toString()?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
+        return record(command, shell.run(command, timeout), session).text
+    }
+
+    private fun record(
+        command: String,
+        run: CoreShell.Run,
+        session: CoreSession,
+    ): CoreShell.Run {
+        session.work.syncTree(tree.fingerprint())
+        run.check?.let { session.work.recordCheck(CheckRun(command.trim(), it.kind, it.passed, session.work.editSeq, it.failures)) }
+        return run
+    }
+
+    // ---- read ------------------------------------------------------------------------------------------------------
+
+    private fun readFile(args: JSONObject): String {
+        val rawPath = args.optString("path").trim()
+        val file = inside(rawPath) ?: return outside(rawPath)
+        if (!file.exists()) return notFound(rawPath)
+        if (file.isDirectory) return listDirectory(rawPath, file)
+        if (file.length() > MAX_FILE_BYTES) return "ERROR: $rawPath is ${file.length() / 1_000_000} MB. Use rg_search or run_shell to look at parts of it."
+        val lines = file.readLines()
+        if (lines.isEmpty()) return "FILE $rawPath (empty)"
+
+        val symbol = args.optString("symbol").trim().takeIf { it.isNotEmpty() && !args.isNull("symbol") }
+        val start = intArg(args, "start_line")
+        val end = intArg(args, "end_line")
+        if (symbol != null) return readSymbol(rawPath, lines, symbol)
+        if (start == null && end == null) {
+            if (lines.size <= WHOLE_FILE_LINES && lines.sumOf { it.length + LINE_PREFIX } <= MAX_READ_CHARS) return numbered(rawPath, lines, 1, lines.size)
+            val outline = SourceOutline.render(rawPath, lines, MAX_OUTLINE_CHARS)
+            if (outline.isNotEmpty()) {
+                return numbered(rawPath, lines, 1, minOf(HEAD_LINES, lines.size), more = false) +
+                    "\nThe file is long, so here are its declarations with their line numbers:\n$outline" +
+                    "Read what you need: symbol=\"name\" gives a whole function or class, start_line and end_line give a range."
+            }
+        }
+        val from = (start ?: 1).coerceIn(1, lines.size)
+        val to = (end ?: (from + DEFAULT_READ_LINES - 1)).coerceIn(from, minOf(lines.size, from + MAX_READ_LINES - 1))
+        return numbered(rawPath, lines, from, to)
+    }
+
+    private fun readSymbol(
+        path: String,
+        lines: List<String>,
+        symbol: String,
+    ): String {
+        val blocks = SourceOutline.find(path, lines, symbol)
+        if (blocks.isEmpty()) {
+            val at = lines.indices.filter { lines[it].contains(symbol) }.map { it + 1 }
+            val where = if (at.isEmpty()) "The text '$symbol' is not in the file; try rg_search." else "The text is on lines ${at.take(12).joinToString(", ")}; read a range around one of them."
+            return "ERROR: no declaration named '$symbol' found in $path. $where"
+        }
+        val out = StringBuilder()
+        for (b in blocks) {
+            if (out.length > MAX_READ_CHARS) {
+                out.append("... [more declarations named $symbol at line ${b.start}]\n")
+                break
+            }
+            if (out.isNotEmpty()) out.append('\n')
+            out.append(numbered(path, lines, b.start, minOf(b.end, b.start + MAX_READ_LINES - 1), more = b.end - b.start >= MAX_READ_LINES))
+        }
+        return out.toString().trimEnd()
+    }
+
+    private fun numbered(
+        path: String,
+        lines: List<String>,
+        from: Int,
+        to: Int,
+        more: Boolean = true,
+    ): String {
+        val sb = StringBuilder("FILE $path (lines $from-$to of ${lines.size})\n")
+        for (i in from..to) {
+            val text = "%5d | %s\n".format(i, lines[i - 1])
+            if (sb.length + text.length > MAX_READ_CHARS) {
+                sb.append("... [stopped here; pass start_line=$i to go on]")
+                return sb.toString()
+            }
+            sb.append(text)
+        }
+        if (more && to < lines.size) sb.append("... [${lines.size - to} more lines; pass start_line=${to + 1} to go on]\n")
+        return sb.toString().trimEnd('\n')
+    }
+
+    private fun listDirectory(
+        path: String,
+        dir: File,
+    ): String {
+        val entries = dir.listFiles().orEmpty().filterNot { it.name in HIDDEN_ENTRIES }.sortedBy { it.name }
+        val shown = entries.take(MAX_DIR_ENTRIES).joinToString("\n") { if (it.isDirectory) "${it.name}/" else it.name }
+        return "DIRECTORY $path\n$shown" + if (entries.size > MAX_DIR_ENTRIES) "\n... [${entries.size - MAX_DIR_ENTRIES} more]" else ""
+    }
+
+    // ---- search ----------------------------------------------------------------------------------------------------
+
+    private fun search(args: JSONObject): String {
+        val pattern = args.optString("pattern")
+        if (pattern.isBlank()) return "ERROR: pattern must not be empty."
+        val rawPath = args.optString("path").trim()
+        val target = if (rawPath.isEmpty()) root else inside(rawPath) ?: return outside(rawPath)
+        if (!target.exists()) return notFound(rawPath)
+        val filter = args.optString("glob").trim().let { if (it.isEmpty()) emptyList() else listOf("--glob", it) }
+        val options = filter + (intArg(args, "context_lines")?.let { listOf("-C", it.coerceAtMost(10).toString()) } ?: emptyList())
+        val where = target.relativeTo(root).path.ifEmpty { "." }
+
+        var result = rg(options, pattern, where)
+        var note = ""
+        if (result.exitCode > 1) {
+            // A regex that does not compile, e.g. `run(`: search for the text itself.
+            result = rg(options + "--fixed-strings", pattern, where)
+            note = "(not a valid regex; searched for the literal text)\n"
+        }
+        val out = result.output.trim()
+        if (result.exitCode > 1) return "ERROR (rg exit=${result.exitCode}): ${out.take(1_500)}"
+        if (out.isEmpty()) {
+            val loose = rg(filter + listOf("--ignore-case", "--files-with-matches"), pattern, where)
+            val files = if (loose.exitCode == 0) loose.output.trim().lines().take(8) else emptyList()
+            return "NO MATCHES for '$pattern'." + if (files.isEmpty()) "" else " Ignoring case it matches in: ${files.joinToString(", ")}"
+        }
+        if (out.length <= MAX_SEARCH_CHARS) return note + out
+        val shown = out.take(MAX_SEARCH_CHARS).substringBeforeLast('\n')
+        val rest = out.substring(shown.length).lines().mapNotNull { MATCH_FILE.find(it)?.groupValues?.get(1) }.groupingBy { it }.eachCount()
+        val summary = rest.entries.sortedByDescending { it.value }.take(15).joinToString(", ") { "${it.key} (${it.value})" }
+        return "$note$shown\n... [more matches, not shown: $summary; narrow the pattern, path or glob]"
+    }
+
+    private fun rg(
+        options: List<String>,
+        pattern: String,
+        where: String,
+    ): VpsLocalTools.CommandResult =
+        tools.runCommand(
+            listOf("rg", "--line-number", "--no-heading", "--color=never", "--sort", "path", "--max-columns", "300", "--max-columns-preview", "--max-count", "60") +
+                options + listOf("-e", pattern, "--", where),
+        )
+
+    // ---- edit ------------------------------------------------------------------------------------------------------
+
+    private fun editFile(
+        args: JSONObject,
+        session: CoreSession,
+    ): ToolResult {
+        val rawPath = args.optString("path").trim()
+        val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
+        if (!file.isFile) return ToolResult(notFound(rawPath), rawPath)
+        writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
+        val before = file.readText()
+        val edits = args.optJSONArray("edits")?.let { list -> (0 until list.length()).mapNotNull { list.optJSONObject(it) } } ?: listOf(args)
+        var content = before
+        val notes = ArrayList<String>()
+        for ((n, edit) in edits.withIndex()) {
+            when (val outcome = EditEngine.apply(content, edit.optString("old_string"), edit.optString("new_string"), args.optBoolean("replace_all", false))) {
+                is EditEngine.Outcome.Applied -> {
+                    content = outcome.content
+                    if (outcome.note.isNotEmpty()) notes += outcome.note
+                }
+                is EditEngine.Outcome.Rejected -> {
+                    val which = if (edits.size > 1) " (edit ${n + 1} of ${edits.size}; none was applied)" else ""
+                    return ToolResult("ERROR: $rawPath not changed$which: ${outcome.reason}", rawPath)
+                }
+            }
+        }
+        file.writeText(content)
+        saved(rawPath, session)
+        val warning = EditEngine.bracketWarning(rawPath, before, content)
+        val at = firstDifference(before, content)
+        return ToolResult(
+            "OK: edited $rawPath at line ${EditEngine.lineOf(content, at)}" +
+                (if (notes.isEmpty()) "." else " (${notes.distinct().joinToString("; ")}).") +
+                (warning?.let { "\nWARNING: $it" } ?: ""),
+        )
+    }
+
+    private fun writeFile(
+        args: JSONObject,
+        session: CoreSession,
+    ): ToolResult {
+        val rawPath = args.optString("path").trim()
+        val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
+        if (file.isDirectory) return ToolResult("ERROR: $rawPath is a directory.", rawPath)
+        writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
+        if (!args.has("content")) return ToolResult("ERROR: content is missing.", rawPath)
+        val content = args.optString("content")
+        val before = if (file.isFile) file.readText() else null
+        EditEngine.placeholderIn(content, before)?.let {
+            return ToolResult("ERROR: $rawPath not written: content has the placeholder line `$it`. Write the whole file, or change only a part with edit_file.", rawPath)
+        }
+        if (WriteFileShrinkGuard.rejectionReason(before, content, args.optBoolean("overwrite", false)) != null) {
+            return ToolResult(
+                "ERROR: $rawPath not written: it has ${before!!.lines().size} lines and the new content only ${content.lines().size}. " +
+                    "Change parts with edit_file, or pass overwrite=true if the rest should really go.",
+                rawPath,
+            )
+        }
+        file.parentFile?.mkdirs()
+        file.writeText(content)
+        saved(rawPath, session)
+        val warning = EditEngine.bracketWarning(rawPath, "", content)
+        return ToolResult(
+            "OK: ${if (before == null) "created" else "replaced"} $rawPath (${content.lines().size} lines)." + (warning?.let { "\nWARNING: $it" } ?: ""),
+        )
+    }
+
+    private fun saved(
+        rawPath: String,
+        session: CoreSession,
+    ) {
+        val relative = inside(rawPath)?.relativeTo(root)?.path ?: rawPath
+        session.work.recordEdit(relative, tree.fingerprint())
+    }
+
+    private fun firstDifference(
+        a: String,
+        b: String,
+    ): Int {
+        val n = minOf(a.length, b.length)
+        for (i in 0 until n) if (a[i] != b[i]) return i
+        return n
+    }
+
+    // ---- paths -----------------------------------------------------------------------------------------------------
+
+    private fun inside(rawPath: String): File? {
+        val path = rawPath.trim().ifEmpty { "." }
+        val target = (if (File(path).isAbsolute) File(path) else File(root, path)).canonicalFile
+        return target.takeIf { it == root || it.path.startsWith(root.path + File.separator) }
+    }
+
+    private fun outside(rawPath: String): String = "ERROR: '$rawPath' is outside the worktree. Use a path relative to the worktree root."
+
+    /** Weak models often have the right file name in the wrong folder. */
+    private fun notFound(rawPath: String): String {
+        val name = rawPath.trimEnd('/').substringAfterLast('/')
+        val files = tools.runCommand(listOf("rg", "--files", "--sort", "path")).output.lineSequence().filter { it.isNotBlank() }.toList()
+        val same = files.filter { it.substringAfterLast('/').equals(name, ignoreCase = true) }
+        val stem = name.substringBeforeLast('.')
+        val similar = same.ifEmpty { if (stem.length < 4) emptyList() else files.filter { it.substringAfterLast('/').contains(stem, ignoreCase = true) } }
+        return "ERROR: $rawPath does not exist." + if (similar.isEmpty()) "" else " Did you mean: ${similar.take(5).joinToString(", ")}?"
+    }
+
+    private fun intArg(
+        args: JSONObject,
+        key: String,
+    ): Int? = if (args.isNull(key)) null else args.opt(key)?.toString()?.trim()?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
+
+    private fun toolNames(): String = (0 until definitions.length()).joinToString(", ") { definitions.getJSONObject(it).getJSONObject("function").getString("name") }
+
+    companion object {
+        private const val LINE_PREFIX = 9
+        private const val WHOLE_FILE_LINES = 600
+        private const val HEAD_LINES = 40
+        private const val DEFAULT_READ_LINES = 400
+        private const val MAX_READ_LINES = 800
+        private const val MAX_READ_CHARS = 32_000
+        private const val MAX_OUTLINE_CHARS = 12_000
+        private const val MAX_SEARCH_CHARS = 12_000
+        private const val MAX_FILE_BYTES = 8_000_000L
+        private const val MAX_DIR_ENTRIES = 200
+        private val HIDDEN_ENTRIES = setOf(".git", ".gradle", ".tessera", ".kotlin")
+        private val MATCH_FILE = Regex("""^(.+?):\d+:""")
+
+        fun definitions(readOnly: Boolean): JSONArray {
+            val out = JSONArray()
+            out.put(
+                tool(
+                    "read_file",
+                    "Read a file with line numbers, or list a directory. A long file read without a range returns its declarations with line numbers; " +
+                        "then use symbol or a range.",
+                    listOf("path"),
+                    "path" to text("Path relative to the worktree root"),
+                    "symbol" to text("Name of a function, class or method: returns its whole body"),
+                    "start_line" to number("First line, from 1"),
+                    "end_line" to number("Last line, up to $MAX_READ_LINES lines per call"),
+                ),
+            )
+            out.put(
+                tool(
+                    "rg_search",
+                    "Search file contents with ripgrep. Returns file:line:text.",
+                    listOf("pattern"),
+                    "pattern" to text("Regular expression"),
+                    "path" to text("File or directory to search; default is the whole worktree"),
+                    "glob" to text("File filter, e.g. *.kt"),
+                    "context_lines" to number("Lines to show around each match"),
+                ),
+            )
+            if (!readOnly) {
+                out.put(
+                    tool(
+                        "edit_file",
+                        "Replace text in a file. old_string is copied exactly from the file, without line numbers, and fits only one place. " +
+                            "Several edits, also in the same file, can go in one reply as separate calls.",
+                        listOf("path", "old_string", "new_string"),
+                        "path" to text("Path relative to the worktree root"),
+                        "old_string" to text("Exact text to replace"),
+                        "new_string" to text("New text"),
+                        "replace_all" to JSONObject().put("type", "boolean").put("description", "Replace every place old_string fits"),
+                    ),
+                )
+                out.put(
+                    tool(
+                        "write_file",
+                        "Create a file, or replace a whole file. Use edit_file to change a part of one.",
+                        listOf("path", "content"),
+                        "path" to text("Path relative to the worktree root"),
+                        "content" to text("The full text of the file"),
+                    ),
+                )
+                out.put(
+                    tool(
+                        "run_shell",
+                        "Run a bash command in the worktree root. For a build or test the exit code is the one of the build, also behind a pipe, " +
+                            "and compile errors and failing tests are listed for you.",
+                        listOf("command"),
+                        "command" to text("The command"),
+                        "timeout_sec" to number("Default ${CoreShell.DEFAULT_TIMEOUT_SEC}, for builds and tests ${CoreShell.CHECK_TIMEOUT_SEC}; max ${CoreShell.MAX_TIMEOUT_SEC}"),
+                    ),
+                )
+            }
+            out.put(
+                tool(
+                    CoreLoop.FINISH,
+                    if (readOnly) "Call this with your full answer when you are done." else "Call this when every requirement is done and checked. Nothing else ends the job.",
+                    listOf("summary"),
+                    "summary" to text(if (readOnly) "The full answer to the task" else "What you changed and how you checked it"),
+                ),
+            )
+            return out
+        }
+
+        private fun text(description: String): JSONObject = JSONObject().put("type", "string").put("description", description)
+
+        private fun number(description: String): JSONObject = JSONObject().put("type", "integer").put("description", description)
+
+        private fun tool(
+            name: String,
+            description: String,
+            required: List<String>,
+            vararg properties: Pair<String, JSONObject>,
+        ): JSONObject {
+            val props = JSONObject()
+            properties.forEach { (key, value) -> props.put(key, value) }
+            val parameters = JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(required))
+            return JSONObject().put("type", "function").put("function", JSONObject().put("name", name).put("description", description).put("parameters", parameters))
+        }
+    }
+}

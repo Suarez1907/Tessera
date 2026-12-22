@@ -1,0 +1,108 @@
+package com.suarez.coder.vps.core
+
+import org.json.JSONObject
+
+/**
+ * Shortens old tool output when the conversation nears the size limit.
+ *
+ * Every change to old messages makes the provider read the whole tail again at the full price, and a model that lost a file
+ * reads it again. So this runs late (about 150K tokens), keeps the newest messages whole, removes as much as it can in
+ * one go, and does not run again until the history has really grown.
+ */
+internal class HistoryCompactor(
+    private val triggerTokens: Long,
+    private val keepRecentMessages: Int,
+) {
+    private var nextTrigger = triggerTokens
+
+    fun compactIfNeeded(
+        session: CoreSession,
+        emit: (String, JSONObject) -> Unit,
+    ): Boolean {
+        val before = maxOf(session.contextTokens, estimateTokens(session.messages))
+        if (before < nextTrigger) return false
+        val cutoff = session.messages.size - keepRecentMessages
+        if (cutoff <= FIRST_COMPACTABLE) return false
+        var savedChars = 0L
+        for (i in FIRST_COMPACTABLE until cutoff) {
+            val message = session.messages[i]
+            val shorter = shorten(message) ?: continue
+            savedChars += (message.toString().length - shorter.toString().length).toLong()
+            session.messages[i] = shorter
+        }
+        val savedTokens = (savedChars / CHARS_PER_TOKEN).toLong()
+        val after = (before - savedTokens).coerceAtLeast(0L)
+        // The next run waits until the history grew by a useful amount, even when little could be removed now.
+        nextTrigger = maxOf(triggerTokens, after + triggerTokens / 3)
+        if (savedChars <= 0L) return false
+        session.contextTokens = after
+        session.addUserMessage(stateNote(session))
+        emit(
+            "context_compacted",
+            JSONObject()
+                .put("harness", "core")
+                .put("estimatedTokensBefore", before)
+                .put("estimatedTokensAfter", after)
+                .put("savedChars", savedChars)
+                .put("message", "Eski araç çıktıları kısaltıldı: ~$before → ~$after token"),
+        )
+        return true
+    }
+
+    /** A shorter copy of an old message, or null when there is nothing worth removing. */
+    private fun shorten(message: JSONObject): JSONObject? {
+        when (message.optString("role")) {
+            "tool" -> {
+                val content = message.optString("content")
+                if (content.length <= KEEP_TOOL_CHARS + STUB_MARGIN) return null
+                val stub = content.take(KEEP_TOOL_CHARS) + "\n... [older output shortened by ${content.length - KEEP_TOOL_CHARS} chars; call the tool again if you need it]"
+                return JSONObject(message.toString()).put("content", stub)
+            }
+            "assistant" -> {
+                val copy = JSONObject(message.toString())
+                var changed = false
+                for (key in CoreLoop.REASONING_KEYS) if (copy.remove(key) != null) changed = true
+                val calls = copy.optJSONArray("tool_calls")
+                for (c in 0 until (calls?.length() ?: 0)) {
+                    val fn = calls!!.optJSONObject(c)?.optJSONObject("function") ?: continue
+                    val args = runCatching { JSONObject(fn.optString("arguments")) }.getOrNull() ?: continue
+                    for (key in BULKY_ARGS) {
+                        val value = args.opt(key) as? String ?: continue
+                        if (value.length <= KEEP_ARG_CHARS + STUB_MARGIN) continue
+                        args.put(key, value.take(KEEP_ARG_CHARS) + " ... [${value.length - KEEP_ARG_CHARS} more chars, already applied]")
+                        changed = true
+                    }
+                    fn.put("arguments", args.toString())
+                }
+                return copy.takeIf { changed }
+            }
+            else -> return null
+        }
+    }
+
+    private fun stateNote(session: CoreSession): String =
+        buildString {
+            append("[harness] Older tool output in this conversation was shortened to save space. The files on disk are unchanged.")
+            val edited = session.work.editedFiles
+            if (edited.isNotEmpty()) append("\nFiles you edited so far: ").append(edited.joinToString(", "))
+            session.work.lastCheck?.let { check ->
+                val stale = if (check.editSeq == session.work.editSeq) "" else ", before your latest edits"
+                append("\nLast check: ").append(check.command.take(200)).append(if (check.passed) " passed" else " failed").append(stale)
+                if (check.failures.isNotEmpty()) append("\n").append(check.failures.take(6).joinToString("\n") { "- ${it.take(200)}" })
+            }
+            append("\nGo on with the task.")
+        }
+
+    companion object {
+        /** The system message and the task are never touched. */
+        private const val FIRST_COMPACTABLE = 2
+        private const val KEEP_TOOL_CHARS = 300
+        private const val KEEP_ARG_CHARS = 200
+        private const val STUB_MARGIN = 200
+        private const val CHARS_PER_TOKEN = 3.5
+        private val BULKY_ARGS = listOf("content", "old_string", "new_string", "command")
+
+        /** Size of the conversation when the provider has not counted it yet. */
+        fun estimateTokens(messages: List<JSONObject>): Long = (messages.sumOf { it.toString().length.toLong() } / CHARS_PER_TOKEN).toLong()
+    }
+}

@@ -1,0 +1,352 @@
+package com.suarez.coder.vps.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.IOException
+
+/** Plays a fixed list of model replies and records what the loop sent and emitted. */
+internal class ScriptedHost(
+    private vararg val replies: () -> CoreReply,
+) : CoreHost {
+    val requests = ArrayList<List<String>>()
+    val events = ArrayList<Pair<String, JSONObject>>()
+    val inbox = ArrayDeque<List<String>>()
+    var answer: CoreReply? = null
+    val questions = ArrayList<String>()
+
+    override suspend fun callWorker(
+        messages: List<JSONObject>,
+        tools: JSONArray,
+    ): CoreReply {
+        requests += messages.map { it.toString() }
+        return replies.getOrElse(requests.size - 1) { error("no reply left for call ${requests.size}") }()
+    }
+
+    override suspend fun ask(
+        purpose: String,
+        system: String,
+        user: String,
+    ): CoreReply? {
+        questions += user
+        return answer
+    }
+
+    override fun emit(
+        type: String,
+        payload: JSONObject,
+    ) {
+        events += type to payload
+    }
+
+    override fun userMessages(): List<String> = inbox.removeFirstOrNull().orEmpty()
+
+    fun lastSeen(): String = requests.last().last()
+
+    companion object {
+        private var id = 0
+
+        fun call(
+            name: String,
+            vararg args: Pair<String, Any>,
+        ): CoreToolCall = CoreToolCall("call-${id++}", name, JSONObject().apply { args.forEach { put(it.first, it.second) } })
+
+        fun reply(
+            vararg calls: CoreToolCall,
+            text: String = "",
+            cost: Double = 0.01,
+            reasoning: String? = null,
+            truncated: Boolean = false,
+        ): () -> CoreReply =
+            {
+                val raw = JSONObject().put("role", "assistant").put("content", text)
+                if (reasoning != null) raw.put("reasoning_content", reasoning)
+                if (calls.isNotEmpty()) {
+                    raw.put(
+                        "tool_calls",
+                        JSONArray(
+                            calls.map {
+                                JSONObject().put("id", it.id).put("type", "function").put("function", JSONObject().put("name", it.name).put("arguments", it.args.toString()))
+                            },
+                        ),
+                    )
+                }
+                CoreReply(text, raw, calls.toList(), promptTokens = 1_000, completionTokens = 50, cachedTokens = 900, costUsd = cost, truncated = truncated)
+            }
+    }
+}
+
+class CoreLoopTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val repo by lazy {
+        CoreTestRepo(tmp.newFolder("wt").canonicalFile).apply {
+            write("a.txt", "one\ntwo\n")
+            commit()
+        }
+    }
+
+    private fun reply(
+        vararg calls: CoreToolCall,
+        text: String = "",
+        cost: Double = 0.01,
+        reasoning: String? = null,
+        truncated: Boolean = false,
+    ) = ScriptedHost.reply(*calls, text = text, cost = cost, reasoning = reasoning, truncated = truncated)
+
+    private fun call(
+        name: String,
+        vararg args: Pair<String, Any>,
+    ) = ScriptedHost.call(name, *args)
+
+    private fun loop(
+        host: CoreHost,
+        layers: List<CoreLayer> = emptyList(),
+        limits: CoreLimits = CoreLimits(maxTurns = 20),
+        dropReasoning: Boolean = false,
+    ) = CoreLoop(repo.toolbox, layers, limits, host, dropReasoning = dropReasoning)
+
+    private fun run(
+        host: ScriptedHost,
+        session: CoreSession = CoreSession("sys", "do it"),
+        layers: List<CoreLayer> = emptyList(),
+        limits: CoreLimits = CoreLimits(maxTurns = 20),
+    ): CoreOutcome = runBlocking { loop(host, layers, limits).run(session) }
+
+    @Test
+    fun worksUntilFinish() {
+        val host =
+            ScriptedHost(
+                reply(call("read_file", "path" to "a.txt"), call("rg_search", "pattern" to "two")),
+                reply(call("edit_file", "path" to "a.txt", "old_string" to "two", "new_string" to "2")),
+                reply(call("finish", "summary" to "changed two to 2")),
+            )
+        val out = run(host)
+
+        assertEquals(CoreStop.FINISHED, out.stop)
+        assertEquals("changed two to 2", out.summary)
+        assertEquals(listOf("a.txt"), out.changedFiles)
+        assertEquals(3, out.turns)
+        assertEquals(4, out.toolCalls)
+        assertEquals("one\n2\n", repo.read("a.txt"))
+        assertEquals(0.03, out.costUsd, 1e-9)
+    }
+
+    @Test
+    fun oldMessagesKeepTheirBytes() {
+        val host =
+            ScriptedHost(
+                reply(call("read_file", "path" to "a.txt"), reasoning = "think"),
+                reply(call("run_shell", "command" to "echo hi")),
+                reply(call("finish", "summary" to "ok")),
+            )
+        run(host, layers = listOf(StuckLayer(), LandingLayer(CoreLimits(maxTurns = 3)) { 0.0 }))
+        for (n in 1 until host.requests.size) {
+            assertEquals("call ${n + 1} must start with everything call $n sent", host.requests[n - 1], host.requests[n].take(host.requests[n - 1].size))
+        }
+        assertTrue(host.requests[1].any { it.contains("reasoning_content") })
+    }
+
+    @Test
+    fun everyToolCallGetsAResult() {
+        val host =
+            ScriptedHost(
+                reply(call("finish", "summary" to "done"), call("run_shell", "command" to "touch late.txt")),
+            )
+        val session = CoreSession("sys", "do it")
+        run(host, session)
+        val results = session.messages.filter { it.optString("role") == "tool" }
+        assertEquals(2, results.size)
+        assertTrue(results[1].getString("content").startsWith("SKIPPED"))
+        assertFalse("nothing runs after an accepted finish", repo.root.resolve("late.txt").exists())
+    }
+
+    @Test
+    fun aFailedEditSkipsTheTestAndTheFinishBehindIt() {
+        repo.gradlew("echo ran > ran.txt")
+        val host =
+            ScriptedHost(
+                reply(
+                    call("edit_file", "path" to "a.txt", "old_string" to "nope", "new_string" to "x"),
+                    call("run_shell", "command" to "./gradlew :core:test"),
+                    call("finish", "summary" to "done"),
+                ),
+                reply(call("finish", "summary" to "really done")),
+            )
+        val session = CoreSession("sys", "do it")
+        val out = run(host, session)
+        val results = session.messages.filter { it.optString("role") == "tool" }.map { it.getString("content") }
+        assertTrue(results[0], results[0].startsWith("ERROR: a.txt not changed"))
+        assertTrue(results[1], results[1].startsWith("SKIPPED: the edit of a.txt"))
+        assertTrue(results[2], results[2].startsWith("FINISH REJECTED: the edit of a.txt"))
+        assertFalse(repo.root.resolve("ran.txt").exists())
+        assertEquals("really done", out.summary)
+    }
+
+    @Test
+    fun emptyRepliesAreAnsweredAndNotRepeated() {
+        val host =
+            ScriptedHost(
+                reply(reasoning = "long thought", truncated = true),
+                { throw IOException("Model boş yanıt döndürdü") },
+                reply(call("finish", "summary" to "ok")),
+            )
+        val out = run(host)
+        assertEquals(CoreStop.FINISHED, out.stop)
+        assertTrue(host.requests[1].any { it.contains("long thought") })
+        assertTrue(host.requests[1].last().contains("output limit"))
+        assertTrue(host.requests[2].last().contains("Continue."))
+    }
+
+    @Test
+    fun givesUpAfterTooManyEmptyReplies() {
+        val host = ScriptedHost(*Array(CoreLoop.MAX_EMPTY_REPLIES + 1) { reply() })
+        assertEquals(CoreStop.EMPTY, run(host).stop)
+    }
+
+    @Test
+    fun otherErrorsEndTheRun() {
+        val host = ScriptedHost({ throw IOException("HTTP 500") })
+        try {
+            run(host)
+            fail("expected the error")
+        } catch (e: IOException) {
+            assertEquals("HTTP 500", e.message)
+        }
+    }
+
+    @Test
+    fun plainTextIsRemindedOnceAndThenCountsAsFinish() {
+        val host = ScriptedHost(reply(text = "I will now edit"), reply(text = "All done."))
+        val out = run(host)
+        assertEquals(CoreStop.FINISHED, out.stop)
+        assertEquals("All done.", out.summary)
+        assertTrue(host.requests[1].last().contains("Text alone does nothing"))
+    }
+
+    @Test
+    fun stopsAtTheBudgetAndTheTurnLimit() {
+        val work = { reply(call("run_shell", "command" to "true"), cost = 0.4)() }
+        assertEquals(CoreStop.BUDGET, run(ScriptedHost(work, work, work, work), limits = CoreLimits(maxTurns = 20, maxBudgetUsd = 1.0)).stop)
+        assertEquals(CoreStop.TURNS, run(ScriptedHost(work, work, work), limits = CoreLimits(maxTurns = 2)).stop)
+    }
+
+    private class Broken(
+        private val error: Throwable,
+    ) : CoreLayer {
+        override val id = "broken"
+        override val cost = LayerCost.FREE
+        var calls = 0
+
+        override suspend fun beforeCall(session: CoreSession) {
+            calls++
+            throw error
+        }
+
+        override suspend fun onFinish(
+            session: CoreSession,
+            summary: String,
+        ): List<String> = listOf("never seen")
+    }
+
+    @Test
+    fun aBrokenLayerIsDroppedAndTheJobGoesOn() {
+        val broken = Broken(IllegalStateException("boom"))
+        val host = ScriptedHost(reply(call("run_shell", "command" to "true")), reply(call("finish", "summary" to "ok")))
+        val out = run(host, layers = listOf(broken))
+        assertEquals(CoreStop.FINISHED, out.stop)
+        assertEquals(1, broken.calls)
+        assertEquals("broken", host.events.single { it.first == "core_layer_off" }.second.getString("layer"))
+    }
+
+    @Test
+    fun cancellationPassesThroughALayer() {
+        try {
+            run(ScriptedHost(reply()), layers = listOf(Broken(CancellationException("stop"))))
+            fail("expected cancellation")
+        } catch (e: CancellationException) {
+            assertEquals("stop", e.message)
+        }
+    }
+
+    private class Demanding(
+        private val times: Int,
+    ) : CoreLayer {
+        override val id = "demanding"
+        override val cost = LayerCost.FREE
+        var asked = 0
+
+        override suspend fun onFinish(
+            session: CoreSession,
+            summary: String,
+        ): List<String> = if (asked++ < times) listOf("add the test $asked") else emptyList()
+    }
+
+    @Test
+    fun aLayerCanSendTheModelBackButNotForever() {
+        val finish = { reply(call("finish", "summary" to "ok"))() }
+        val once = ScriptedHost(finish, finish)
+        assertEquals(CoreStop.FINISHED, run(once, layers = listOf(Demanding(1))).stop)
+        assertTrue(once.requests[1].last().contains("add the test 1"))
+
+        val endless = ScriptedHost(*Array(CoreLoop.MAX_FINISH_REJECTIONS + 1) { finish })
+        assertEquals(CoreStop.FINISHED, run(endless, layers = listOf(Demanding(100))).stop)
+        assertEquals(CoreLoop.MAX_FINISH_REJECTIONS + 1, endless.requests.size)
+    }
+
+    @Test
+    fun theSessionCanGoOnAfterAFinish() {
+        val session = CoreSession("sys", "do it")
+        val host =
+            ScriptedHost(
+                reply(call("finish", "summary" to "first")),
+                reply(call("finish", "summary" to "second")),
+            )
+        val loop = loop(host)
+        runBlocking {
+            assertEquals("first", loop.run(session).summary)
+            session.addUserMessage("The review found a problem.")
+            assertEquals("second", loop.run(session).summary)
+        }
+        assertEquals(host.requests[0], host.requests[1].take(host.requests[0].size))
+        assertTrue(host.lastSeen().contains("The review found a problem."))
+    }
+
+    @Test
+    fun passesUserMessagesOn() {
+        val host = ScriptedHost(reply(call("finish", "summary" to "ok")))
+        host.inbox += listOf("use Turkish texts")
+        run(host)
+        assertTrue(host.lastSeen().contains("use Turkish texts"))
+    }
+
+    @Test
+    fun reasoningCanStayOutOfTheHistory() {
+        val host = ScriptedHost(reply(call("run_shell", "command" to "true"), reasoning = "secret thought"), reply(call("finish", "summary" to "ok")))
+        runBlocking { loop(host, dropReasoning = true).run(CoreSession("sys", "do it")) }
+        assertFalse(host.requests[1].any { it.contains("secret thought") })
+    }
+
+    @Test
+    fun understandsToolNamesOfOtherAgents() {
+        val host =
+            ScriptedHost(
+                reply(call("str_replace", "file_path" to "a.txt", "old_str" to "one", "new_str" to "1"), call("bash", "cmd" to "cat a.txt")),
+                reply(call("submit", "result" to "ok")),
+            )
+        val session = CoreSession("sys", "do it")
+        assertEquals("ok", run(host, session).summary)
+        assertEquals("1\ntwo\n", repo.read("a.txt"))
+        val names = session.messages.filter { it.optString("role") == "tool" }.map { it.getString("name") }
+        assertEquals("results keep the name the model used", listOf("str_replace", "bash", "submit"), names)
+    }
+}

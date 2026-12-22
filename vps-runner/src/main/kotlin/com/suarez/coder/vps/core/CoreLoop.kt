@@ -1,0 +1,328 @@
+package com.suarez.coder.vps.core
+
+import org.json.JSONObject
+import java.io.IOException
+import java.util.Locale
+
+/**
+ * The worker loop of a Tessera job: one conversation, the model calls tools until it calls `finish`.
+ *
+ * The rules the measurements left standing:
+ * - The history only grows. Old messages keep their bytes, so almost all input is read from the provider's cache.
+ *   The one exception is [HistoryCompactor], which runs late and rarely.
+ * - Nothing blocks the model from reading or running commands. Only the turn and budget limits end a job.
+ * - The job ends with an explicit `finish`, and the harness checks the work itself before it accepts one.
+ * - Everything else is a [CoreLayer] that can be switched off, and one that breaks is dropped without ending the job.
+ */
+internal class CoreLoop(
+    private val toolbox: CoreToolbox,
+    private val layers: List<CoreLayer>,
+    private val limits: CoreLimits,
+    private val host: CoreHost,
+    private val compactor: HistoryCompactor = HistoryCompactor(limits.compactAtTokens, limits.keepRecentMessages),
+    /** Leaves the model's private reasoning out of the history, which makes every later call smaller. */
+    private val dropReasoning: Boolean = false,
+) {
+    suspend fun run(session: CoreSession): CoreOutcome {
+        toolbox.sync(session)
+        session.passes++
+        session.finishRejections = 0
+        var emptyReplies = 0
+        var textOnlyReplies = 0
+        while (true) {
+            host.checkpoint()
+            host.userMessages().forEach { session.addUserMessage(USER_MESSAGE_PREFIX + it) }
+            limitReached(session)?.let { return forcedStop(session, it) }
+            compactor.compactIfNeeded(session, host::emit)
+            layers.forEach { layer -> guarded(session, layer, Unit) { layer.beforeCall(session) } }
+
+            session.turns++
+            val startedNs = System.nanoTime()
+            val reply =
+                try {
+                    host.callWorker(session.messages.toList(), toolbox.definitions)
+                } catch (e: IOException) {
+                    if (isEmptyReplyError(e)) null else throw e
+                }
+            if (reply != null) account(session, reply, startedNs)
+
+            if (reply == null || (reply.text.isBlank() && reply.toolCalls.isEmpty())) {
+                emptyReplies++
+                emitRetry(session, "core_empty_response", emptyReplies)
+                if (emptyReplies > MAX_EMPTY_REPLIES) return forcedStop(session, CoreStop.EMPTY)
+                // A reply that is only reasoning goes back as it came, so the model can continue the thought.
+                if (reply != null && !dropReasoning && hasReasoning(reply.rawMessage)) session.messages += historyMessage(reply)
+                session.addUserMessage(if (reply?.truncated == true) CUT_REPLY_NUDGE else EMPTY_REPLY_NUDGE)
+                continue
+            }
+            emptyReplies = 0
+            session.messages += historyMessage(reply)
+            if (reply.text.isNotBlank()) session.lastSummary = reply.text
+
+            if (reply.toolCalls.isEmpty()) {
+                textOnlyReplies++
+                emitRetry(session, "core_text_only", textOnlyReplies)
+                // The first plain text gets a reminder; the next one counts as a finish and is checked like one.
+                if (textOnlyReplies <= MAX_TEXT_ONLY_NUDGES) {
+                    session.addUserMessage(TEXT_ONLY_NUDGE)
+                    continue
+                }
+                val rejection = finishRejection(session, reply.text) ?: return finished(session)
+                session.addUserMessage(rejection)
+                continue
+            }
+            textOnlyReplies = 0
+            if (runTools(session, reply)) return finished(session)
+        }
+    }
+
+    /** Runs the calls of one reply in order. Returns true when a `finish` was accepted. */
+    private suspend fun runTools(
+        session: CoreSession,
+        reply: CoreReply,
+    ): Boolean {
+        var accepted = false
+        var failedEdit: String? = null
+        val results = ArrayList<JSONObject>(reply.toolCalls.size)
+        for (raw in reply.toolCalls) {
+            val call = ToolCallNormalizer.normalize(raw)
+            host.checkpoint()
+            session.toolCalls++
+            emitToolCall(session, call)
+            val editBefore = failedEdit
+            val text =
+                when {
+                    accepted -> "SKIPPED: finish was accepted earlier in this reply."
+                    call.name == FINISH && editBefore != null ->
+                        "FINISH REJECTED: the edit of $editBefore in this reply failed. Fix it and check again before finishing."
+                    call.name == FINISH -> {
+                        val summary = call.args.optString("summary").trim().ifBlank { reply.text.trim() }
+                        if (summary.isNotBlank()) session.lastSummary = summary
+                        val rejection = finishRejection(session, summary)
+                        accepted = rejection == null
+                        rejection ?: "OK: Finished."
+                    }
+                    editBefore != null && toolbox.isCheck(call) ->
+                        "SKIPPED: the edit of $editBefore in this reply failed, so this check would test the old code. Fix the edit first."
+                    else -> {
+                        val outcome = toolbox.execute(call, session)
+                        if (outcome.failedEditPath != null) failedEdit = outcome.failedEditPath
+                        outcome.text
+                    }
+                }
+            emitToolResult(session, call, text)
+            results +=
+                JSONObject()
+                    .put("role", "tool")
+                    .put("tool_call_id", raw.id)
+                    .put("name", raw.name)
+                    .put("content", text)
+        }
+        if (!accepted) {
+            val notes = layers.map { layer -> guarded(session, layer, "") { layer.afterTurn(session) } }.filter { it.isNotBlank() }
+            if (notes.isNotEmpty()) {
+                val last = results.last()
+                last.put("content", last.optString("content") + notes.joinToString("") { "\n\n[harness] $it" })
+                host.emit("core_note", JSONObject().put("turn", session.turns).put("message", notes.joinToString(" · ").take(400)))
+            }
+        }
+        session.messages += results
+        return accepted
+    }
+
+    /** Asks the layers whether the job may end. Null accepts the finish. */
+    private suspend fun finishRejection(
+        session: CoreSession,
+        summary: String,
+    ): String? {
+        if (session.finishRejections >= MAX_FINISH_REJECTIONS) return null
+        for (layer in layers) {
+            val gaps = guarded(session, layer, emptyList()) { layer.onFinish(session, summary) }
+            if (gaps.isEmpty()) continue
+            session.finishRejections++
+            host.emit(
+                "contract_check",
+                JSONObject()
+                    .put("turn", session.turns)
+                    .put("layer", layer.id)
+                    .put("nudge", session.finishRejections)
+                    .put("maxNudges", MAX_FINISH_REJECTIONS)
+                    .put("gapCount", gaps.size)
+                    .put("message", gaps.joinToString(" · ").take(300)),
+            )
+            return gaps.joinToString("\n", prefix = "FINISH REJECTED. Do this first, then call finish again:\n") { "- $it" }
+        }
+        return null
+    }
+
+    private fun limitReached(session: CoreSession): CoreStop? =
+        when {
+            limits.maxBudgetUsd > 0.0 && spent(session) >= limits.maxBudgetUsd -> CoreStop.BUDGET
+            session.turns >= limits.maxTurns + (session.passes - 1) * CoreLimits.REPAIR_TURNS -> CoreStop.TURNS
+            else -> null
+        }
+
+    private suspend fun forcedStop(
+        session: CoreSession,
+        stop: CoreStop,
+    ): CoreOutcome {
+        host.emit(
+            "status",
+            JSONObject().put(
+                "message",
+                "Çekirdek döngü durdu: ${stop.wire} (tur ${session.turns}/${limits.maxTurns}, " +
+                    "${usd(spent(session))} / ${if (limits.maxBudgetUsd > 0.0) usd(limits.maxBudgetUsd) else "sınırsız"} USD)",
+            ),
+        )
+        layers.forEach { layer -> guarded(session, layer, Unit) { layer.onForcedStop(session, stop) } }
+        return outcome(session, stop)
+    }
+
+    private fun finished(session: CoreSession): CoreOutcome = outcome(session, CoreStop.FINISHED)
+
+    private fun outcome(
+        session: CoreSession,
+        stop: CoreStop,
+    ): CoreOutcome =
+        CoreOutcome(
+            stop = stop,
+            summary =
+                session.lastSummary.ifBlank {
+                    "Worker stopped (${stop.wire}) after ${session.turns} turns and ${session.toolCalls} tool calls."
+                },
+            turns = session.turns,
+            toolCalls = session.toolCalls,
+            changedFiles = toolbox.changedPaths(),
+            costUsd = session.costUsd,
+            verified = session.work.green,
+        )
+
+    /** Runs one hook. A layer that throws is dropped for the rest of the job; an error that ends the job passes through. */
+    private suspend inline fun <T> guarded(
+        session: CoreSession,
+        layer: CoreLayer,
+        fallback: T,
+        block: () -> T,
+    ): T {
+        if (layer.id in session.disabledLayers) return fallback
+        return try {
+            block()
+        } catch (t: Throwable) {
+            if (host.endsJob(t)) throw t
+            session.disabledLayers += layer.id
+            host.emit(
+                "core_layer_off",
+                JSONObject()
+                    .put("layer", layer.id)
+                    .put("turn", session.turns)
+                    .put("error", t.javaClass.simpleName)
+                    .put("message", "Katman kapatıldı, iş sürüyor: ${layer.id} (${t.javaClass.simpleName})"),
+            )
+            fallback
+        }
+    }
+
+    private fun account(
+        session: CoreSession,
+        reply: CoreReply,
+        startedNs: Long,
+    ) {
+        session.costUsd += reply.costUsd
+        if (reply.promptTokens > 0L) session.contextTokens = reply.promptTokens + reply.completionTokens
+        val cachePct = if (reply.promptTokens > 0L) reply.cachedTokens * 100L / reply.promptTokens else 0L
+        host.emit(
+            "cache",
+            JSONObject()
+                .put("round", session.turns)
+                .put("inputTokens", reply.promptTokens)
+                .put("cachedTokens", reply.cachedTokens)
+                .put("outputTokens", reply.completionTokens)
+                .put("cachePct", cachePct)
+                .put("toolCalls", reply.toolCalls.size)
+                .put("truncated", reply.truncated)
+                .put("durationMs", (System.nanoTime() - startedNs) / 1_000_000L)
+                .put("costUsd", reply.costUsd)
+                .put("message", "KV-cache · tur ${session.turns} · %$cachePct"),
+        )
+    }
+
+    private fun spent(session: CoreSession): Double = host.spentUsd() ?: session.costUsd
+
+    private fun historyMessage(reply: CoreReply): JSONObject {
+        val message = JSONObject(reply.rawMessage.toString())
+        if (message.optString("role").isBlank()) message.put("role", "assistant")
+        if (dropReasoning) REASONING_KEYS.forEach { message.remove(it) }
+        return message
+    }
+
+    private fun emitRetry(
+        session: CoreSession,
+        reason: String,
+        attempt: Int,
+    ) = host.emit(
+        "llm_retry",
+        JSONObject()
+            .put("turn", session.turns)
+            .put("attempt", attempt)
+            .put("reason", reason)
+            .put("message", if (reason == "core_text_only") "Araçsız metin yanıtı; araç ya da finish istendi" else "Boş yanıt ($attempt/$MAX_EMPTY_REPLIES); devam ediliyor"),
+    )
+
+    private fun emitToolCall(
+        session: CoreSession,
+        call: CoreToolCall,
+    ) = host.emit(
+        "tool_call",
+        JSONObject()
+            .put("turn", session.turns)
+            .put("step", session.toolCalls)
+            .put("tool", call.name)
+            .put("argsPreview", call.args.toString().take(300))
+            .put("message", "[${session.turns}] ${call.name}"),
+    )
+
+    private fun emitToolResult(
+        session: CoreSession,
+        call: CoreToolCall,
+        text: String,
+    ) = host.emit(
+        "tool_result",
+        JSONObject()
+            .put("turn", session.turns)
+            .put("step", session.toolCalls)
+            .put("tool", call.name)
+            .put("chars", text.length)
+            .put("preview", text.take(400)),
+    )
+
+    companion object {
+        const val FINISH = "finish"
+        const val MAX_EMPTY_REPLIES = 6
+        const val MAX_TEXT_ONLY_NUDGES = 1
+
+        /** After this many rejections the finish is accepted, so a wrong check can never trap a job. */
+        const val MAX_FINISH_REJECTIONS = 4
+
+        /** Message keys that carry the model's private reasoning, per provider. */
+        val REASONING_KEYS =
+            listOf("reasoning_content", "converse_reasoning_blocks", "reasoning", "reasoning_details", "thinking", "thinking_signature")
+
+        const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
+        const val CUT_REPLY_NUDGE =
+            "Your reply hit the output limit before it reached a tool call. Think less and call one tool now. " +
+                "Write a long file in parts: create it with the first part, then add the rest with edit_file."
+        const val TEXT_ONLY_NUDGE =
+            "Text alone does nothing here. Call a tool to go on, or call finish with your summary when every requirement is done and checked."
+        const val USER_MESSAGE_PREFIX = "The user sent this while you were working. The original task still stands; take this into account:\n"
+
+        private fun hasReasoning(message: JSONObject): Boolean = REASONING_KEYS.any { message.has(it) && !message.isNull(it) }
+
+        /** The runner reports an empty model reply as an [IOException] with one of these texts. */
+        private fun isEmptyReplyError(e: IOException): Boolean {
+            val text = e.message.orEmpty()
+            return text.contains("boş yanıt", ignoreCase = true) || text.contains("empty response", ignoreCase = true)
+        }
+
+        private fun usd(value: Double): String = String.format(Locale.ROOT, "%.2f", value)
+    }
+}

@@ -1,0 +1,142 @@
+package com.suarez.coder.vps.core
+
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One tool call the model asked for. */
+internal data class CoreToolCall(
+    val id: String,
+    val name: String,
+    val args: JSONObject,
+)
+
+/** One model reply with its usage. [truncated] is true when the reply was cut at the output cap. */
+internal data class CoreReply(
+    val text: String,
+    val rawMessage: JSONObject,
+    val toolCalls: List<CoreToolCall> = emptyList(),
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val cachedTokens: Long = 0L,
+    val costUsd: Double = 0.0,
+    val truncated: Boolean = false,
+)
+
+/** Why the loop stopped. [wire] is the name used in events and benchmark records. */
+internal enum class CoreStop(
+    val wire: String,
+) {
+    FINISHED("completed"),
+    BUDGET("budget_limit"),
+    TURNS("max_turns"),
+    EMPTY("empty_response"),
+}
+
+/** Result of one [CoreLoop.run]. */
+internal data class CoreOutcome(
+    val stop: CoreStop,
+    val summary: String,
+    val turns: Int,
+    val toolCalls: Int,
+    val changedFiles: List<String>,
+    val costUsd: Double,
+    /** True when a build or test the harness saw passed on exactly the final files. */
+    val verified: Boolean,
+)
+
+internal data class CoreLimits(
+    val maxTurns: Int = DEFAULT_MAX_TURNS,
+    /** Cap for the whole job; 0 means no cap. */
+    val maxBudgetUsd: Double = 0.0,
+    val compactAtTokens: Long = DEFAULT_COMPACT_AT_TOKENS,
+    val keepRecentMessages: Int = DEFAULT_KEEP_RECENT_MESSAGES,
+) {
+    companion object {
+        const val DEFAULT_MAX_TURNS = 120
+
+        /** Compaction rewrites the cached history, so it starts late. A model with a small window starts earlier. */
+        const val DEFAULT_COMPACT_AT_TOKENS = 150_000L
+        const val DEFAULT_KEEP_RECENT_MESSAGES = 20
+
+        /** Turns a repair pass gets on top, so feedback that arrives late in a job can still be handled. */
+        const val REPAIR_TURNS = 25
+        private const val WINDOW_SHARE = 0.7
+
+        /** The compaction threshold for a model whose context window is [contextWindow] tokens. */
+        fun compactAtTokensFor(contextWindow: Int): Long =
+            if (contextWindow <= 0) {
+                DEFAULT_COMPACT_AT_TOKENS
+            } else {
+                minOf(DEFAULT_COMPACT_AT_TOKENS, (contextWindow * WINDOW_SHARE).toLong())
+            }
+    }
+}
+
+/** What the loop needs from the job around it. */
+internal interface CoreHost {
+    /** Sends the conversation to the worker model. */
+    suspend fun callWorker(
+        messages: List<JSONObject>,
+        tools: JSONArray,
+    ): CoreReply
+
+    /** One question in a fresh context, for paid layers. Null when the job has no model for it. */
+    suspend fun ask(
+        purpose: String,
+        system: String,
+        user: String,
+    ): CoreReply? = null
+
+    /** Throws when the job was cancelled or stopped. */
+    suspend fun checkpoint() {}
+
+    fun emit(
+        type: String,
+        payload: JSONObject,
+    ) {
+    }
+
+    /** Messages the user sent since the last call. */
+    fun userMessages(): List<String> = emptyList()
+
+    /** Money the whole job has spent, or null when only the loop's own calls count. */
+    fun spentUsd(): Double? = null
+
+    /** True for an error that ends the job. Any other error in a layer only switches that layer off. */
+    fun endsJob(t: Throwable): Boolean = t is CancellationException || t is InterruptedException
+}
+
+/**
+ * The conversation and working state of one job. A delivery gate can call [addUserMessage] with its feedback and run the
+ * loop again. Earlier messages keep their bytes, so the provider's prompt cache stays warm.
+ */
+internal class CoreSession(
+    systemText: String,
+    val task: String,
+    /** Follows the task in the first message, for example what an earlier model left behind. */
+    context: String = "",
+) {
+    val messages: MutableList<JSONObject> =
+        mutableListOf(
+            JSONObject().put("role", "system").put("content", systemText),
+            JSONObject().put("role", "user").put("content", if (context.isBlank()) task else "$task\n\n$context"),
+        )
+    val work = WorkState()
+    val disabledLayers: MutableSet<String> = linkedSetOf()
+    var turns = 0
+    var toolCalls = 0
+    var costUsd = 0.0
+
+    /** Prompt size of the newest call as the provider counted it; 0 before the first call. */
+    var contextTokens = 0L
+    var lastSummary = ""
+    var finishRejections = 0
+
+    /** How often [CoreLoop.run] started on this conversation: once for the work, once more each time a gate sent it back. */
+    var passes = 0
+
+    fun addUserMessage(text: String) {
+        messages += JSONObject().put("role", "user").put("content", text)
+    }
+}

@@ -1,0 +1,191 @@
+package com.suarez.coder.vps.core
+
+import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.harness.SurgicalCompileErrorCard
+import com.suarez.coder.vps.verify.JUnitFailureReader
+import java.io.File
+import java.util.Locale
+
+/**
+ * Runs shell commands and tells the model the truth about builds. The exit code in the header is the one of the build,
+ * even when a pipe hid it, and a failed build always comes with its compile errors and failing tests, wherever they
+ * were in the output.
+ */
+internal class CoreShell(
+    private val worktreeRoot: File,
+    private val tools: VpsLocalTools,
+) {
+    /** Result of one command. [check] is set when the command built or tested something. */
+    data class Run(
+        val exitCode: Int,
+        val text: String,
+        val check: Check? = null,
+    )
+
+    data class Check(
+        val kind: BuildCommands.Kind,
+        val passed: Boolean,
+        val failures: List<String>,
+    )
+
+    private var checkNumber = 0
+
+    fun run(
+        rawCommand: String,
+        timeoutSec: Int?,
+    ): Run {
+        val command = BuildCommands.withoutNoDaemon(rawCommand.trim())
+        if (command.isEmpty()) return Run(2, "ERROR: command must not be empty.")
+        val blocked = VpsLocalTools.shellBlockReason(command) ?: VpsLocalTools.shellWorktreeBlockReason(command, worktreeRoot)
+        if (blocked != null) return Run(126, "exit=126\nBLOCKED: $blocked")
+
+        val kind = BuildCommands.kindOfLine(command)
+        val limit = (timeoutSec ?: if (kind != null) CHECK_TIMEOUT_SEC else DEFAULT_TIMEOUT_SEC).coerceIn(5, MAX_TIMEOUT_SEC)
+        return if (kind == null) runPlain(command, limit) else runCheck(command, limit, kind)
+    }
+
+    private fun runPlain(
+        command: String,
+        timeoutSec: Int,
+    ): Run {
+        val started = System.nanoTime()
+        val raw = tools.runRawShell(command, timeoutSec)
+        return Run(raw.exitCode, "exit=${raw.exitCode} ${duration(started)}\n${clip(raw.output)}")
+    }
+
+    private fun runCheck(
+        command: String,
+        timeoutSec: Int,
+        kind: BuildCommands.Kind,
+    ): Run {
+        val number = ++checkNumber
+        val logPath = "${TreeState.LOG_DIR}/check-$number.log"
+        val log = scratch(logPath)
+        val statusFile = scratch("${TreeState.LOG_DIR}/check-$number.status")
+        val startedMs = System.currentTimeMillis()
+        val started = System.nanoTime()
+        val wrapped = "__TP='${statusFile.path}'\n" + BuildCommands.STATUS_PRELUDE + BuildCommands.withLog(command, log.path)
+        val raw = tools.runRawShell(wrapped, timeoutSec)
+        val took = duration(started)
+
+        val statuses = readLines(statusFile).let(BuildCommands::parseStatuses).filter { BuildCommands.kindOf(it.command) != null }
+        val logged = readLines(log).joinToString("\n")
+        val full = if (logged.isEmpty()) raw.output + "\n" + redirectedOutput(command, startedMs) else logged + "\n" + raw.output
+        val buildCode =
+            when {
+                raw.exitCode == TIMED_OUT -> TIMED_OUT
+                statuses.isEmpty() || statuses.any { it.code == BuildCommands.UNKNOWN } -> raw.exitCode
+                else -> statuses.firstOrNull { it.code != 0 }?.code ?: 0
+            }
+        val passed = buildCode == 0 && !BUILD_FAILED.containsMatchIn(full)
+        val shownCode = if (passed || buildCode != 0) buildCode else 1
+        val failures = if (passed) emptyList() else failuresOf(full, startedMs)
+
+        val text =
+            buildString {
+                append("exit=").append(shownCode).append(' ').append(took)
+                if (shownCode == TIMED_OUT) append(" (stopped after ${timeoutSec}s; pass a larger timeout_sec, max $MAX_TIMEOUT_SEC, or run a narrower task)")
+                if (!passed && raw.exitCode == 0) append(" (the build failed; the last command of the line returned 0)")
+                if (passed && raw.exitCode != 0) append(" (the build passed; a later command of the line returned ${raw.exitCode})")
+                append('\n').append(clip(raw.output))
+                append(failureDetails(raw.output, failures, full, log))
+            }
+        statusFile.delete()
+        if (log.isFile && log.length() == 0L) log.delete()
+        return Run(shownCode, text, Check(kind, passed, failures))
+    }
+
+    /** What failed, without repeating lines the model already sees. */
+    private fun failureDetails(
+        shown: String,
+        failures: List<String>,
+        full: String,
+        log: File,
+    ): String {
+        if (failures.isEmpty() && !log.isFile) return ""
+        val missing = failures.filterNot { failure -> shown.contains(failure.substringBefore(": ").substringAfterLast('.')) && shown.contains(failure.substringAfter(": ").take(60)) }
+        return buildString {
+            if (missing.isNotEmpty()) append("\n[harness] What failed:\n").append(missing.joinToString("\n") { "- $it" })
+            if (failures.isNotEmpty()) {
+                SurgicalCompileErrorCard.build(full, worktreeRoot, CARD_ON)?.let { append("\n[harness] ").append(it.trim()) }
+                if (log.isFile) append("\n[harness] Full output: ").append(TreeState.LOG_DIR).append('/').append(log.name)
+            }
+        }
+    }
+
+    /** Failing tests from the JUnit reports of this run, then compiler errors from the output. */
+    private fun failuresOf(
+        output: String,
+        startedMs: Long,
+    ): List<String> {
+        val rootPrefix = worktreeRoot.canonicalFile.path + "/"
+        val tests =
+            runCatching { JUnitFailureReader.read(worktreeRoot, startedMs - 1_000L) }
+                .getOrDefault(emptyList())
+                .map { "${it.testClass}.${it.test}: ${it.message.lineSequence().firstOrNull().orEmpty().take(300)}" }
+        val compile =
+            output.lineSequence()
+                .map { it.trim() }
+                .filter { line -> COMPILE_ERROR.containsMatchIn(line) }
+                .map { it.replace("file://", "").replace(rootPrefix, "").removePrefix("e: ").take(300) }
+                .distinct()
+                .take(MAX_COMPILE_ERRORS)
+                .toList()
+        if (tests.isNotEmpty() || compile.isNotEmpty()) return compile + tests
+        val generic = output.lineSequence().map { it.trim() }.filter { GENERIC_FAILURE.containsMatchIn(it) }.distinct().take(6).map { it.take(300) }.toList()
+        if (generic.isNotEmpty()) return generic
+        // Gradle's own reason, e.g. a wrong task name or no matching test.
+        val lines = output.lines()
+        val why = lines.indexOfFirst { it.startsWith("* What went wrong:") }
+        return if (why < 0) emptyList() else lines.drop(why + 1).takeWhile { it.isNotBlank() }.take(3).map { it.trim().take(300) }
+    }
+
+    /** The text of a build whose output went to a file (`./gradlew test > out.log 2>&1`). */
+    private fun redirectedOutput(
+        command: String,
+        startedMs: Long,
+    ): String =
+        BuildCommands.checksIn(command).mapNotNull { REDIRECT.find(it.text)?.groupValues?.get(1)?.trim('"', '\'') }
+            .filter { it != "/dev/null" }
+            .map { path -> path.replace("\$TMPDIR", TreeState.LOG_DIR).let { if (File(it).isAbsolute) File(it) else File(worktreeRoot, it) } }
+            .filter { it.isFile && it.lastModified() >= startedMs - 1_000L && it.canonicalPath.startsWith(worktreeRoot.canonicalPath) }
+            .joinToString("\n") { readLines(it).joinToString("\n") }
+
+    private fun scratch(relative: String): File = File(worktreeRoot.canonicalFile, relative).apply { parentFile.mkdirs() }
+
+    private fun readLines(file: File): List<String> {
+        if (!file.isFile) return emptyList()
+        return runCatching { tools.redactSensitiveText(file.readText().takeLast(MAX_LOG_CHARS)).lines() }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        const val DEFAULT_TIMEOUT_SEC = 300
+        const val CHECK_TIMEOUT_SEC = 600
+        const val MAX_TIMEOUT_SEC = 900
+        private const val TIMED_OUT = 124
+        private const val HEAD_CHARS = 5_000
+        private const val TAIL_CHARS = 11_000
+        private const val MAX_LOG_CHARS = 2_000_000
+        private const val MAX_COMPILE_ERRORS = 8
+        private val CARD_ON = mapOf(SurgicalCompileErrorCard.ENV_FLAG to "on")
+
+        private val BUILD_FAILED = Regex("""(?m)^(?:BUILD FAILED\b|FAILURE: Build (?:failed|completed with))""")
+
+        /** Compiler errors of Kotlin, Java, Rust and TypeScript with a file and a line. */
+        private val COMPILE_ERROR =
+            Regex("""^e: \S|^\S+\.(?:java|kts?):\d+:(?:\d+:)? error\b|^error\[E\d+]|^\S+\.tsx?[:(]\d+.*\berror TS\d+|^\S+\.go:\d+:\d+: """)
+        private val GENERIC_FAILURE = Regex("""^FAILED\b|^E\s{2,}\S|\bFAILED$|^\s*●\s|^--- FAIL|^test .* FAILED$|^thread '.*' panicked|^\S*Error: |^error: """)
+        private val REDIRECT = Regex("""(?<![0-9&])(?:&|1)?>{1,2}\s*([^\s&|;<>]+)""")
+
+        /** Keeps the start and, because errors come last, more of the end. */
+        fun clip(output: String): String {
+            val text = output.trimEnd()
+            if (text.length <= HEAD_CHARS + TAIL_CHARS) return text
+            val head = text.take(HEAD_CHARS).substringBeforeLast('\n')
+            val tail = text.takeLast(TAIL_CHARS).substringAfter('\n')
+            return "$head\n... [${text.length - head.length - tail.length} chars left out here] ...\n$tail"
+        }
+
+        private fun duration(startedNs: Long): String = String.format(Locale.ROOT, "time=%.1fs", (System.nanoTime() - startedNs) / 1_000_000_000.0)
+    }
+}

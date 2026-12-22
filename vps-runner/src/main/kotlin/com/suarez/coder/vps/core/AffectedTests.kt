@@ -1,0 +1,246 @@
+package com.suarez.coder.vps.core
+
+import com.suarez.coder.vps.BuildRootDetector
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Chooses the build and tests that show whether a change broke something: the tests that mention the changed types, in
+ * the changed module and in the modules that use it. A full test run of every module would find little more and takes
+ * minutes.
+ */
+internal class AffectedTests(
+    private val root: File,
+    /** The Gradle command for a repository that has a Gradle build but no `gradlew`; null when there is none. */
+    private val gradleWithoutWrapper: String? = null,
+    /** The commit the change is measured against. */
+    private val base: String = TreeState.HEAD,
+    /** Runs a read-only command in the worktree and returns its output. */
+    private val run: (List<String>) -> String,
+) {
+    /** One build step: a Gradle task with the test classes to run in it, or a whole command for other tools. */
+    data class Step(
+        val task: String,
+        val testClasses: List<String> = emptyList(),
+    )
+
+    data class Plan(
+        /** Text before the steps, such as `./gradlew`. */
+        val runner: String,
+        val steps: List<Step>,
+    ) {
+        /** The command for the steps that [passed] commands have not covered yet; null when all are covered. */
+        fun commandFor(passed: List<String>): String? {
+            val open = steps.filterNot { step -> passed.any { covers(it, step) } }
+            if (open.isEmpty()) return null
+            return (listOf(runner) + open.map { step -> step.task + step.testClasses.joinToString("") { " --tests '*.$it'" } }).joinToString(" ").trim().removePrefix("&& ")
+        }
+
+        private fun covers(
+            command: String,
+            step: Step,
+        ): Boolean {
+            val words = command.split(Regex("""[\s'"]+"""))
+            val leaf = step.task.substringAfterLast(':')
+            val module = step.task.substringBeforeLast(':', "")
+            val sameTask = words.any { it == step.task || it == leaf || it == step.task.removePrefix(":") }
+            if (step.testClasses.isEmpty()) return sameTask || words.any { module.isNotEmpty() && it.startsWith("$module:") && it.endsWith("est") }
+            if (!sameTask) return false
+            return "--tests" !in words || step.testClasses.all { name -> words.any { it.substringAfterLast('.') == name || it == "*$name" } }
+        }
+    }
+
+    private data class Module(
+        val dir: File,
+        val path: String,
+        val android: Boolean,
+        val buildText: String,
+    ) {
+        val testTask: String get() = if (android) "$path:testDebugUnitTest" else "$path:test"
+        val compileTask: String get() = if (android) "$path:compileDebugUnitTestKotlin" else "$path:testClasses"
+    }
+
+    fun plan(changed: List<String>): Plan? {
+        val sources = changed.filter { it.substringAfterLast('.') !in TEXT_ONLY }
+        if (sources.isEmpty()) return null
+        return gradlePlan(sources) ?: cargoPlan(sources) ?: pythonPlan(sources) ?: goPlan(sources) ?: nodePlan(sources)
+    }
+
+    // ---- Gradle ----------------------------------------------------------------------------------------------------
+
+    private class Gradle(
+        val root: File,
+        val command: String,
+    )
+
+    private fun gradle(): Gradle? {
+        val wrapped = BuildRootDetector.gradleRoot(root)
+        if (wrapped != null) return Gradle(wrapped, if (wrapped == root) "./gradlew" else wrapped.relativeTo(root).path.let { "./$it/gradlew -p $it" })
+        val command = gradleWithoutWrapper ?: return null
+        return Gradle(root, command)
+    }
+
+    /** One line for the system message on how this project is built and tested. Blank when the build tool says it all. */
+    fun describe(): String {
+        val gradle = gradle() ?: return ""
+        val modules = gradleModules(gradle.root).filter { File(it.dir, "src").isDirectory }.sortedBy { it.path }
+        if (modules.isEmpty()) return ""
+        val plain = modules.firstOrNull { !it.android }
+        val android = modules.firstOrNull { it.android }
+        val examples =
+            listOfNotNull(
+                plain?.let { "${gradle.command} ${it.testTask} --tests '*ClassName'" },
+                android?.let { "${gradle.command} ${it.testTask} --tests '*ClassName' (an Android module takes minutes to build)" },
+            )
+        return "This is a Gradle project with the modules ${modules.joinToString(", ") { it.path.ifEmpty { "(root)" } + if (it.android) " (Android)" else "" }}. " +
+            "Run one test class with: ${examples.joinToString(" or ")}."
+    }
+
+    private fun gradlePlan(changed: List<String>): Plan? {
+        val gradle = gradle() ?: return null
+        val modules = gradleModules(gradle.root)
+        val byModule = LinkedHashMap<Module, MutableList<String>>()
+        for (path in changed) {
+            val file = File(root, path)
+            val module = modules.filter { file.path.startsWith(it.dir.path + File.separator) }.maxByOrNull { it.dir.path.length } ?: continue
+            if (path.contains("src/") || file.name.startsWith("build.gradle")) byModule.getOrPut(module) { ArrayList() } += path
+        }
+        if (byModule.isEmpty()) return null
+
+        val classes = LinkedHashMap<Module, LinkedHashSet<String>>()
+        val compileOnly = LinkedHashSet<Module>()
+        for ((module, files) in byModule) {
+            val (tests, main) = files.partition { isTestPath(it) }
+            val found = classes.getOrPut(module) { LinkedHashSet() }
+            tests.forEach { found += testClassesIn(it) }
+            val names = main.flatMap { namesOf(it) }.distinct()
+            if (names.isEmpty()) continue
+            found += testsMentioning(module, names)
+            val declarationsChanged = changesDeclarations(main)
+            for (user in modules.filter { it != module && it.buildText.contains("project(\"${module.path}\")") }) {
+                // Building an Android app takes minutes, so it is compiled only when code it calls may have changed.
+                val there = if (user.android) emptyList() else testsMentioning(user, names)
+                if (there.isNotEmpty()) classes.getOrPut(user) { LinkedHashSet() } += there
+                if (declarationsChanged) compileOnly += user
+            }
+        }
+        val steps =
+            classes.map { (module, found) ->
+                when {
+                    found.isEmpty() -> Step(module.compileTask)
+                    // Too many matches means the change is broad: run the module's tests without a filter.
+                    found.size > MAX_TEST_CLASSES && !module.android -> Step(module.testTask)
+                    else -> Step(module.testTask, found.sortedByDescending { name -> namesMatch(name, byModule[module].orEmpty()) }.take(MAX_TEST_CLASSES).sorted())
+                }
+            } + compileOnly.filter { classes[it].isNullOrEmpty() }.map { Step(it.compileTask) }
+        return Plan(gradle.command, steps)
+    }
+
+    private fun gradleModules(gradleRoot: File): List<Module> =
+        gradleRoot
+            .walkTopDown()
+            .maxDepth(MAX_MODULE_DEPTH)
+            .onEnter { it.name !in SKIPPED_DIRS && !(it.name.startsWith(".") && it != gradleRoot) }
+            .filter { it.name == "build.gradle.kts" || it.name == "build.gradle" }
+            .map { build ->
+                val dir = build.parentFile
+                val path = if (dir == gradleRoot) "" else ":" + dir.relativeTo(gradleRoot).path.replace(File.separatorChar, ':')
+                val text = build.readText()
+                Module(dir, path, ANDROID.containsMatchIn(text), text)
+            }.toList()
+
+    private fun isTestPath(path: String): Boolean = path.contains("/src/test") || path.startsWith("src/test") || TEST_SOURCE_SET.containsMatchIn(path)
+
+    private fun namesOf(path: String): List<String> {
+        val file = File(root, path)
+        val base = path.substringAfterLast('/').substringBeforeLast('.')
+        val declared = if (file.isFile) SourceOutline.topLevelNames(path, file.readLines()) else emptyList()
+        return (listOf(base) + declared).filter { it.length > 2 && it.matches(IDENTIFIER) }
+    }
+
+    private fun testsMentioning(
+        module: Module,
+        names: List<String>,
+    ): List<String> {
+        val dirs = module.dir.resolve("src").listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("test") }.map { it.relativeTo(root).path }
+        if (dirs.isEmpty()) return emptyList()
+        val found = run(listOf("rg", "--files-with-matches", "--word-regexp", "--sort", "path") + names.take(60).flatMap { listOf("-e", it) } + listOf("--") + dirs)
+        return found.lineSequence().filter { it.isNotBlank() }.flatMap { testClassesIn(it.trim()) }.distinct().toList()
+    }
+
+    private fun testClassesIn(path: String): List<String> {
+        val file = File(root, path).takeIf { it.isFile } ?: return emptyList()
+        val lines = file.readLines()
+        if (lines.none { it.trimStart().startsWith("@Test") || it.trimStart().startsWith("@ParameterizedTest") }) return emptyList()
+        val base = file.nameWithoutExtension
+        val names = SourceOutline.topLevelNames(path, lines)
+        return if (base in names) listOf(base) else names.filter { it.contains("Test") }.take(3)
+    }
+
+    private fun namesMatch(
+        testClass: String,
+        files: List<String>,
+    ): Boolean = files.any { testClass.startsWith(it.substringAfterLast('/').substringBeforeLast('.')) }
+
+    /** True when an existing declaration that other modules can see was removed or rewritten. */
+    private fun changesDeclarations(files: List<String>): Boolean =
+        run(listOf("git", "diff", "-U0", base, "--") + files).lineSequence().any { VISIBLE_DECLARATION_REMOVED.containsMatchIn(it) }
+
+    // ---- other build tools -----------------------------------------------------------------------------------------
+
+    private fun cargoPlan(changed: List<String>): Plan? {
+        val rust = changed.filter { it.endsWith(".rs") || it.endsWith("Cargo.toml") }
+        if (rust.isEmpty()) return null
+        val manifests = rust.mapNotNull { nearest(it, "Cargo.toml") }.distinct()
+        if (manifests.isEmpty()) return null
+        return Plan("", manifests.take(4).mapIndexed { i, manifest -> Step((if (i == 0) "" else "&& ") + "cargo test --quiet --manifest-path ${manifest.relativeTo(root).path}") })
+    }
+
+    private fun pythonPlan(changed: List<String>): Plan? {
+        if (changed.none { it.endsWith(".py") }) return null
+        val tests = run(listOf("rg", "--files", "--sort", "path", "-g", "test_*.py", "-g", "*_test.py")).lines().filter { it.isNotBlank() }
+        if (tests.isEmpty()) return null
+        val names = changed.filter { it.endsWith(".py") }.map { it.substringAfterLast('/').removeSuffix(".py") }.filter { it.length > 2 }
+        val related = tests.filter { test -> test in changed || File(root, test).readText().let { text -> names.any { text.contains(it) } } }
+        return Plan("python3 -m pytest -q", listOf(Step((related.ifEmpty { tests }).take(MAX_TEST_CLASSES).joinToString(" ") { "'$it'" })))
+    }
+
+    private fun goPlan(changed: List<String>): Plan? {
+        if (!File(root, "go.mod").isFile) return null
+        val dirs = changed.filter { it.endsWith(".go") }.map { it.substringBeforeLast('/', ".") }.distinct()
+        return if (dirs.isEmpty()) null else Plan("go test", listOf(Step(dirs.joinToString(" ") { "./$it" })))
+    }
+
+    private fun nodePlan(changed: List<String>): Plan? {
+        val script = changed.firstOrNull { it.substringAfterLast('.') in NODE_FILES } ?: return null
+        val manifest = nearest(script, "package.json") ?: return null
+        val test = runCatching { JSONObject(manifest.readText()).optJSONObject("scripts")?.optString("test") }.getOrNull().orEmpty()
+        if (test.isBlank() || test.contains("no test specified") || !File(manifest.parentFile, "node_modules").isDirectory) return null
+        return Plan("npm test --silent", listOf(Step("--prefix ${manifest.parentFile.relativeTo(root).path.ifEmpty { "." }}")))
+    }
+
+    private fun nearest(
+        path: String,
+        name: String,
+    ): File? {
+        var dir: File? = File(root, path).parentFile
+        while (dir != null && dir.path.startsWith(root.path)) {
+            File(dir, name).takeIf { it.isFile }?.let { return it }
+            dir = dir.parentFile
+        }
+        return null
+    }
+
+    companion object {
+        private const val MAX_TEST_CLASSES = 30
+        private const val MAX_MODULE_DEPTH = 4
+        private val TEXT_ONLY = setOf("md", "txt", "png", "jpg", "svg", "webp", "pdf", "yml", "yaml", "lock")
+        private val NODE_FILES = setOf("ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte")
+        private val SKIPPED_DIRS = setOf("build", "src", "node_modules", "gradle", "buildSrc")
+        private val ANDROID = Regex("""com\.android\.(?:application|library)|android\.(?:application|library)|^\s*android\s*\{""", RegexOption.MULTILINE)
+        private val TEST_SOURCE_SET = Regex("""(?:^|/)src/\w*[tT]est\w*/""")
+        private val IDENTIFIER = Regex("""\w+""")
+        private val VISIBLE_DECLARATION_REMOVED =
+            Regex("""^-\s{0,8}(?!.*\bprivate\b)(?:@\S+\s+)*(?:(?:public|internal|protected|open|abstract|override|suspend|inline|data|sealed|enum|const|operator|static|final)\s+)*(?:fun|class|interface|object|val|var)\s""")
+    }
+}
