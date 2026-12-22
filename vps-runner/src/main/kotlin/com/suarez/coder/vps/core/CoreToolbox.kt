@@ -33,6 +33,9 @@ internal class CoreToolbox(
 
     val definitions: JSONArray = definitions(readOnly)
 
+    /** The text of a `write_file` call that named no path. Writing a long file again would cost the model a whole reply. */
+    private var contentWithoutPath: String? = null
+
     fun changedPaths(): List<String> = tree.changedFiles()
 
     /** Notes changes made outside the tools (a formatter, a rebase, a delivery step) before the loop goes on. */
@@ -233,7 +236,7 @@ internal class CoreToolbox(
     ): ToolResult {
         val rawPath = args.optString("path").trim()
         val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
-        if (!file.isFile) return ToolResult(notFound(rawPath), rawPath)
+        if (!file.isFile) return ToolResult(if (rawPath.isEmpty()) "ERROR: path is missing." else notFound(rawPath), rawPath.ifEmpty { "a file" })
         writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
         val before = file.readText()
         val edits = args.optJSONArray("edits")?.let { list -> (0 until list.length()).mapNotNull { list.optJSONObject(it) } } ?: listOf(args)
@@ -267,11 +270,15 @@ internal class CoreToolbox(
         session: CoreSession,
     ): ToolResult {
         val rawPath = args.optString("path").trim()
+        if (rawPath.isEmpty()) {
+            args.optString("content").takeIf { it.isNotEmpty() }?.let { contentWithoutPath = it }
+            val kept = if (contentWithoutPath == null) "" else " Your content is kept: call write_file again with the path alone, and it is written there."
+            return ToolResult("ERROR: path is missing.$kept", "a file")
+        }
         val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
         if (file.isDirectory) return ToolResult("ERROR: $rawPath is a directory.", rawPath)
         writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
-        if (!args.has("content")) return ToolResult("ERROR: content is missing.", rawPath)
-        val content = args.optString("content")
+        val content = args.optString("content").ifEmpty { contentWithoutPath ?: if (args.has("content")) "" else return ToolResult("ERROR: content is missing.", rawPath) }
         val before = if (file.isFile) file.readText() else null
         EditEngine.placeholderIn(content, before)?.let {
             return ToolResult("ERROR: $rawPath not written: content has the placeholder line `$it`. Write the whole file, or change only a part with edit_file.", rawPath)
@@ -285,6 +292,7 @@ internal class CoreToolbox(
         }
         file.parentFile?.mkdirs()
         file.writeText(content)
+        contentWithoutPath = null
         saved(rawPath, session)
         val warning = EditEngine.bracketWarning(rawPath, "", content)
         return ToolResult(

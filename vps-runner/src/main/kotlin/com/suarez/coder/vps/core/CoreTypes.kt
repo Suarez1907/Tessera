@@ -11,6 +11,12 @@ internal data class CoreToolCall(
     val args: JSONObject,
 )
 
+/** A tool call of the current turn with the text the model got back. */
+internal data class CoreToolResult(
+    val call: CoreToolCall,
+    val text: String,
+)
+
 /** One model reply with its usage. [truncated] is true when the reply was cut at the output cap. */
 internal data class CoreReply(
     val text: String,
@@ -133,6 +139,15 @@ internal class CoreSession(
     var countedMessages = 0
     var lastSummary = ""
     var finishRejections = 0
+
+    /** What the tools answered in the current turn, for [CoreLayer.afterTurn]. */
+    var turnResults: List<CoreToolResult> = emptyList()
+
+    /** How often old tool output in this conversation was shortened. */
+    var compactions = 0
+
+    /** The turn in which a layer last told the model to change its ways, so that two layers do not do so at once. */
+    var advisedAtTurn = 0
 
     /** How often [CoreLoop.run] started on this conversation: once for the work, once more each time a gate sent it back. */
     var passes = 0

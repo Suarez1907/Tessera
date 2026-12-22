@@ -30,6 +30,12 @@ object LlmRequestParams {
     /** Models that reject the `temperature` field (reasoning families). Checked in addition to the preset flag. */
     private val TEMPERATURE_REJECTING_REGEX = Regex("""^(?:grok-4|o[134](?:[-.:]|$)|gpt-5)""")
 
+    /**
+     * Open-weight families whose makers publish the sampling a checkpoint was tuned for, near temperature 1. Their servers apply
+     * it when a request leaves `temperature` out. At 0.2 these models repeat themselves: Qwen4-35B-A3B sent the same search 30 times.
+     */
+    private val VENDOR_SAMPLING_REGEX = Regex("""^(?:qwen|qwq|deepseek|kimi|moonshot|glm|minimax|gpt-oss|gemma|nemotron|minicpm|mimo|step-)""")
+
     /** 400 body markers that mean the VALUE of a parameter is invalid (the parameter itself is accepted). */
     private val INVALID_VALUE_MARKERS =
         listOf("unsupported value", "invalid value", "invalid_value", "not one of", "must be one of", "supported values are")
@@ -68,8 +74,12 @@ object LlmRequestParams {
     /** True when the model is known to reject `temperature` (grok-4*, o1/o3/o4, gpt-5*) regardless of the preset. */
     fun rejectsTemperature(model: String): Boolean = TEMPERATURE_REJECTING_REGEX.containsMatchIn(bareModel(model))
 
+    /** True when the model runs best with the sampling its server sets by itself. Bedrock ids carry the maker before a dot. */
+    fun usesVendorSampling(model: String): Boolean =
+        bareModel(model).let { bare -> VENDOR_SAMPLING_REGEX.containsMatchIn(bare) || VENDOR_SAMPLING_REGEX.containsMatchIn(bare.substringAfter('.')) }
+
     /**
-     * Temperature for [role], or null when the model must not receive one.
+     * Temperature for [role], or null when the model must not receive one or its server knows a better one.
      * Worker uses 0.2; planner/architect use 0.3; other roles keep 0.2.
      */
     fun temperatureFor(
@@ -77,7 +87,7 @@ object LlmRequestParams {
         model: String,
     ): Double? {
         val preset = ModelPresetRegistry.resolve(model)
-        if (!preset.supportsTemperature || rejectsTemperature(model)) return null
+        if (!preset.supportsTemperature || rejectsTemperature(model) || usesVendorSampling(model)) return null
         return when (role.trim().lowercase(Locale.ROOT)) {
             "planner", "architect" -> TEMPERATURE_PLANNER
             else -> TEMPERATURE_WORKER

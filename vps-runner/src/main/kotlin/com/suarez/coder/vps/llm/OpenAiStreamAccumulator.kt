@@ -7,7 +7,7 @@ import java.util.TreeMap
 /**
  * Rebuilds one OpenAI chat-completions answer from its SSE chunks (`choices[0].delta`).
  * [toChatCompletion] returns the same JSON shape a non-streaming response has, so the caller's parser does not change:
- * content and reasoning_content are joined, tool-call argument deltas are joined by their `index`, and usage comes
+ * content and reasoning are joined, tool-call argument deltas are joined by their `index`, and usage comes
  * from the final chunk that carries it (`stream_options.include_usage`).
  */
 class OpenAiStreamAccumulator {
@@ -34,7 +34,7 @@ class OpenAiStreamAccumulator {
         nonNullString(choice, "finish_reason")?.takeIf { it.isNotBlank() }?.let { finishReason = it }
         val delta = choice.optJSONObject("delta") ?: return
         nonNullString(delta, "content")?.let { content.append(it) }
-        nonNullString(delta, "reasoning_content")?.let { reasoning.append(it) }
+        ReasoningField.textOf(delta)?.let { reasoning.append(it) }
         val arr = delta.optJSONArray("tool_calls") ?: return
         for (i in 0 until arr.length()) {
             val entry = arr.optJSONObject(i) ?: continue
@@ -50,7 +50,7 @@ class OpenAiStreamAccumulator {
     fun toChatCompletion(): JSONObject {
         val message = JSONObject().put("role", "assistant")
         message.put("content", if (content.isEmpty() && calls.isNotEmpty()) JSONObject.NULL else content.toString())
-        if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
+        if (reasoning.isNotEmpty()) message.put(ReasoningField.STORED, reasoning.toString())
         if (calls.isNotEmpty()) {
             val arr = JSONArray()
             calls.values.forEachIndexed { i, c ->

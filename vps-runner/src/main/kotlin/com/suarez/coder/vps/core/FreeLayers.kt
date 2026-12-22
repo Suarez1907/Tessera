@@ -127,28 +127,37 @@ internal class LandingLayer(
 }
 
 /**
- * Reminds a model that looks up one thing per reply that a reply can hold several calls. Every reply sends the whole
- * conversation again, so ten lookups in three replies are faster and cheaper than in ten.
+ * Reminds a model that looks up or edits one thing per reply that a reply can hold several calls. Every reply sends the
+ * whole conversation again, so ten lookups in three replies are faster and cheaper than in ten.
  */
 internal class BatchLayer : CoreLayer {
     override val id = "batch"
     override val cost = LayerCost.FREE
-    private var streak = 0
+    private var lookups = 0
+    private var edits = 0
     private var notes = 0
 
     override suspend fun afterTurn(session: CoreSession): String {
-        val calls = session.messages.lastOrNull { it.optString("role") == "assistant" }?.optJSONArray("tool_calls")
-        val lookup = calls?.length() == 1 && calls.optJSONObject(0)?.optJSONObject("function")?.optString("name") in LOOKUPS
-        streak = if (lookup) streak + 1 else 0
-        if (streak < MIN_STREAK || notes >= MAX_NOTES) return ""
-        streak = 0
+        val only = session.turnResults.singleOrNull()
+        lookups = if (only?.call?.name in LOOKUPS) lookups + 1 else 0
+        edits = if (only?.call?.name == "edit_file" && !only.text.startsWith("ERROR")) edits + 1 else 0
+        if (notes >= MAX_NOTES || session.advisedAtTurn == session.turns) return ""
+        val note =
+            when {
+                lookups >= MIN_LOOKUPS -> "Your last $lookups replies looked up one thing each. Name everything you still need to see and put those calls into one reply."
+                edits >= MIN_EDITS -> "Your last $edits replies made one edit each. Send all the edits you already know in one reply; they are applied in order, also within one file."
+                else -> return ""
+            }
+        lookups = 0
+        edits = 0
         notes++
-        return "Your last $MIN_STREAK replies looked up one thing each. Name everything you still need to see and put those calls into one reply."
+        return note
     }
 
     companion object {
-        private const val MIN_STREAK = 4
-        private const val MAX_NOTES = 3
+        private const val MIN_LOOKUPS = 4
+        private const val MIN_EDITS = 3
+        private const val MAX_NOTES = 4
         private val LOOKUPS = setOf("read_file", "rg_search")
     }
 }

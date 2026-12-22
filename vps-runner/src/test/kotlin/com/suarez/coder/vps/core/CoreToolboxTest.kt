@@ -109,6 +109,18 @@ class CoreToolboxTest {
     }
 
     @Test
+    fun aFileWrittenWithoutAPathIsNotLost() {
+        val session = repo.session()
+        val text = "class Card\n"
+        val answer = repo.call(session, "write_file", "content" to text)
+        assertTrue(answer, answer.startsWith("ERROR: path is missing. Your content is kept"))
+        assertTrue(repo.call(session, "write_file", "path" to "ui/Card.kt").startsWith("OK: created ui/Card.kt"))
+        assertEquals(text, repo.read("ui/Card.kt"))
+        assertEquals("ERROR: content is missing.", repo.call(session, "write_file", "path" to "ui/Other.kt"))
+        assertEquals("ERROR: path is missing.", repo.call(session, "edit_file", "old_string" to "class Card", "new_string" to "class Tile"))
+    }
+
+    @Test
     fun severalEditsInOneCallAreAllOrNothing() {
         repo.write("a.txt", "one\ntwo\n")
         val session = repo.session()

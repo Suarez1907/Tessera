@@ -84,6 +84,7 @@ internal class CoreLoop(
         var accepted = false
         var failedEdit: String? = null
         val results = ArrayList<JSONObject>(reply.toolCalls.size)
+        val seen = ArrayList<CoreToolResult>(reply.toolCalls.size)
         for (raw in reply.toolCalls) {
             val call = ToolCallNormalizer.normalize(raw)
             host.checkpoint()
@@ -112,6 +113,7 @@ internal class CoreLoop(
                     }
                 }
             emitToolResult(session, call, text, startedNs)
+            seen += CoreToolResult(call, text)
             results +=
                 JSONObject()
                     .put("role", "tool")
@@ -119,6 +121,7 @@ internal class CoreLoop(
                     .put("name", raw.name)
                     .put("content", text)
         }
+        session.turnResults = seen
         if (!accepted) {
             val notes = layers.map { layer -> guarded(session, layer, "") { layer.afterTurn(session) } }.filter { it.isNotBlank() }
             if (notes.isNotEmpty()) {

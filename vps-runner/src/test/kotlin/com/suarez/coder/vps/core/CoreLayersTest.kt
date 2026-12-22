@@ -152,13 +152,33 @@ class CoreLayersTest {
             val session = repo.session()
 
             suspend fun turn(vararg tools: String): Boolean {
-                val calls = JSONArray(tools.map { JSONObject().put("function", JSONObject().put("name", it)) })
-                session.messages += JSONObject().put("role", "assistant").put("tool_calls", calls)
+                session.turns++
+                session.turnResults = tools.map { CoreToolResult(CoreToolCall("c", it, JSONObject()), "OK: done") }
                 return layer.afterTurn(session).isNotEmpty()
             }
             assertEquals(listOf(false, false, false, true, false), (1..5).map { turn("read_file") })
             assertEquals("two calls in one reply are what it asks for", listOf(false, false, false, false), listOf(turn("rg_search"), turn("rg_search", "read_file"), turn("read_file"), turn("edit_file")))
+            session.advisedAtTurn = session.turns + 4
+            assertEquals("another layer spoke in that turn", listOf(false, false, false, false, true), (1..5).map { turn("rg_search") })
             assertEquals("it does not nag", 2, (1..20).count { turn("rg_search") })
+        }
+
+    @Test
+    fun batchAsksForAllKnownEditsInOneReply() =
+        runBlocking {
+            val layer = BatchLayer()
+            val session = repo.session()
+
+            suspend fun turn(vararg results: String): String {
+                session.turns++
+                session.turnResults = results.map { CoreToolResult(CoreToolCall("c", "edit_file", JSONObject()), it) }
+                return layer.afterTurn(session)
+            }
+            assertEquals("", turn("OK: edited A.kt"))
+            assertEquals("", turn("OK: edited A.kt"))
+            assertTrue(turn("OK: edited A.kt").contains("Your last 3 replies made one edit each"))
+            assertEquals("a failed edit is alone for a reason", "", listOf("OK: edited", "OK: edited", "ERROR: not changed").map { turn(it) }.last())
+            assertEquals("", listOf("OK: edited", "OK: edited").map { turn(it) }.last() + turn("OK: edited", "OK: edited"))
         }
 
     @Test

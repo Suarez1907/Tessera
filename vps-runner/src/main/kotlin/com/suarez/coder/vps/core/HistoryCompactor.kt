@@ -35,6 +35,7 @@ internal class HistoryCompactor(
         // The next run waits until the history grew by a useful amount, even when little could be removed now.
         nextTrigger = maxOf(triggerTokens, after + triggerTokens / 3)
         if (savedChars <= 0L) return false
+        session.compactions++
         session.contextTokens = after
         session.countedMessages = session.messages.size
         session.addUserMessage(stateNote(session))

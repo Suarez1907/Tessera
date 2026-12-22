@@ -64,8 +64,19 @@ class LlmRequestParamsTest {
     // ---- B7: temperature per model and role ----
 
     @Test
+    fun openWeightModelsKeepTheSamplingOfTheirServer() {
+        for (model in listOf("Qwen4-35B-A3B", "deepseek/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash-1017", "Kimi-K2.7-Code", "zai.glm-4.7-flash", "openai.gpt-oss-120b-1:0", "qwen.qwen3-coder-next")) {
+            assertTrue(model, LlmRequestParams.usesVendorSampling(model))
+            assertNull(model, LlmRequestParams.temperatureFor("worker", model))
+            assertNull(model, LlmRequestParams.temperatureFor("architect", model))
+        }
+        assertFalse(LlmRequestParams.usesVendorSampling("us.amazon.ergo-1.0"))
+        assertFalse(LlmRequestParams.usesVendorSampling("us.amazon.nova-2-lite-v1:0"))
+    }
+
+    @Test
     fun temperatureIsWorker02AndPlannerArchitect03() {
-        val model = "deepseek/deepseek-v4.1-flash"
+        val model = "mistral-large-4"
         assertEquals(0.2, LlmRequestParams.temperatureFor("worker", model)!!, 0.0)
         assertEquals(0.3, LlmRequestParams.temperatureFor("planner", model)!!, 0.0)
         assertEquals(0.3, LlmRequestParams.temperatureFor("architect", model)!!, 0.0)

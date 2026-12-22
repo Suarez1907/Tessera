@@ -154,8 +154,10 @@ class CoreHarnessJobTest {
     private fun response(
         vararg calls: JSONObject,
         text: String = "",
+        reasoning: String? = null,
     ): JSONObject {
         val message = JSONObject().put("role", "assistant").put("content", text)
+        reasoning?.let { message.put("reasoning", it) }
         if (calls.isNotEmpty()) message.put("tool_calls", JSONArray(calls.toList()))
         return JSONObject()
             .put("choices", JSONArray().put(JSONObject().put("message", message).put("finish_reason", if (calls.isEmpty()) "stop" else "tool_calls")))
@@ -168,11 +170,12 @@ class CoreHarnessJobTest {
     private fun reply(
         vararg calls: JSONObject,
         text: String = "",
+        reasoning: String? = null,
         before: () -> Unit = {},
     ) {
         replies += {
             before()
-            response(*calls, text = text)
+            response(*calls, text = text, reasoning = reasoning)
         }
     }
 
@@ -245,7 +248,11 @@ class CoreHarnessJobTest {
 
     @Test
     fun aReplayJobIsWorkedOnAndScoredAndNothingLeavesTheMachine() {
-        reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"), call("run_shell", "command" to "./gradlew test 2>&1 | tail -5"))
+        reply(
+            call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"),
+            call("run_shell", "command" to "./gradlew test 2>&1 | tail -5"),
+            reasoning = "The greeting must live in Hello.kt.",
+        )
         reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "./gradlew test 2>&1 | tail -5"))
         reply(call("finish", "summary" to "hello() now greets the world."))
         reply(text = NOTHING_MISSING)
@@ -272,6 +279,10 @@ class CoreHarnessJobTest {
             assertEquals(requests[0].getJSONArray("tools").toString(), requests[i].getJSONArray("tools").toString())
         }
         assertEquals(16_384, requests[0].optInt("max_tokens", requests[0].optInt("max_completion_tokens")))
+        // The model reads its own thoughts of the earlier turns, thinks long, and samples as its maker advises.
+        assertEquals("The greeting must live in Hello.kt.", requests[2].getJSONArray("messages").getJSONObject(2).getString("reasoning_content"))
+        assertEquals("high", requests[0].getString("reasoning_effort"))
+        assertFalse(requests[0].has("temperature"))
 
         assertEquals("the job statistics count the core's tools too", 5, job.payloads("benchmark_summary").single().getInt("totalSteps"))
         assertTrue(job.payloads("job_summary").single().toString().contains("\"tool\":\"edit_file\""))
@@ -290,7 +301,7 @@ class CoreHarnessJobTest {
         assertTrue(messages(requests[1]).last(), messages(requests[1]).last().contains("greets() FAILED"))
         assertTrue(pushed("src/main/kotlin/demo/Hello.kt").orEmpty().contains("hello world"))
         assertEquals("https://github.com/Suarez1907/Tessera/pull/9", JSONObject(job.events.last().data).getString("prUrl"))
-        assertEquals(listOf("landing", "batch", "contract", "verify", "tests_first", "review", "stuck", "checkpoint"), layersOf(job))
+        assertEquals(listOf("landing", "loop", "batch", "contract", "verify", "tests_first", "review", "stuck", "checkpoint"), layersOf(job))
         val builds = File(workspaces, "gradle.log").readLines()
         assertTrue("the finish ran only the test that covers the change: $builds", ":test --tests *.HelloTest" in builds)
     }

@@ -107,6 +107,7 @@ import com.suarez.coder.vps.llm.BedrockConverseClient
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
+import com.suarez.coder.vps.llm.ReasoningField
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -4986,7 +4987,8 @@ class VpsWheelJobRunner(
                     WheelGearAndThinkingController.TurnEffortContext(
                         modelId = worker.model,
                         isSingleFilePatch = true,
-                        isVerifierBackpressure = gear == WheelGear.GEAR_3_ARCHITECT,
+                        // A cheap model makes up for its size by thinking longer, and its thinking costs next to nothing.
+                        isVerifierBackpressure = gear == WheelGear.GEAR_3_ARCHITECT || coreSwitches(worker).isOn("think", LayerCost.PAID),
                         repeatedErrorCount = failureStreak,
                         wheelNode = WheelNode.WORKER,
                     )
@@ -6899,7 +6901,9 @@ class VpsWheelJobRunner(
                     currentBinding.model,
                     isZeroMarginalCostEndpoint(currentBinding.baseUrl, currentBinding.model, currentBinding.provider),
                 )
-            for (m in OpenAiMessageSanitizer.sanitize(eligibleMessages)) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
+            for (m in OpenAiMessageSanitizer.sanitize(eligibleMessages)) {
+                msgArray.put(ReasoningField.forEndpoint(dropNullReasoningContent(JSONObject(m.toString())), currentBinding.baseUrl, currentBinding.model))
+            }
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
 
@@ -7612,7 +7616,7 @@ class VpsWheelJobRunner(
                     retryable = true,
                     emptyUsage = parseUsage(json.optJSONObject("usage")).takeIf { it.input > 0L || it.output > 0L },
                 )
-        dropNullReasoningContent(rawMsg)
+        ReasoningField.store(rawMsg)
         val content = rawMsg.opt("content")
         val rawText =
             when (content) {
