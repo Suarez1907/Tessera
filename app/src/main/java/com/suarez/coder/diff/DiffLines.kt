@@ -63,6 +63,12 @@ object DiffLines {
         return listOf(DiffFile(path, listOf(removed + added)))
     }
 
+    /** Unified diffs as git and the runner write them. Several changes of one file become one section. */
+    fun fromUnified(diffs: List<String>): List<DiffFile> =
+        diffs.flatMap { UnifiedDiff.parse(it) }.groupBy { it.path }.map { (path, changes) ->
+            DiffFile(path, changes.flatMap { it.hunks }.map { hunk -> hunk.map { DiffLine(it.kind, it.oldNo, it.newNo, it.text) } })
+        }
+
     /** Plain unified-style text for copying. */
     fun toText(files: List<DiffFile>): String = buildString {
         files.forEach { f ->

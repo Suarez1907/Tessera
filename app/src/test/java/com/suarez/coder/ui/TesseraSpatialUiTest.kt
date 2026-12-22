@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.suarez.coder.wheel.ThinkingEffort
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.ui.components.TesseraFacetSwitch
 import com.suarez.coder.ui.components.TesseraFrostedFloatingDock
@@ -266,7 +267,9 @@ class TesseraSpatialUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("7 Günlük Maliyet & Önbellek").performScrollTo().assertIsDisplayed()
 
-        // 3. ChatScreen Otonom Sinir Ağı Akışı + Live Status Pill
+        // 3. ChatScreen Otonom Sinir Ağı Akışı + Live Status Pill, once the wheel has something to tell
+        vm.agent.wheelController.recordEffort(ThinkingEffort.LOW)
+        vm.agent.notifyWheelTelemetry()
         compose.runOnIdle { stage.intValue = 2 }
         compose.waitForIdle()
         compose.onNodeWithText("Otonom Sinir Ağı Akışı").assertIsDisplayed()

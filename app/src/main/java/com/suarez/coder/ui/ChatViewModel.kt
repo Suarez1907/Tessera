@@ -778,6 +778,12 @@ class ChatViewModel(
     var wheelTelemetryFromVps by mutableStateOf(false)
         private set
 
+    /** The cards about plan and wheel belong to the loop that runs on the phone. Elsewhere they would only show zeros. */
+    internal val showsPlanCards: Boolean
+        get() =
+            activePlan != null ||
+                (!wheelTelemetryFromVps && wheelTelemetry.run { parallelWorkerCount > 1 || effortLowCount + effortMediumCount + highCombinedCount > 0 })
+
     /** Aktif/son VPS işinin `job_summary` olayından gelen yapılandırılmış Türkçe başarısızlık özeti. */
     var lastVpsFailureSummary by mutableStateOf<VpsFailureSummary?>(null)
         internal set

@@ -1,0 +1,83 @@
+package com.suarez.coder.ui.chat
+
+import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.WorkStep
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WorkStoryTest {
+    private fun step(
+        tool: String,
+        target: String,
+        state: WorkStep.State = WorkStep.State.DONE,
+        added: Int = 0,
+        removed: Int = 0,
+        detail: String? = null,
+    ) = WorkStep(1, tool, target, state, added, removed).let { ChatMessage.Notice(it.title(), detail, step = it) }
+
+    @Test
+    fun looksInARowAreOneLineAndSoAreEditsOfOneFile() {
+        val story =
+            storyOf(
+                listOf(
+                    ChatMessage.Assistant("Önce koda bakıyorum."),
+                    step("read_file", "a.py"),
+                    step("rg_search", "Depo"),
+                    step("read_file", "a.py"),
+                    step("read_file", "b.py"),
+                    step("edit_file", "a.py", added = 3, removed = 1, detail = "@@ -1 +1 @@\n-x\n+y"),
+                    step("edit_file", "a.py", WorkStep.State.FAILED, detail = "old_string not found"),
+                    step("edit_file", "a.py", added = 2, detail = "@@ -9 +9 @@\n+z"),
+                    step("edit_file", "b.py", added = 1, detail = "@@ -1 +1 @@\n+q"),
+                    step("run_shell", "pytest -q", detail = "exit=0 time=1.4s\n....\n15 passed in 0.32s"),
+                ),
+            )!!
+
+        assertEquals(9, story.steps)
+        assertEquals(2, story.changedFiles)
+        val (words, look, editA, editB, command) = story.lines
+        assertEquals("Önce koda bakıyorum.", (words as StoryLine.Words).text)
+        assertEquals(listOf("a.py", "b.py"), (look as StoryLine.Look).files)
+        assertEquals(listOf("Depo"), look.searches)
+        assertEquals(5 to 1, (editA as StoryLine.Edit).let { it.added to it.removed })
+        assertEquals(2, editA.diffs.size)
+        assertNull("the last edit went in", editA.error)
+        assertEquals("b.py", (editB as StoryLine.Edit).path)
+        assertEquals("15 passed in 0.32s", (command as StoryLine.Command).verdict)
+    }
+
+    @Test
+    fun theChecksOfTheJobAreToldButNotCounted() {
+        val story = storyOf(listOf(step("run_shell", "ls"), step(WorkStep.GAP, "README eksik", WorkStep.State.FAILED), step(WorkStep.CHECK, "pytest -q")))!!
+        assertEquals(1, story.steps)
+        assertEquals("README eksik", (story.lines[1] as StoryLine.Gap).text)
+        assertTrue(story.lines[2] is StoryLine.Check)
+    }
+
+    @Test
+    fun aTurnWithoutStepsIsNoStory() {
+        assertNull(storyOf(listOf(ChatMessage.Assistant("Merhaba!"), ChatMessage.Notice("PR açıldı"))))
+        assertNull(storyOf(emptyList()))
+    }
+
+    @Test
+    fun theVerdictIsFoundInTheOutputOfManyTools() {
+        fun verdict(output: String) = StoryLine.Command(WorkStep(1, "run_shell", "x"), output).verdict
+        assertEquals("BUILD SUCCESSFUL in 12s", verdict("> Task :test\n\nBUILD SUCCESSFUL in 12s\n5 actionable tasks: 5 executed"))
+        assertEquals("2 failed, 13 passed in 0.40s", verdict("...F\n=========== 2 failed, 13 passed in 0.40s ===========\n"))
+        assertEquals("Tests:       1 failed, 4 passed, 5 total", verdict("Tests:       1 failed, 4 passed, 5 total\nTime: 2 s"))
+        assertEquals("test result: ok. 7 passed; 0 failed; 0 ignored", verdict("running 7 tests\ntest result: ok. 7 passed; 0 failed; 0 ignored"))
+        assertEquals("ok  \tgithub.com/x/y\t0.312s", verdict("ok  \tgithub.com/x/y\t0.312s"))
+        assertNull(verdict("exit=0 time=0.1s\na.py\nb.py"))
+        assertNull(verdict(""))
+    }
+
+    @Test
+    fun thePhaseSaysWhatHappensNow() {
+        assertEquals("Test ediyor", phaseOf(WorkStep(1, "run_shell", "./gradlew :app:testDebugUnitTest")))
+        assertEquals("Komut çalıştırıyor", phaseOf(WorkStep(1, "run_shell", "git log -3")))
+        assertEquals("Kod yazıyor", phaseOf(WorkStep(1, "write_file", "a.py")))
+    }
+}

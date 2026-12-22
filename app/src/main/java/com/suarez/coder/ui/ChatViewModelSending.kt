@@ -1329,11 +1329,14 @@ internal fun ChatViewModel.upsertVpsUsageRecord(
                 ),
             actualUsd = if (snap.hasEstimatedUsd) snap.estimatedUsd else null,
             label = "VPS Persistent",
+            elapsedMs = snap.effectiveElapsedMs,
         )
     return synchronized(work) {
-        if (existingIndex in work.indices && (work[existingIndex] as? ChatMessage.UsageRecord)?.role == "vps") {
-            work[existingIndex] = record
-            existingIndex
+        // A message before the record can be gone by now (JobTranscript.takeBack), so it may stand a little earlier.
+        val at = (existingIndex downTo existingIndex - 2).firstOrNull { (work.getOrNull(it) as? ChatMessage.UsageRecord)?.role == "vps" }
+        if (existingIndex >= 0 && at != null) {
+            work[at] = record
+            at
         } else {
             work += record
             work.lastIndex

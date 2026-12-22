@@ -350,6 +350,21 @@ class GitHub(private val token: () -> String) {
             return if (name == "gradlew" || name.endsWith(".sh") || name.endsWith(".bash")) "100755" else "100644"
         }
 
+        /** Skipped and neutral checks count as passed, as GitHub counts them. */
+        internal fun stateOfChecks(checks: JSONArray): PullRequestState {
+            val all = (0 until checks.length()).map { checks.getJSONObject(it) }
+            val (done, open) = all.partition { it.optString("status") == "completed" }
+            val failing = done.filter { it.optString("conclusion") !in setOf("success", "skipped", "neutral") }.map { it.optString("name") }
+            val ci =
+                when {
+                    failing.isNotEmpty() -> "FAILED"
+                    open.isNotEmpty() -> "PENDING"
+                    done.isNotEmpty() -> "GREEN"
+                    else -> ""
+                }
+            return PullRequestState(merged = false, ci = ci, failing = failing)
+        }
+
         /** API root; end-to-end tests point it at a fake GitHub. */
         @Volatile var API = "https://api.github.com"
         const val GRAPHQL_BATCH = 40
@@ -757,6 +772,22 @@ class GitHub(private val token: () -> String) {
         val r = call("GET", "/repos/$repo/pulls/$number")
         if (r.code !in 200..299) throw ToolException("GitHub -> ${r.code}: ${r.body.take(300)}")
         return runCatching { JSONObject(r.body).getJSONObject("head").optString("ref") }.getOrNull()?.ifBlank { null }
+    }
+
+    /** [ci] is GREEN, FAILED or PENDING, or empty when no check has shown up. */
+    data class PullRequestState(
+        val merged: Boolean,
+        val ci: String,
+        val failing: List<String>,
+    )
+
+    /** How a pull request stands right now: whether it is merged, and the checks on its newest commit. Null when GitHub does not say. */
+    suspend fun pullRequestState(repo: String, number: Int): PullRequestState? {
+        val pr = call("GET", "/repos/$repo/pulls/$number").takeIf { it.code in 200..299 }?.let { JSONObject(it.body) } ?: return null
+        if (pr.optBoolean("merged")) return PullRequestState(merged = true, ci = "", failing = emptyList())
+        val sha = pr.optJSONObject("head")?.optString("sha").orEmpty()
+        val checks = call("GET", "/repos/$repo/commits/$sha/check-runs?per_page=100").takeIf { it.code in 200..299 }?.let { JSONObject(it.body).optJSONArray("check_runs") }
+        return stateOfChecks(checks ?: JSONArray())
     }
 
     /** P35b: every changed file name of a pull request, all pages (read-only). */

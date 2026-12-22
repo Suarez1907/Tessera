@@ -112,6 +112,8 @@ sealed class ChatMessage {
         val at: Long = System.currentTimeMillis(),
         /** Cost reported by the API itself (OpenRouter usage.cost); replaces the price-table estimate. */
         val actualUsd: Double? = null,
+        /** How long the work took, on a record that stands for a whole job. */
+        val elapsedMs: Long = 0,
     ) : ChatMessage()
 
     /** Everything model-visible before this marker is sent compacted; everything after it in full (append-only). */
@@ -330,6 +332,7 @@ object MessageJson {
                     .put("disc", m.discount)
                     .put("at", m.at)
                     .also { j -> m.actualUsd?.let { j.put("usd", it) } }
+                    .also { j -> if (m.elapsedMs > 0) j.put("ms", m.elapsedMs) }
             }
 
             is ChatMessage.CompactMark -> {
@@ -421,6 +424,7 @@ object MessageJson {
                     o.optDouble("disc", 1.0),
                     o.optLong("at", 0L),
                     if (o.has("usd")) o.optDouble("usd") else null,
+                    o.optLong("ms"),
                 )
             }
 

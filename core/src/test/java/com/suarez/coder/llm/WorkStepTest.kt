@@ -43,6 +43,13 @@ class WorkStepTest {
     }
 
     @Test
+    fun theTimeOfAJobIsSavedWithItsCost() {
+        val job = ChatMessage.UsageRecord(model = "m", role = "vps", usage = Usage(10, 2), actualUsd = 0.06, elapsedMs = 49_000)
+        assertEquals(49_000L, (saved(job) as ChatMessage.UsageRecord).elapsedMs)
+        assertEquals(0L, (saved(job.copy(elapsedMs = 0)) as ChatMessage.UsageRecord).elapsedMs)
+    }
+
+    @Test
     fun chatsOfOlderVersionsStillOpen() {
         val answer = MessageJson.decode(JSONObject("""{"t":"assistant","text":"Selam","model":"m","calls":[]}""")) as ChatMessage.Assistant
         val notice = MessageJson.decode(JSONObject("""{"t":"notice","text":"Adım 1","err":false}""")) as ChatMessage.Notice
