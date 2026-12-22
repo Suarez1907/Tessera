@@ -23,9 +23,11 @@ import org.json.JSONArray
 import com.suarez.coder.vps.VpsJobDetail
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.URLEncoder
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -194,6 +196,8 @@ class PersistentVpsRunnerClient(
         val message: String,
         /** What was said before it, oldest first, for a runner that does not remember this chat. */
         val history: List<Turn> = emptyList(),
+        /** Files of the pictures attached to the message, as [com.suarez.coder.media.ImagePrep] wrote them. */
+        val images: List<String> = emptyList(),
     ) {
         data class Turn(
             val fromUser: Boolean,
@@ -205,6 +209,7 @@ class PersistentVpsRunnerClient(
                 .put("id", id)
                 .put("message", message)
                 .put("history", JSONArray(history.map { JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("text", it.text) }))
+                .apply { if (images.isNotEmpty()) put("images", picturesJson(images)) }
     }
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -583,7 +588,7 @@ class PersistentVpsRunnerClient(
         val client =
             http
                 .newBuilder()
-                .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .callTimeout(CREATE_TIMEOUT_MS + uploadMs(req.conversation?.images.orEmpty()), TimeUnit.MILLISECONDS)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .build()
@@ -1070,22 +1075,25 @@ class PersistentVpsRunnerClient(
     suspend fun sendMessage(
         jobId: String,
         text: String,
+        images: List<String> = emptyList(),
     ): Boolean {
         if (cleanBaseUrl.isBlank() || text.isBlank()) return false
         return withContext(Dispatchers.IO) {
             val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
+            val body = JSONObject().put("text", text)
+            if (images.isNotEmpty()) body.put("images", picturesJson(images))
             val req =
                 Request
                     .Builder()
                     .url("$cleanBaseUrl/v2/jobs/$encodedId/messages")
                     .header("Accept", "application/json")
                     .withAuth()
-                    .post(JSONObject().put("text", text).toString().toRequestBody(JSON_MEDIA))
+                    .post(body.toString().toRequestBody(JSON_MEDIA))
                     .build()
             val client =
                 http
                     .newBuilder()
-                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .callTimeout(CONTROL_TIMEOUT_MS + uploadMs(images), TimeUnit.MILLISECONDS)
                     .followRedirects(false)
                     .followSslRedirects(false)
                     .build()
@@ -1648,6 +1656,21 @@ class PersistentVpsRunnerClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
+
+        /** A phone on a weak network still sends this much in a second. */
+        private const val SLOWEST_UPLOAD_BYTES = 40_000L
+
+        /** How much longer a request may take because of the pictures in it. */
+        private fun uploadMs(images: List<String>): Long = images.sumOf { File(it).length() } * 4 / 3 * 1_000L / SLOWEST_UPLOAD_BYTES
+
+        /** The pictures as the runner takes them. One whose file is gone is left out. */
+        private fun picturesJson(images: List<String>): JSONArray =
+            JSONArray(
+                images.map(::File).filter { it.isFile }.map { file ->
+                    val mime = if (file.extension.equals("png", ignoreCase = true)) "image/png" else "image/jpeg"
+                    JSONObject().put("mime", mime).put("data", Base64.getEncoder().encodeToString(file.readBytes()))
+                },
+            )
 
         /** `GET /v2/jobs?limit=N` varsayılanı (P6: tam kalıcı geçmiş; sunucu `limit=0` → tümü). */
         const val DEFAULT_JOBS_LIST_LIMIT = 100

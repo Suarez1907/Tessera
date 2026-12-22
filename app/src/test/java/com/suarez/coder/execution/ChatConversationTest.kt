@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ChatConversationTest {
     private val server = MockWebServer()
@@ -70,6 +71,31 @@ class ChatConversationTest {
         val message = server.takeRequest()
         assertEquals("/v2/jobs/job-old/messages", message.path)
         assertEquals("devam et", JSONObject(message.body.readUtf8()).getString("text"))
+    }
+
+    @Test
+    fun picturesGoAlong() {
+        val shot = File.createTempFile("shot", ".jpg").apply { writeBytes(byteArrayOf(-1, -40, 5)) }
+        val chat =
+            listOf(
+                ChatMessage.User("bu ne?", listOf("/old.jpg")),
+                ChatMessage.Assistant("Bir düğme."),
+                ChatMessage.User("bunu düzelt", listOf(shot.path, "/gone.jpg")),
+            )
+        val told = ChatConversation.of("c1", chat)!!
+        assertEquals("bu ne?\n[1 görsel ekliydi]", told.history.first().text)
+        answer(409, """{"ok":false,"jobId":"job-old","error":"busy"}""")
+        answer(200, """{"ok":true}""")
+
+        runBlocking { ChatConversation.start(client(), request.copy(conversation = told)) }
+
+        val images = listOf(server.takeRequest(), server.takeRequest()).map { JSONObject(it.body.readUtf8()) }.map { (it.optJSONObject("conversation") ?: it).getJSONArray("images") }
+        for (sent in images) {
+            assertEquals("a file that is gone is left out", 1, sent.length())
+            assertEquals("image/jpeg", sent.getJSONObject(0).getString("mime"))
+            assertEquals("/9gF", sent.getJSONObject(0).getString("data"))
+        }
+        shot.delete()
     }
 
     @Test

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
@@ -63,6 +64,7 @@ import com.suarez.coder.ui.MarkdownText
 import com.suarez.coder.ui.Mono
 import com.suarez.coder.ui.coder
 import com.suarez.coder.ui.motion.TesseraMotion
+import com.suarez.coder.ui.shortModel
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTypographyTokens
@@ -149,6 +151,7 @@ private fun StoryLineView(
         is StoryLine.Look -> LookLine(line, rail)
         is StoryLine.Edit -> EditLine(line, rail)
         is StoryLine.Command -> CommandLine(line, rail)
+        is StoryLine.Picture -> PictureLine(line, rail)
         is StoryLine.Check -> CheckLine(line, rail)
         is StoryLine.Gap -> StepRow(Icons.Outlined.Info, coder.cacheMid, plain("Bitirmeden önce eksik bulundu"), rail) { Remark(line.text) }
         is StoryLine.Note -> {
@@ -230,6 +233,23 @@ private fun CommandLine(
         verdict?.let { Remark(it, color = if (failed) coder.warn else goodColor()) }
         if (open) CodeBox(line.output.orEmpty().take(MAX_OUTPUT))
     }
+}
+
+@Composable
+private fun PictureLine(
+    line: StoryLine.Picture,
+    rail: Boolean,
+) {
+    var open by remember { mutableStateOf(false) }
+    val failed = line.step.state == WorkStep.State.FAILED
+    StepRow(
+        icon = Icons.Outlined.Image,
+        tint = if (failed) coder.warn else coder.muted,
+        title = plain(if (failed) "Görsel okunamadı" else "Görsel okundu"),
+        rail = rail,
+        onClick = { open = !open },
+        end = { if (line.step.target.isNotEmpty()) Quiet(shortModel(line.step.target)) },
+    ) { if (failed || open) Remark(line.words, color = if (failed) coder.warn else coder.muted, maxLines = 200) }
 }
 
 @Composable

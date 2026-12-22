@@ -902,22 +902,10 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
     }
 
     /** True when [ref] can read screenshots. */
-    fun supportsVision(ref: ModelRef) = when (ref.provider) {
-        Provider.GEMINI -> true
-        Provider.DEEPSEEK -> false
-        Provider.OPENROUTER -> openRouterModels()[ref.model]?.vision == true
-        Provider.ANTHROPIC -> true
-        Provider.QWEN -> ref.model.contains("vl", ignoreCase = true)
-        Provider.NVIDIA_NIM -> ref.model.contains("vision", ignoreCase = true) || ref.model.contains("-vl", ignoreCase = true)
-        Provider.AMD_TOKENLAB -> ref.model.contains("vision", ignoreCase = true) ||
-            ref.model.contains("-vl", ignoreCase = true) ||
-            ref.model.contains("gemma-4", ignoreCase = true)
-        Provider.AWS_BEDROCK -> com.suarez.coder.llm.RoleBindingResolver.isBedrockClaudeModel(ref.model) ||
-            ref.model.contains("nova", ignoreCase = true) || ref.model.contains("vision", ignoreCase = true)
-        Provider.AZURE_AI -> ref.model.contains("gpt-4", ignoreCase = true) ||
-            ref.model.contains("gpt-5", ignoreCase = true) ||
-            ref.model.contains("claude", ignoreCase = true) ||
-            ref.model.contains("vision", ignoreCase = true)
+    fun supportsVision(ref: ModelRef): Boolean = when (ref.provider) {
+        Provider.GEMINI, Provider.ANTHROPIC -> true
+        Provider.OPENROUTER -> openRouterModels()[ref.model]?.vision ?: com.suarez.coder.llm.VisionModels.canSee(ref.model)
+        else -> com.suarez.coder.llm.VisionModels.canSee(ref.model)
     }
 
     // ---- Cost ----

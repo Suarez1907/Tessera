@@ -200,7 +200,11 @@ internal class CoreShell(
     }
 
     companion object {
-        const val DEFAULT_TIMEOUT_SEC = 300
+        /**
+         * For everything that is no build. Of 1,006 commands only two scripts of a model's own ran longer, and both tried out every
+         * combination of something: 349 seconds in one job, 300 in the other.
+         */
+        const val DEFAULT_TIMEOUT_SEC = 120
         const val CHECK_TIMEOUT_SEC = 600
         const val MAX_TIMEOUT_SEC = 900
         private const val TIMED_OUT = 124

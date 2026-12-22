@@ -39,7 +39,7 @@ internal class CoreLoop(
         while (true) {
             host.checkpoint()
             host.userMessages().forEach {
-                session.addUserMessage(USER_MESSAGE_PREFIX + it.text, it.pictures)
+                session.hear(it)
                 announced = null
             }
             limitReached(session)?.let { return forcedStop(session, it) }

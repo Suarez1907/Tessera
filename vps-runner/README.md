@@ -46,7 +46,7 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `verify` | `finish` sırasında değişen türleri anan testleri koşar. | derleme süresi |
 | `suite` | Modelin istediği bütün Android test takımını önce aynı testlere indirir. | yok |
 | `checkpoint` | Sınıra takılan işin kodu derlenmiyorsa testten geçen son hâle döner. | yok |
-| `architect` | Mimar rolündeki modele iki yerde danışır: işçi koda baktıktan sonra bir plan, işçi aynı hatada takılırsa en çok iki kez yol. Konuşmayı işçi yürütür. | danışma başına bir çağrı; kapalı. Ergo mimar, Qwen4-35B işçiyken beş görevin hiçbirinde sonucu değiştirmedi, dördünü %38–74 yavaşlattı ve maliyeti en az dokuz katına çıkardı. |
+| `architect` | Mimar rolündeki modele iki yerde danışır: işçi koda baktıktan sonra bir plan, işçi aynı hatada takılırsa en çok iki kez yol. Konuşmayı işçi yürütür. | danışma başına bir çağrı; kapalı. Ergo mimar, Qwen4-35B işçiyken beş görevde koşan yedi işin hiçbirinde sonucu değiştirmedi; beşi %38–75 yavaşladı, ikisi %18 hızlandı, maliyet yaklaşık dokuz katına ya da daha fazlasına çıktı. |
 | `turbo` | Her turu aynı anda üç kez sorar ve ilk işe yarar yanıtı alır; uzun düşünen denemeyi beklemez. | yaklaşık üç kat; kapalı |
 | `tests_first` | Görev bir hatayı anlatıyorsa önce başarısız bir test ister. | birkaç çağrı; yalnız ucuz modellerde |
 | `think` | Modeli yüksek düşünme düzeyiyle çalıştırır. | daha uzun yanıtlar; yalnız ucuz modellerde |
@@ -62,6 +62,8 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 - **Kod işi:** Yukarıdaki döngü ve denetimlerle yürür, taslak PR ile biter. Sonraki mesaj aynı PR'a ekler; PR birleşmişse yeni PR açılır.
 - **Kaldığı yerden sürme:** Konuşma `conversations/` klasöründe 13 gün saklanır (gizli değerler maskelenir). Sonraki mesaj önceki okumaları ve değişiklikleri bilerek, sağlayıcının önbelleğinden başlar. Durdurulan ya da teslim edilemeyen değişiklik çalışma kopyasına geri konur; arada değişen dosyalar modele söylenir.
 - **Sıra:** Sohbet mesajı dolu sunucuda da hemen başlar, ancak dosya değiştirmeden ya da derlemeden önce sıradan yer alır.
+- **İş sürerken yazılan mesaj:** `POST /v2/jobs/{id}/messages {"text": "...", "images": [...]}` çalışan işe ulaşır; model onu bir sonraki adımından önce okur. CI beklenirken gelen soru da yanıtlanır, istenen değişiklik aynı PR'a eklenir. İş bitmek üzereyse 409 döner ve okunmayan mesajlar bitiş olayındaki `unreadMessages` alanında geri gelir.
+- **Görsel:** `conversation.images` ve mesajdaki `images` alanı en çok on görsel taşır: `{"mime": "image/jpeg", "data": "<base64>"}`. Görebilen model görselin kendisini alır. Göremeyen model (örneğin Ergo) için işin görebilen başka bir modeli, Bedrock'ta Nova 2 Lite, görselde ne olduğunu yazar; `pictures` olayı bu metni ve modeli gösterir. Görebilen model yoksa işçi bunu kullanıcıya söyler.
 - **Canlı metin:** `GET /v2/jobs/{id}/events` isteğine `X-Tessera-Live: 1` başlığı eklenince yazılmakta olan yanıt da `live` olaylarıyla gelir (`offset` kadar karakter kalır, `text` eklenir). Bu olaylar saklanmaz.
 
 `conversation` göndermeyen istemci ve `wheel`/`minimal` döngüleri eskisi gibi `prompt` ile çalışır.

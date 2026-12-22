@@ -25,6 +25,7 @@ internal class JobTranscript(
                 "tool_result" -> event.isNumbered() && endStep(event)
                 "core_verify" -> addCheck(event)
                 "contract_check" -> addGap(event)
+                "pictures" -> addPictureWords(event)
                 "delivered" -> deliver(event.optString("message"), deliveryOf(event), model = "")
                 else -> false
             }
@@ -128,6 +129,15 @@ internal class JobTranscript(
         if (gap.isEmpty()) return true
         val step = WorkStep(number = 0, tool = WorkStep.GAP, target = gap)
         work += notice(step.copy(state = WorkStep.State.FAILED), null)
+        return true
+    }
+
+    /** The model that works cannot see, so another one told it what the picture shows. The user can check those words. */
+    private fun addPictureWords(event: JSONObject): Boolean {
+        val words = event.optString("words").trim()
+        val state = if (words.isEmpty()) WorkStep.State.FAILED else WorkStep.State.DONE
+        val step = WorkStep(number = 0, tool = WorkStep.PICTURE, target = event.optString("model"), state = state, durationMs = event.optLong("durationMs"))
+        work += notice(step, words.ifEmpty { event.optString("message").trim() })
         return true
     }
 

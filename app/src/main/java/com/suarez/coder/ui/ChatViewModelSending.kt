@@ -132,11 +132,12 @@ fun ChatViewModel.dataDestinations(): List<String> =
         if (settings.githubToken.isNotBlank()) add("GitHub")
     }
 
-fun ChatViewModel.send(text: String) {
+/** Returns false when the draft has to stay in the composer. */
+fun ChatViewModel.send(text: String): Boolean {
     // First message: nothing leaves the device before the user has seen where it goes (Robolectric tests skip it).
     if (!settings.dataConsentAccepted && !isRobolectricRuntime()) {
         consentPendingText = text
-        return
+        return true
     }
     // Direct merge/release commands are intercepted before any coding job starts.
     when (val cmd = parseDirectChatCommand(text)) {
@@ -144,7 +145,7 @@ fun ChatViewModel.send(text: String) {
             messages += ChatMessage.User(text.trim())
             save()
             confirmThen(cmd)
-            return
+            return true
         }
 
         null -> {
@@ -156,17 +157,18 @@ fun ChatViewModel.send(text: String) {
         val hasLiveVps = vpsJobStreams[currentSessionId]?.isActive == true
         if (hasLiveRun || hasLiveVps) {
             // Who lets every task merge by itself wants a pull request for each, so a new, long task waits in the queue.
-            val vpsChat = vpsChats[currentSessionId]?.takeIf { text.isNotBlank() && (!settings.autoMergeOnGreenCi || isSteeringMessage(text)) }
+            val vpsChat = vpsChats[currentSessionId]?.takeIf { hasDraft(text) && (!settings.autoMergeOnGreenCi || isSteeringMessage(text)) }
             if (vpsChat != null) {
-                tellVpsJob(vpsChat, text)
-                return
+                if (isReadingDocument()) return false
+                tellVpsJob(vpsChat, takeDraft(text).message)
+                return true
             }
             // A follow-up steers the running work (like a terminal agent); a new, long task still waits in the queue.
             if (text.isNotBlank() && isSteeringMessage(text) && vpsChats[currentSessionId] == null) {
                 if (hasLiveRun) {
                     messages += ChatMessage.User(text.trim())
                     steerRun(text)
-                    return
+                    return true
                 }
             }
             if (text.isNotBlank()) {
@@ -174,26 +176,36 @@ fun ChatViewModel.send(text: String) {
                 messages += ChatMessage.Notice("Sıraya eklendi (#$pos)", text.trim().take(120))
                 save(now = true)
             }
-            return
+            return true
         }
         // Aktif job kalmadıysa takılı kalan running kilidini temizle ve yeni mesajı normal gönder.
         releaseSessionLock(currentSessionId, agent)
     }
-    if (text.isBlank() && attachments.isEmpty() && docs.none { it.text != null }) return
-    if (docs.any { it.busy != null }) {
-        docStatus = "Belge hâlâ okunuyor; bitince gönder."
-        return
-    }
-    if (attachments.isNotEmpty() && !visionSupported()) {
+    if (isReadingDocument()) return false
+    if (!hasDraft(text)) return true
+    if (attachments.isNotEmpty() && !picturesGoToRunner() && !visionSupported()) {
         pendingSendText = text
         visionWarning = "Seçili model(ler)den biri görselleri göremiyor. Görseller bu modellere gönderilmez; " +
             "yalnızca bir not eklenir. Yine de gönderilsin mi? Görsel için Gemini veya görsel destekli bir OpenRouter modeli seçin."
-        return
+        return false
     }
     // Yeni görev başlarken önceki çalışmadan kalan bayat hata kartını temizle.
     runError = null
     doSend(text)
+    return true
 }
+
+private fun ChatViewModel.hasDraft(text: String): Boolean = text.isNotBlank() || attachments.isNotEmpty() || docs.any { it.text != null }
+
+private fun ChatViewModel.isReadingDocument(): Boolean {
+    if (docs.none { it.busy != null }) return false
+    docStatus = "Belge hâlâ okunuyor; bitince gönder."
+    return true
+}
+
+/** The runner shows a picture to the model that works, and when that one is blind, another model tells it what is there. */
+private fun ChatViewModel.picturesGoToRunner(): Boolean =
+    settings.sandboxUrl.isNotBlank() && runBackendFor(settings.executionMode, settings.npuGuidedVpsExecution, override = null) != RunBackend.PHONE
 
 /** A message sent while work runs: short, or not a new write task of its own. */
 internal fun isSteeringMessage(text: String): Boolean {
@@ -227,6 +239,35 @@ internal fun ChatViewModel.visionSupported(): Boolean {
     return refs.all { agent.supportsVision(it) }
 }
 
+/** What stood in the composer, ready to leave the phone: what looks like a secret is masked, and documents are part of the text. */
+private class Draft(
+    /** The words as the user meant them, before anything was masked. */
+    val body: String,
+    val masked: String,
+    documents: List<String>,
+    images: List<String>,
+) {
+    val message = ChatMessage.User((listOf(masked) + documents).joinToString("\n\n"), images)
+}
+
+/** Empties the composer. */
+private fun ChatViewModel.takeDraft(text: String): Draft {
+    val images = attachments.toList()
+    attachments.clear()
+    val documents =
+        docs.mapNotNull { d ->
+            d.text?.let {
+                com.suarez.coder.docs.DocumentReader
+                    .block(d.name, it)
+            }
+        }
+    docs.clear()
+    docStatus = null
+    val body = expandSkillCommand(text.trim()).ifBlank { if (documents.isNotEmpty()) "Ekteki belgeyi oku." else "(Ekran görüntüsüne bak.)" }
+    val redacted = if (settings.tier0Redact) tier0().redact(body).masked else body
+    return Draft(body, noteOutboundMask(redacted), documents, images)
+}
+
 internal fun ChatViewModel.doSend(text: String) {
     previewJob?.cancel()
     preview = null
@@ -237,26 +278,12 @@ internal fun ChatViewModel.doSend(text: String) {
             emptyList()
         }
     prefetcher.clear()
-    val images = attachments.toList()
-    attachments.clear()
-    val docBlocks =
-        docs.mapNotNull { d ->
-            d.text?.let {
-                com.suarez.coder.docs.DocumentReader
-                    .block(d.name, it)
-            }
-        }
-    docs.clear()
-    docStatus = null
-    val body =
-        expandSkillCommand(
-            text.trim(),
-        ).ifBlank { if (docBlocks.isNotEmpty()) "Ekteki belgeyi oku." else "(Ekran görüntüsüne bak.)" }
-    val redacted = if (settings.tier0Redact) tier0().redact(body).masked else body
-    val masked = noteOutboundMask(redacted)
+    val draft = takeDraft(text)
+    val body = draft.body
+    val masked = draft.masked
     noteIntentHint(body)
     if (settings.tier0Classify && offline() && tier0().classify(body) != com.suarez.coder.edge.Tier0Class.COMPLEX) {
-        messages += ChatMessage.User(if (docBlocks.isEmpty()) masked else masked + "\n\n" + docBlocks.joinToString("\n\n"), images)
+        messages += draft.message
         com.suarez.coder.edge
             .PrepQueue(
                 java.io.File(getApplication<Application>().filesDir, "tier0-queue.txt"),
@@ -266,7 +293,7 @@ internal fun ChatViewModel.doSend(text: String) {
         return
     }
     recordCheckpoint()
-    messages += ChatMessage.User(if (docBlocks.isEmpty()) masked else masked + "\n\n" + docBlocks.joinToString("\n\n"), images)
+    messages += draft.message
     if (com.suarez.coder.qa.CrashLoopRecorder
             .looksLikeCrash(body)
     ) {
@@ -292,7 +319,7 @@ internal fun ChatViewModel.doSend(text: String) {
                     bots = bots,
                     repo = activeSessionTarget.repo,
                     branch = activeSessionTarget.branch,
-                    hasAttachments = images.isNotEmpty(),
+                    hasAttachments = draft.message.images.isNotEmpty(),
                     previousCapability = lastOmniDecision?.primaryCapability,
                     openTask = com.suarez.coder.session.TaskState.from(messages).open,
                 ).also { dispatch ->

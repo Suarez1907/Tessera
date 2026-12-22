@@ -222,6 +222,9 @@ internal class CoreSession private constructor(
         messages += message("user", UserMessage(text, pictures).content())
     }
 
+    /** What the user said while the work was going on. */
+    fun hear(message: UserMessage) = addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + message.text, message.pictures)
+
     /** Puts [words] in the place of every picture. False when there are none. */
     suspend fun replacePictures(words: suspend (UserMessage) -> String): Boolean {
         val pictured = messages.indices.filter { PictureParts.isPictured(messages[it]) }

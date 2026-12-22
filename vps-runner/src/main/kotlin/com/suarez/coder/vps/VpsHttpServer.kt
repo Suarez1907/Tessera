@@ -1866,8 +1866,12 @@ class VpsHttpServer(
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Boş mesaj"))
             return
         }
+        if (text.length > MAX_USER_MESSAGE_CHARS) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "Mesaj çok uzun (en çok $MAX_USER_MESSAGE_CHARS karakter)"))
+            return
+        }
         // Under the job's lock, because an ending job hands back what it did not read.
-        val message = UserMessage(text.take(MAX_USER_MESSAGE_CHARS), Picture.listFrom(body.optJSONArray("images")))
+        val message = UserMessage(text, Picture.listFrom(body.optJSONArray("images")))
         val taken = synchronized(job.monitor) { !job.terminal && !job.spec.readOnly && job.inbox.add(message) }
         if (!taken) {
             sendJson(exchange, 409, JSONObject().put("ok", false).put("status", job.status).put("error", "İş artık mesaj almıyor"))
@@ -2239,6 +2243,8 @@ class VpsHttpServer(
         const val MAX_CHAT_TEXT_CHARS = 16_000
         const val MAX_CLIENT_MESSAGE_ID_CHARS = 128
         const val MAX_MODEL_PROFILE_CHARS = 64
-        const val MAX_USER_MESSAGE_CHARS = 32_000
+
+        /** Three documents of the size the phone attaches, and what the user says about them. */
+        const val MAX_USER_MESSAGE_CHARS = 200_000
     }
 }

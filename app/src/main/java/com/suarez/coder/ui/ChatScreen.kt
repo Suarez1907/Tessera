@@ -890,7 +890,8 @@ fun ChatScreen(
                             InputRow(
                                 text = input,
                                 running = vm.running,
-                                hasAttachments = vm.attachments.isNotEmpty(),
+                                hasAttachments = vm.attachments.isNotEmpty() || vm.docs.any { it.text != null },
+                                jobListens = vm.running && vm.currentSessionId in vm.vpsChats,
                                 options = { ComposerOptions(vm, onOpenSheet = { showSheet = true }) },
                                 queuedPrompts = vm.pendingChatPrompts.toList(),
                                 pendingRuns = vm.pendingRunsForCurrentSession,
@@ -906,10 +907,7 @@ fun ChatScreen(
                                     input = it
                                     vm.onInputChanged(it)
                                 },
-                                onSend = {
-                                    vm.send(input)
-                                    if (vm.visionWarning == null) input = ""
-                                },
+                                onSend = { if (vm.send(input)) input = "" },
                                 onStop = { vm.stop() },
                                 onPick = {
                                     val msg = photoRoomMessage(vm.attachments.size)
@@ -2033,6 +2031,7 @@ private fun InputRow(
     text: String,
     running: Boolean,
     hasAttachments: Boolean,
+    jobListens: Boolean = false,
     onChange: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -2122,6 +2121,7 @@ private fun InputRow(
             text = text,
             running = running,
             hasAttachments = hasAttachments,
+            jobListens = jobListens,
             onChange = onChange,
             onSend = onSend,
             onStop = onStop,

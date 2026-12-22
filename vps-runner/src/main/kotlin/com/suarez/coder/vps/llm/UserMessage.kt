@@ -9,6 +9,9 @@ data class Picture(
     /** The file in base64. */
     val data: String,
 ) {
+    /** Without the file, so that no log ever holds the user's picture. */
+    override fun toString(): String = "Picture($mime, ${data.length} characters)"
+
     companion object {
         /** As many as the phone lets the user attach. */
         const val MAX_PER_MESSAGE = 10

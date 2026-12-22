@@ -25,7 +25,7 @@ internal class VpsChatRun(
     @Volatile var jobId: String? = null
 
     /** Said before there was a job to hear it. */
-    val early = ArrayList<String>()
+    val early = ArrayList<ChatMessage.User>()
 
     /** Said, but the job did not take it any more. */
     val unheard = ArrayList<String>()
@@ -36,27 +36,26 @@ internal class VpsChatRun(
 /** Gives what the user says to the job that works on this chat. The job hears it before its next step. */
 internal fun ChatViewModel.tellVpsJob(
     chat: VpsChatRun,
-    text: String,
+    message: ChatMessage.User,
 ) {
     val sid = currentSessionId
-    val clean = text.trim()
-    synchronized(chat.work) { chat.work += ChatMessage.User(clean) }
+    synchronized(chat.work) { chat.work += message }
     sync(chat.snapshot())
     save(now = true)
-    if (chat.jobId == null) chat.early += clean else viewModelScope.launch { deliverToVpsJob(sid, chat, clean) }
+    if (chat.jobId == null) chat.early += message else viewModelScope.launch { deliverToVpsJob(sid, chat, message) }
 }
 
 private suspend fun ChatViewModel.deliverToVpsJob(
     sid: String,
     chat: VpsChatRun,
-    text: String,
+    message: ChatMessage.User,
 ) {
-    val heard = chat.jobId?.let { buildPersistentRunnerClient(settings.sandboxUrl).sendMessage(it, text) } == true
+    val heard = chat.jobId?.let { buildPersistentRunnerClient(settings.sandboxUrl).sendMessage(it, message.text, message.images) } == true
     // A job that is ending does not listen any more. Its end takes care of the message, unless that is already past.
     if (!heard && vpsChats[sid] === chat) {
-        chat.unheard += text
+        chat.unheard += message.text
     } else if (!heard) {
-        sendAgain(sid, listOf(text))
+        sendAgain(sid, listOf(message.text))
     }
 }
 
@@ -86,8 +85,12 @@ internal suspend fun ChatViewModel.sendAgain(
     if (texts.isEmpty()) return
     val shown = sid == currentSessionId
     val work = (if (shown) messages.toList() else withContext(Dispatchers.IO) { sessionStore.load(sid) }).toMutableList()
-    for (text in texts) work.indexOfLast { it is ChatMessage.User && it.text == text }.let { at -> if (at >= 0) work.removeAt(at) }
-    work += ChatMessage.User(texts.joinToString("\n\n"))
+    val images = ArrayList<String>()
+    for (text in texts) {
+        val at = work.indexOfLast { it is ChatMessage.User && it.text == text }
+        if (at >= 0) images += (work.removeAt(at) as ChatMessage.User).images
+    }
+    work += ChatMessage.User(texts.joinToString("\n\n"), images)
     val target = targetForSession(sid).copy()
     if (shown) {
         sync(work)

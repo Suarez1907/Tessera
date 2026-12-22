@@ -76,9 +76,7 @@ object AmdTokenLabProvider {
             baseUrl = normalizeBaseUrl(settings.amdTokenLabBaseUrl),
             apiKey = key,
             model = cleanModel,
-            vision = cleanModel.contains("vision", ignoreCase = true) ||
-                cleanModel.contains("-vl", ignoreCase = true) ||
-                cleanModel.contains("gemma-4", ignoreCase = true),
+            vision = VisionModels.canSee(cleanModel),
             reasoning = preset?.let { it.thinkingMode != ThinkingMode.NONE } ?: false,
             json = preset?.supportsStrictJson ?: true,
             backoffMs = backoffMs,

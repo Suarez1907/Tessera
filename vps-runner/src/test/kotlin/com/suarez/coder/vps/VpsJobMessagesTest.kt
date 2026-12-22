@@ -61,6 +61,7 @@ class VpsJobMessagesTest {
         val startDeadline = System.currentTimeMillis() + 5_000
         while (!job.started && System.currentTimeMillis() < startDeadline) Thread.sleep(10)
 
+        assertEquals("a message is refused rather than cut", 413, post("/v2/jobs/$jobId/messages", JSONObject().put("text", "a".repeat(200_001))).first)
         val images = JSONArray().put(JSONObject().put("mime", "image/png").put("data", "iVBORw0KGgo="))
         val (okCode, ok) = post("/v2/jobs/$jobId/messages", JSONObject().put("text", "şunu da ekle").put("images", images))
         assertEquals(200, okCode)

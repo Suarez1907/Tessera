@@ -25,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.io.File
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -36,6 +37,9 @@ class VpsChatFlowTest {
     private class Runner : Dispatcher() {
         val created = CopyOnWriteArrayList<JSONObject>()
         val heard = CopyOnWriteArrayList<String>()
+
+        /** How many pictures came with each of [heard]. */
+        val seen = CopyOnWriteArrayList<Int>()
         val script = CopyOnWriteArrayList<List<Pair<String, JSONObject>>>()
 
         @Volatile var out = Int.MAX_VALUE
@@ -59,7 +63,9 @@ class VpsChatFlowTest {
                     MockResponse().setBody("""{"jobId":"job-${created.size}","status":"queued"}""")
                 }
                 path.endsWith("/messages") -> {
-                    heard += JSONObject(request.body.readUtf8()).getString("text")
+                    val message = JSONObject(request.body.readUtf8())
+                    seen += message.optJSONArray("images")?.length() ?: 0
+                    heard += message.getString("text")
                     MockResponse().setBody("""{"ok":true}""")
                 }
                 path.endsWith("/events") -> {
@@ -253,6 +259,45 @@ class VpsChatFlowTest {
         assertEquals("Süzme eklendi.", next.getJSONArray("history").getJSONObject(1).getString("text"))
         assertEquals(listOf("U: listeye süzme ekle", "A: Süzme eklendi.", "U: README'ye de yaz\n\nörnekle", "A: README de güncel."), said())
         assertFalse(vm.running)
+    }
+
+    @Test
+    fun picturesReachTheRunnerAlsoDuringAJob() {
+        val shot = File.createTempFile("shot", ".jpg").apply { writeText("x") }.path
+        runner.out = 2
+        val words = "Üstte kırmızı bir uyarı: Bağlantı yok"
+        runner.script +=
+            listOf(
+                event("pictures", "count" to 1, "model" to "nova", "message" to "ergo görsel göremiyor; görseli ona nova anlattı", "words" to words),
+                call(1, "read_file", "a.py"),
+                answered("Uyarıyı düzelttim.", "unreadMessages" to JSONArray().put("(Ekran görüntüsüne bak.)")),
+            )
+        runner.script += listOf(answered("Bu da tamam."))
+
+        vm.attachments += shot
+        assertTrue(vm.send("bu uyarı neden çıkıyor?"))
+        pump { notices().size == 2 }
+        assertNull("a blind model has eyes on the runner", vm.visionWarning)
+        vm.attachments += shot
+        vm.send("")
+        pump { runner.heard.isNotEmpty() }
+        runner.out = Int.MAX_VALUE
+        pump { !vm.running && runner.created.size == 2 && said().size == 4 }
+
+        assertEquals(1, runner.created.first().getJSONObject("conversation").getJSONArray("images").length())
+        assertEquals(words, vm.messages.filterIsInstance<ChatMessage.Notice>().first().detail)
+        assertEquals(listOf("(Ekran görüntüsüne bak.)") to listOf(1), runner.heard.toList() to runner.seen.toList())
+        assertEquals("the job ended before it looked", 1, runner.created.last().getJSONObject("conversation").getJSONArray("images").length())
+        assertEquals(listOf("U: bu uyarı neden çıkıyor?", "A: Uyarıyı düzelttim.", "U: (Ekran görüntüsüne bak.)", "A: Bu da tamam."), said())
+        assertTrue(vm.attachments.isEmpty())
+    }
+
+    @Test
+    fun aDocumentThatIsStillBeingReadKeepsTheDraft() {
+        vm.docs += ChatViewModel.DocAttachment(id = 1, name = "a.pdf", busy = "okunuyor")
+        assertFalse(vm.send("bunu özetle"))
+        assertEquals(emptyList<String>(), said())
+        vm.docs.clear()
     }
 
     @Test

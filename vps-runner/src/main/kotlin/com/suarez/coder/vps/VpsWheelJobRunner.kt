@@ -1239,6 +1239,9 @@ class VpsWheelJobRunner(
                 tools.networkClosed = spec.evalOnly && envProvider(EVAL_NETWORK_FLAG) != "1"
 
                 if (coreChosen && executeCore()) return
+                spec.conversation?.pictures?.size?.takeIf { it > 0 }?.let {
+                    ctx.emit("pictures", JSONObject().put("count", it).put("message", "Bu iş görsellere bakamayan döngüyle sürüyor; ekli görseller okunmadı"))
+                }
                 if (coreChosen || com.suarez.coder.vps.harness.MinimalCodingLoop.isEnabled(spec, envProvider)) {
                     executeMinimalHarness()
                     return
@@ -2064,6 +2067,7 @@ class VpsWheelJobRunner(
                 PictureWords.eyesFor(blind, listOf(roles.architect, roles.inner) + escalationTiers + spec.bindings).filter {
                     freeRouter == null || isZeroMarginalCostEndpoint(it.baseUrl, it.model, it.provider)
                 }
+            if (candidates.isNotEmpty()) ctx.emit("status", JSONObject().put("message", if (count > 1) "Görsellere bakılıyor" else "Görsele bakılıyor"))
             for (eyes in candidates) {
                 val startedAt = watchdogClock()
                 val resp =
@@ -2099,7 +2103,8 @@ class VpsWheelJobRunner(
                 )
                 return PictureWords.note(words, count)
             }
-            ctx.emit("pictures", JSONObject().put("count", count).put("message", "${blind.model} görsel göremiyor ve bu işte görebilen başka bir model yok"))
+            val why = if (candidates.isEmpty()) "bu işte görebilen başka bir model yok" else "görebilen modeller yanıt vermedi (${candidates.joinToString { it.model }})"
+            ctx.emit("pictures", JSONObject().put("count", count).put("message", "${blind.model} görsel göremiyor ve $why"))
             return PictureWords.unseen(count)
         }
 
@@ -5670,7 +5675,7 @@ class VpsWheelJobRunner(
                                 return true
                             }
                             ctx.emit("assistant", JSONObject().put("message", outcome.summary))
-                            late.forEach { session.addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + it) }
+                            late.forEach(session::hear)
                             if (late.isNotEmpty()) continue
                             // The user asked something while CI was running. The change stands as it was delivered, and only CI is still open.
                             lastWords = outcome.summary
@@ -5702,7 +5707,7 @@ class VpsWheelJobRunner(
                     // A message that arrived after the check reopens the work once, before delivery.
                     val late = if (verified) host.userMessages() else emptyList()
                     if (late.isNotEmpty()) {
-                        late.forEach { session.addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + it) }
+                        late.forEach(session::hear)
                         verified = false
                         deliveryPass = true
                         continue@delivery

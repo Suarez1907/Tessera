@@ -45,8 +45,9 @@ import com.suarez.coder.ui.theme.TesseraSpatialPalette
  *
  * - [sendEnabled]: the idle send button. Needs a non-blank draft or at least one attachment, and no run in progress.
  * - [showStop]: a run is in progress, so the stop button replaces send.
- * - [showRedirect]: a run is in progress and the draft is non-blank. The arrow sends the draft as a live redirect.
- * - [attachmentsEnabled]: image, document, and voice buttons. They are locked during a run.
+ * - [showRedirect]: a run is in progress and there is a draft for it. The arrow sends the draft as a live redirect.
+ * - [attachmentsEnabled]: image, document, and voice buttons. They are locked during a run on the phone; a job on the
+ *   runner takes everything the user says, with what is attached to it.
  */
 data class ChatComposerState(
     val sendEnabled: Boolean,
@@ -55,13 +56,18 @@ data class ChatComposerState(
     val attachmentsEnabled: Boolean,
 )
 
-fun chatComposerState(text: String, hasAttachments: Boolean, running: Boolean): ChatComposerState {
+fun chatComposerState(
+    text: String,
+    hasAttachments: Boolean,
+    running: Boolean,
+    jobListens: Boolean = false,
+): ChatComposerState {
     val hasDraft = text.isNotBlank()
     return ChatComposerState(
         sendEnabled = !running && (hasDraft || hasAttachments),
         showStop = running,
-        showRedirect = running && hasDraft,
-        attachmentsEnabled = !running,
+        showRedirect = running && (hasDraft || (jobListens && hasAttachments)),
+        attachmentsEnabled = !running || jobListens,
     )
 }
 
@@ -82,9 +88,10 @@ fun ChatComposerBar(
     onPickDocument: () -> Unit,
     onMic: () -> Unit,
     modifier: Modifier = Modifier,
+    jobListens: Boolean = false,
     options: @Composable RowScope.() -> Unit = {},
 ) {
-    val state = chatComposerState(text, hasAttachments, running)
+    val state = chatComposerState(text, hasAttachments, running, jobListens)
     val isDark = LocalIsDark.current
 
     Column(modifier.fillMaxWidth()) {

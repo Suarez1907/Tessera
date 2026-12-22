@@ -18,7 +18,7 @@ data class WorkStep(
 ) {
     enum class State { RUNNING, DONE, FAILED }
 
-    enum class Kind { READ, SEARCH, EDIT, COMMAND, CHECK, GAP, OTHER }
+    enum class Kind { READ, SEARCH, EDIT, COMMAND, PICTURE, CHECK, GAP, OTHER }
 
     val kind: Kind
         get() =
@@ -27,6 +27,7 @@ data class WorkStep(
                 "rg_search" -> Kind.SEARCH
                 "edit_file", "write_file" -> Kind.EDIT
                 "run_shell" -> Kind.COMMAND
+                PICTURE -> Kind.PICTURE
                 CHECK -> Kind.CHECK
                 GAP -> Kind.GAP
                 else -> Kind.OTHER
@@ -40,6 +41,7 @@ data class WorkStep(
                 Kind.SEARCH -> "Arama"
                 Kind.EDIT -> "Düzenleme"
                 Kind.COMMAND -> "Komut"
+                Kind.PICTURE -> "Görseli okuyan"
                 Kind.CHECK -> "Denetim"
                 Kind.GAP -> return "Bitirmeden önce eksik bulundu: $target"
                 Kind.OTHER -> tool
@@ -61,6 +63,9 @@ data class WorkStep(
             .also { o -> exitCode?.let { o.put("exit", it) } }
 
     companion object {
+        /** Name of the step in which another model tells one that cannot see what the user's pictures show. */
+        const val PICTURE = "picture"
+
         /** Name of the step in which the job itself runs the tests before it ends. */
         const val CHECK = "check"
 

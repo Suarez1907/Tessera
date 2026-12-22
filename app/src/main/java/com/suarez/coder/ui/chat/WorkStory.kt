@@ -47,6 +47,12 @@ internal sealed interface StoryLine {
             output?.lineSequence()?.map { it.trim(' ', '=', '\t') }?.filter { it.length in 2..MAX_VERDICT && VERDICT.containsMatchIn(it) }?.lastOrNull()
     }
 
+    /** What a model that sees wrote down for one that does not, or why nobody could look. */
+    data class Picture(
+        val step: WorkStep,
+        val words: String,
+    ) : StoryLine
+
     /** Tests that the job runs by itself before it accepts the end. */
     data class Check(
         val step: WorkStep,
@@ -115,6 +121,7 @@ private fun addStep(
                 lines += StoryLine.Edit(listOf(step), diff, error)
             }
         }
+        WorkStep.Kind.PICTURE -> lines += StoryLine.Picture(step, detail.orEmpty())
         WorkStep.Kind.CHECK -> lines += StoryLine.Check(step, detail)
         WorkStep.Kind.GAP -> lines += StoryLine.Gap(step.target)
         WorkStep.Kind.COMMAND, WorkStep.Kind.OTHER -> lines += StoryLine.Command(step, detail)
@@ -128,6 +135,7 @@ internal fun phaseOf(step: WorkStep): String =
         WorkStep.Kind.SEARCH -> "Arıyor"
         WorkStep.Kind.EDIT -> "Kod yazıyor"
         WorkStep.Kind.COMMAND -> if (TEST_COMMAND.containsMatchIn(step.target)) "Test ediyor" else "Komut çalıştırıyor"
+        WorkStep.Kind.PICTURE -> "Görsele bakıyor"
         WorkStep.Kind.CHECK -> "Denetliyor"
         WorkStep.Kind.GAP, WorkStep.Kind.OTHER -> "Çalışıyor"
     }

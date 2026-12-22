@@ -20,17 +20,19 @@ internal object ChatConversation {
         chat: List<ChatMessage>,
     ): Conversation? {
         val at = chat.indexOfLast { it.isFromUser() }
-        val message = (chat.getOrNull(at) as? ChatMessage.User)?.text?.trim().orEmpty()
-        if (message.isEmpty() || !ID.matches(sessionId)) return null
-        return Conversation(sessionId, message, turnsBefore(chat.subList(0, at)))
+        val said = chat.getOrNull(at) as? ChatMessage.User
+        val message = said?.text?.trim().orEmpty()
+        if (said == null || message.isEmpty() || !ID.matches(sessionId)) return null
+        return Conversation(sessionId, message, turnsBefore(chat.subList(0, at)), said.images)
     }
 
     /** What the user wrote, and to each of it the last thing that was answered. What the model says between its steps is no answer. */
     private fun turnsBefore(chat: List<ChatMessage>): List<Conversation.Turn> {
         val turns = ArrayList<Conversation.Turn>()
         for (m in chat) {
-            if (m.isFromUser()) {
-                turns += Conversation.Turn(true, (m as ChatMessage.User).text.trim())
+            if (m is ChatMessage.User && m.isFromUser()) {
+                val attached = if (m.images.isEmpty()) "" else "\n[${m.images.size} görsel ekliydi]"
+                turns += Conversation.Turn(true, m.text.trim() + attached)
             } else if (m is ChatMessage.Assistant && m.text.isNotBlank()) {
                 if (turns.lastOrNull()?.fromUser == false) turns.removeAt(turns.lastIndex)
                 turns += Conversation.Turn(false, m.text.trim())
@@ -47,7 +49,7 @@ internal object ChatConversation {
         client: PersistentVpsRunnerClient,
         request: CreateJobRequest,
     ): CreatedJob {
-        val message = request.conversation?.message ?: return client.createJob(request)
+        val said = request.conversation ?: return client.createJob(request)
         repeat(JOIN_ATTEMPTS) {
             val running =
                 try {
@@ -55,7 +57,7 @@ internal object ChatConversation {
                 } catch (e: PersistentVpsRunnerClient.PersistentRunnerException) {
                     e.runningJobId.ifEmpty { throw e }
                 }
-            if (client.sendMessage(running, message)) return CreatedJob(running)
+            if (client.sendMessage(running, said.message, said.images)) return CreatedJob(running)
             // It is about to end and does not listen any more. Then the chat is free again.
             delay(JOIN_PAUSE_MS)
         }

@@ -69,6 +69,16 @@ class JobTranscriptTest {
     }
 
     @Test
+    fun aPictureTellsWhoReadItAndWhatWasRead() {
+        transcript.take("pictures", json("count" to 1, "model" to "nova-2-lite", "words" to "Kırmızı bir uyarı", "durationMs" to 6_000, "message" to "ergo görsel göremiyor"))
+        transcript.take("pictures", json("count" to 1, "message" to "ergo görsel göremiyor ve bu işte görebilen başka bir model yok"))
+
+        assertEquals(listOf(WorkStep.State.DONE, WorkStep.State.FAILED), steps().map { it.state })
+        assertEquals("Görseli okuyan: nova-2-lite", (chat[1] as ChatMessage.Notice).text)
+        assertEquals(listOf("Kırmızı bir uyarı", "ergo görsel göremiyor ve bu işte görebilen başka bir model yok"), details())
+    }
+
+    @Test
     fun aStepWhoseCallWasMissedStillShows() {
         result(4, "rg_search", "Depo", "preview" to "3 matches")
         assertEquals("Arama: Depo", (chat.last() as ChatMessage.Notice).text)

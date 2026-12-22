@@ -57,6 +57,13 @@ class WorkStoryTest {
     }
 
     @Test
+    fun aPictureThatAnotherModelDescribedIsAStep() {
+        val story = storyOf(listOf(step(WorkStep.PICTURE, "nova-2-lite", detail = "Ayarlar ekranı")))!!
+        assertEquals(1, story.steps)
+        assertEquals("Ayarlar ekranı", (story.lines.single() as StoryLine.Picture).words)
+    }
+
+    @Test
     fun aTurnWithoutStepsIsNoStory() {
         assertNull(storyOf(listOf(ChatMessage.Assistant("Merhaba!"), ChatMessage.Notice("PR açıldı"))))
         assertNull(storyOf(emptyList()))

@@ -45,6 +45,13 @@ class ChatComposerStateTest {
     }
 
     @Test
+    fun aJobOnTheRunnerTakesPicturesToo() {
+        assertEquals(true, chatComposerState("", hasAttachments = false, running = true, jobListens = true).attachmentsEnabled)
+        assertEquals(false, chatComposerState("", hasAttachments = false, running = true, jobListens = true).showRedirect)
+        assertEquals(true, chatComposerState("", hasAttachments = true, running = true, jobListens = true).showRedirect)
+    }
+
+    @Test
     fun whitespaceDraftDuringRunDoesNotShowRedirect() {
         val state = chatComposerState(text = "  ", hasAttachments = false, running = true)
         assertEquals(false, state.showRedirect)

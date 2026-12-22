@@ -9,8 +9,9 @@ import java.util.Locale
  * prompt cache stays warm. An easy job never needs it. It is asked for a plan when the worker is still looking around
  * after [LOOK_AROUND] replies, and for the cause when failures outlive several edits.
  *
- * Off unless a job asks for it: with Ergo beside Qwen4-35B none of five tasks ended differently than without it, four took
- * 38 to 74% longer, and each cost at least nine times as much. A pair with a wider gap between the models has not been measured.
+ * Off unless a job asks for it: with Ergo beside Qwen4-35B, seven jobs on five tasks ended as they do without it. Five took
+ * 38 to 75% longer, two were 18% faster, and each cost about nine times as much or more. A pair with a wider gap between the
+ * two models has not been measured.
  */
 internal class ArchitectLayer(
     private val host: CoreHost,

@@ -988,7 +988,7 @@ class ChatViewModel(
     internal var onScreen = false
 
     /** Chats that a job on the VPS works on right now, or will as soon as the runner has taken it. */
-    internal val vpsChats = java.util.concurrent.ConcurrentHashMap<String, VpsChatRun>()
+    internal val vpsChats = mutableStateMapOf<String, VpsChatRun>()
     internal var persistentRunnerClientFactory: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
 
     /** A run and the chat it belongs to; it keeps going when the user switches chats (background task). */

@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
+import com.suarez.coder.vps.core.CoreLoop
 import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.UserMessage
 import org.json.JSONArray
@@ -116,5 +117,19 @@ class PictureJobTest : CoreJobTestBase() {
 
         assertEquals(job.trace(), "completed", job.status)
         assertTrue(requests[1].hasPicture() && "Şuna da bak." in lastMessage(requests[1]).toString())
+    }
+
+    @Test
+    fun aPictureThatComesWithTheLastReplyIsShownAndNotSpelledOut() {
+        lateinit var running: VpsJobRegistry.Job
+        reply(text = "Selam verir.", before = { running.inbox.add(UserMessage("Ya bu ekran?", listOf(picture))) })
+        reply(text = "Ayarlar ekranı.")
+
+        val job = say("hello() ne yapıyor?", sees, pictures = emptyList()) { running = it }
+
+        assertEquals(job.trace(), "completed", job.status)
+        val parts = lastMessage(requests[1]) as JSONArray
+        assertEquals("${CoreLoop.USER_MESSAGE_PREFIX}Ya bu ekran?", parts.getJSONObject(0).getString("text"))
+        assertEquals("data:image/png;base64,${picture.data}", parts.getJSONObject(1).getJSONObject("image_url").getString("url"))
     }
 }
