@@ -27,6 +27,15 @@ class OpenAiStreamAccumulator {
     /** Number of chunks received so far. */
     val chunks: Int get() = chunkCount
 
+    /** Characters of reasoning so far; 0 as soon as the answer itself has begun. */
+    val thinkingChars: Int get() = if (content.isBlank() && calls.isEmpty()) reasoning.length else 0
+
+    /** Ends the answer here, as the server's output limit would. The server's own token count is lost with the rest of the stream. */
+    fun cutOff() {
+        finishReason = "length"
+        if (usage == null) usage = JSONObject().put("completion_tokens", (content.length + reasoning.length) / CHARS_PER_TOKEN)
+    }
+
     fun add(chunk: JSONObject) {
         chunkCount++
         chunk.optJSONObject("usage")?.let { usage = it }
@@ -78,4 +87,8 @@ class OpenAiStreamAccumulator {
 
     private fun nonNullString(obj: JSONObject, key: String): String? =
         if (obj.has(key) && !obj.isNull(key)) obj.optString(key) else null
+
+    private companion object {
+        const val CHARS_PER_TOKEN = 4
+    }
 }

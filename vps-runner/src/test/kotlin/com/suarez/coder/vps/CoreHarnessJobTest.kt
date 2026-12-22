@@ -52,6 +52,8 @@ class CoreHarnessJobTest {
                     val reply = answer(body) ?: replies.poll()?.invoke()
                     return if (reply == null) {
                         MockResponse().setResponseCode(400).setBody("""{"error":{"message":"no reply left"}}""")
+                    } else if (reply.has(STREAM)) {
+                        MockResponse().setResponseCode(200).setHeader("Content-Type", "text/event-stream").setBody(reply.getString(STREAM))
                     } else {
                         MockResponse().setResponseCode(200).setBody(reply.toString())
                     }
@@ -289,6 +291,26 @@ class CoreHarnessJobTest {
     }
 
     @Test
+    fun aModelThatOnlyThinksIsCalledBackToWorkWithItsThoughts() {
+        val chunk = JSONObject("""{"choices":[{"index":0,"delta":{"reasoning_content":"${"think ".repeat(100)}"}}]}""")
+        val endless = JSONObject().put(STREAM, "data: $chunk\n\n".repeat(100))
+        repeat(3) { replies += { endless } }
+        reply(edit("\"hello\"", "\"hello world\""), call("finish", "summary" to "hello() now greets the world."))
+        reply(text = NOTHING_MISSING)
+
+        val job = run(spec(evalOnly = true))
+
+        assertEquals(job.trace(), "completed", job.status)
+        val conversation = requests[3].getJSONArray("messages")
+        val roles = (0 until conversation.length()).map { conversation.getJSONObject(it).getString("role") }
+        assertEquals(listOf("system", "user", "assistant", "user", "assistant", "user", "assistant", "user"), roles)
+        val lengths = listOf(2, 4, 6).map { conversation.getJSONObject(it).getString("reasoning_content").length }
+        assertEquals("twice it is called back early, the third time it may think to its end", listOf(20_400, 20_400, 60_000), lengths)
+        assertTrue(conversation.getJSONObject(3).getString("content").contains("Your thoughts so far are kept"))
+        assertEquals(5_100, job.payloads("cache").first().getInt("outputTokens"))
+    }
+
+    @Test
     fun anOrdinaryJobEndsInADraftPrAndAWrongFinishIsSentBackFirst() {
         reply(edit("\"hello\"", "\"hello moon\""), call("finish", "summary" to "done"))
         reply(edit("\"hello moon\"", "\"hello world\""), call("finish", "summary" to "hello() now greets the world."))
@@ -399,5 +421,8 @@ class CoreHarnessJobTest {
     private companion object {
         /** What the reviewing model says when the change meets every requirement. */
         const val NOTHING_MISSING = "[]"
+
+        /** A scripted reply with this key is sent as an event stream, exactly as it stands. */
+        const val STREAM = "stream"
     }
 }

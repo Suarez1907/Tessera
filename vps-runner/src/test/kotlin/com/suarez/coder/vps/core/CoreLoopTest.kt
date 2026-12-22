@@ -197,14 +197,16 @@ class CoreLoopTest {
         val host =
             ScriptedHost(
                 reply(reasoning = "long thought", truncated = true),
+                reply(truncated = true),
                 { throw IOException("Model boş yanıt döndürdü") },
                 reply(call("finish", "summary" to "ok")),
             )
         val out = run(host)
         assertEquals(CoreStop.FINISHED, out.stop)
         assertTrue(host.requests[1].any { it.contains("long thought") })
-        assertTrue(host.requests[1].last().contains("output limit"))
-        assertTrue(host.requests[2].last().contains("Continue."))
+        assertTrue(host.requests[1].last().contains("Your thoughts so far are kept"))
+        assertTrue(host.requests[2].last().contains("output limit"))
+        assertTrue(host.requests[3].last().contains("Continue."))
     }
 
     @Test

@@ -48,11 +48,13 @@ internal class CoreLoop(
 
             if (reply == null || (reply.text.isBlank() && reply.toolCalls.isEmpty())) {
                 emptyReplies++
-                emitRetry(session, "core_empty_response", emptyReplies)
-                if (emptyReplies > MAX_EMPTY_REPLIES) return forcedStop(session, CoreStop.EMPTY)
                 // A reply that is only reasoning goes back as it came, so the model can continue the thought.
-                if (reply != null && !dropReasoning && hasReasoning(reply.rawMessage)) session.messages += historyMessage(reply)
-                session.addUserMessage(if (reply?.truncated == true) CUT_REPLY_NUDGE else EMPTY_REPLY_NUDGE)
+                val thought = reply?.takeIf { !dropReasoning && hasReasoning(it.rawMessage) }
+                val cut = reply?.truncated == true
+                emitRetry(session, if (cut && thought != null) "core_cut_thought" else "core_empty_response", emptyReplies)
+                if (emptyReplies > MAX_EMPTY_REPLIES) return forcedStop(session, CoreStop.EMPTY)
+                if (thought != null) session.messages += historyMessage(thought)
+                session.addUserMessage(if (!cut) EMPTY_REPLY_NUDGE else if (thought != null) CUT_THOUGHT_NUDGE else CUT_REPLY_NUDGE)
                 continue
             }
             emptyReplies = 0
@@ -272,7 +274,14 @@ internal class CoreLoop(
             .put("turn", session.turns)
             .put("attempt", attempt)
             .put("reason", reason)
-            .put("message", if (reason == "core_text_only") "Araçsız metin yanıtı; araç ya da finish istendi" else "Boş yanıt ($attempt/$MAX_EMPTY_REPLIES); devam ediliyor"),
+            .put(
+                "message",
+                when (reason) {
+                    "core_text_only" -> "Araçsız metin yanıtı; araç ya da finish istendi"
+                    "core_cut_thought" -> "Uzayan düşünme kesildi; düşünce korundu, araç çağrısı istendi"
+                    else -> "Boş yanıt ($attempt/$MAX_EMPTY_REPLIES); devam ediliyor"
+                },
+            ),
     )
 
     private fun emitToolCall(
@@ -319,9 +328,11 @@ internal class CoreLoop(
             listOf("reasoning_content", "converse_reasoning_blocks", "reasoning", "reasoning_details", "thinking", "thinking_signature")
 
         const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
-        const val CUT_REPLY_NUDGE =
-            "Your reply hit the output limit before it reached a tool call. Think less and call one tool now. " +
-                "Write a long file in parts: create it with the first part, then add the rest with edit_file."
+        private const val IN_PARTS = "Write a long file in parts: create it with the first part, then add the rest with edit_file."
+        const val CUT_REPLY_NUDGE = "Your reply hit the output limit before it reached a tool call. Think less and call one tool now. $IN_PARTS"
+        const val CUT_THOUGHT_NUDGE =
+            "Your reply was cut off before it reached a tool call. Your thoughts so far are kept. Act on them now with the next tool calls, " +
+                "and think on once you see the results. $IN_PARTS"
         const val TEXT_ONLY_NUDGE =
             "Text alone does nothing here. Call a tool to go on, or call finish with your summary when every requirement is done and checked."
         const val USER_MESSAGE_PREFIX = "The user sent this while you were working. The original task still stands; take this into account:\n"

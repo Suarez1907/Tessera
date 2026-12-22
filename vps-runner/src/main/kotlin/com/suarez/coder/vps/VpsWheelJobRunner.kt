@@ -4918,6 +4918,9 @@ class VpsWheelJobRunner(
             /** The conversation in progress. */
             var session: CoreSession? = null
             private var failureStreak = 0
+
+            /** Replies in a row that ended while the model was still thinking. */
+            private var cutThoughts = 0
             private val branchWorker = branch?.let { resolveSwarmBranchBinding(it.branchIndex, spec, freeRouter, roles).binding }
 
             /** The model at work. The main conversation can move to a stronger one while the job runs. */
@@ -4940,6 +4943,7 @@ class VpsWheelJobRunner(
                 freeTier: FreeTierCallContext? = null,
             ): CoreReply {
                 val spentBefore = telemetry.estimatedUsd
+                val mayCut = toolDefinitions != null && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(worker).isOn("think_cap", LayerCost.FREE)
                 val resp =
                     callLlmMessages(
                         watchdog = watchdog,
@@ -4956,15 +4960,20 @@ class VpsWheelJobRunner(
                         customTools = toolDefinitions,
                         allowEmptyResponse = true,
                         maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
+                        streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
                     )
-                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, resp.servedBy ?: worker, resp.usage, roleOverride = role)
+                cutThoughts = if (resp.truncated && resp.text.isBlank() && resp.toolCalls.isEmpty()) cutThoughts + 1 else 0
+                // A stream the reader cut has no token count of its own. Its input was the conversation so far, most of it cached.
+                val known = session?.contextTokens?.takeIf { resp.truncated && resp.usage.input == 0L && it > 0L }
+                val usage = if (known == null) resp.usage else resp.usage.copy(input = known, cached = known)
+                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, resp.servedBy ?: worker, usage, roleOverride = role)
                 return CoreReply(
                     text = resp.text,
                     rawMessage = resp.rawMessage,
                     toolCalls = resp.toolCalls.map { CoreToolCall(it.id, it.name, it.args) },
-                    promptTokens = resp.usage.input,
-                    completionTokens = resp.usage.output,
-                    cachedTokens = resp.usage.cached,
+                    promptTokens = usage.input,
+                    completionTokens = usage.output,
+                    cachedTokens = usage.cached,
                     costUsd = (telemetry.estimatedUsd - spentBefore).coerceAtLeast(0.0),
                     truncated = resp.truncated,
                 )
@@ -6805,6 +6814,7 @@ class VpsWheelJobRunner(
         allowEmptyResponse: Boolean = false,
         /** Output cap of this call; null means the cap of the binding's role. */
         maxOutputTokens: Int? = null,
+        streamLimits: OpenAiSseReader.Limits = OpenAiSseReader.Limits(),
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
@@ -7228,7 +7238,7 @@ class VpsWheelJobRunner(
                             ) { _, freshSocket, heartbeat ->
                                 val client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient)
                                 if (body.optBoolean("stream")) {
-                                    OpenAiSseReader.read(request = currentRequest, client = client, onActivity = heartbeat)
+                                    OpenAiSseReader.read(currentRequest, client, streamLimits, heartbeat)
                                 } else {
                                     Http.executeWithRetry(
                                         request = currentRequest,
@@ -8891,6 +8901,12 @@ class VpsWheelJobRunner(
 
         /** Reasoning counts as output, so the core gets room for a long file plus the thinking before it. */
         private const val CORE_MAX_OUTPUT_TOKENS = 16_384
+
+        /** About 5,000 tokens. The longest reply of a job that went well had 5,400, a written file included. */
+        private const val CORE_MAX_THINKING_CHARS = 20_000
+
+        /** After this many cut thoughts in a row the model may think as long as it wants, so the cap can never hold up a job. */
+        private const val MAX_CUT_THOUGHTS = 2
         private const val MAX_CORE_HINT_FILES = 8
 
         /** A swarm branch does a part of the job, so it gets half the turns of a whole one. */
