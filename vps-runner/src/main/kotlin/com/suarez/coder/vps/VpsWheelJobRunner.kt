@@ -8923,7 +8923,7 @@ class VpsWheelJobRunner(
 
         const val DEFAULT_GRADLE_TASK = "testDebugUnitTest"
 
-        /** "1" lets commands of an evaluation job reach the network, for repositories whose tools download dependencies. */
+        /** "1" lets commands of an evaluation job reach the whole network, for Go and for dependencies from a git host. */
         const val EVAL_NETWORK_FLAG = "TESSERA_EVAL_NETWORK"
 
         /** Longest task text the planner and worker see (the app sends at most ~20k). */

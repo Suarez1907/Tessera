@@ -196,8 +196,8 @@ class VpsLocalTools(
 
     /**
      * True while the agent of an evaluation job works. Its answer is a commit of a public repository, and models do download
-     * it from there. Programs that a command starts (git, curl, pip, ...) then get a proxy that does not exist. Gradle does
-     * not read these variables, so builds still find their dependencies.
+     * it from there. Programs that a command starts (git, curl, pip, ...) then get a proxy that does not exist, except for
+     * package registries. Gradle does not read these variables, so builds still find their dependencies.
      */
     @Volatile
     var networkClosed: Boolean = false
@@ -4887,13 +4887,17 @@ class VpsLocalTools(
         }
 
         /** What a tool answers when a job with [networkClosed] asks for the network. */
-        const val NO_NETWORK_NOTE = "[This job runs without network access. Work with what is in the repository.]"
+        const val NO_NETWORK_NOTE = "[This job has no network access, except to package registries. Work with what is in the repository.]"
 
         /** Nothing listens on port 9, so every connection fails at once. */
         private const val NO_PROXY_THERE = "http://127.0.0.1:9"
+
+        /** Projects could not be built without these. Go's proxy is not one of them: it hands out any public repository. */
+        private const val STILL_OPEN =
+            "localhost,127.0.0.1,::1,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,crates.io,pub.dev,rubygems.org"
         private val NO_NETWORK =
             listOf("http_proxy", "https_proxy", "all_proxy").flatMap { listOf(it, it.uppercase()) }.associateWith { NO_PROXY_THERE } +
-                listOf("no_proxy", "NO_PROXY").associateWith { "localhost,127.0.0.1,::1" } + ("GIT_SSH_COMMAND" to "false")
+                listOf("no_proxy", "NO_PROXY").associateWith { STILL_OPEN } + ("GIT_SSH_COMMAND" to "false")
 
         /** How curl and git (older and newer versions), Go, Python and ssh say it. */
         private val NO_CONNECTION = Regex("""127\.0\.0\.1(?::| port )9\b|via 127\.0\.0\.1\b|urlopen error|ProxyError|Could not read from remote repository""")

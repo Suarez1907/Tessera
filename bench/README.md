@@ -40,9 +40,10 @@ one-commit repository before the agent starts, so it sees no later history eithe
 job (`evalFiles`) and are written just before the verify command.
 
 **The answer is on GitHub too.** This repository is public, and two measured runs found the fix commit there and
-copied it. In evaluation mode the agent's commands therefore have no network; `TESSERA_EVAL_NETWORK=1` on the runner
-opens it for tasks whose tools download packages. Local agents keep the network: search their logs for `github.com`
-before you count a pass.
+copied it. In evaluation mode the agent's commands therefore reach package registries only (npm, PyPI, crates.io,
+pub.dev, RubyGems). Go's module proxy stays closed because it serves any public repository; `TESSERA_EVAL_NETWORK=1` on
+the runner opens everything, for tasks that cannot be built otherwise. Local agents keep the network: search their logs
+for `github.com` before you count a pass.
 
 **Prompts:** most commits on this repository carry a one-line title (some truncated at 111 characters), not the
 original request. Each prompt therefore adds the hidden test names that must pass and the interface the tests call
