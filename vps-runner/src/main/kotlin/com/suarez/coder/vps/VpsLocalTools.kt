@@ -4894,7 +4894,9 @@ class VpsLocalTools(
         private val NO_NETWORK =
             listOf("http_proxy", "https_proxy", "all_proxy").flatMap { listOf(it, it.uppercase()) }.associateWith { NO_PROXY_THERE } +
                 listOf("no_proxy", "NO_PROXY").associateWith { "localhost,127.0.0.1,::1" } + ("GIT_SSH_COMMAND" to "false")
-        private val NO_CONNECTION = Regex("""127\.0\.0\.1(?::| port )9\b|urlopen error|ProxyError|Could not read from remote repository""")
+
+        /** How curl and git (older and newer versions), Go, Python and ssh say it. */
+        private val NO_CONNECTION = Regex("""127\.0\.0\.1(?::| port )9\b|via 127\.0\.0\.1\b|urlopen error|ProxyError|Could not read from remote repository""")
 
         private const val TREE_KILL_WAIT_MS = 2_000L
         private val NO_INPUT = File("/dev/null")

@@ -21,6 +21,8 @@ class EvalNetworkTest {
                 assertTrue(answer.output, answer.output.trimEnd().endsWith(VpsLocalTools.NO_NETWORK_NOTE))
             }
         }
-        assertEquals("other output stays as it is", "done", tools.runRawShell("echo done").output.trim())
+        val refused = listOf("Failed to connect to 127.0.0.1 port 9 after 0 ms", "Failed to connect to github.com port 443 via 127.0.0.1 after 0 ms")
+        for (line in refused) assertEquals("$line\n${VpsLocalTools.NO_NETWORK_NOTE}", tools.runRawShell("printf '$line'").output)
+        assertEquals("other output stays as it is", "Connection refused: localhost:8080", tools.runRawShell("printf 'Connection refused: localhost:8080'").output)
     }
 }
