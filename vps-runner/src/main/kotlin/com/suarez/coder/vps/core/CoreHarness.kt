@@ -29,7 +29,7 @@ internal class CoreHarness(
         val base: String = TreeState.HEAD,
     )
 
-    private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommand(it).output }
+    private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }
 
     /** At a finish the layers are asked in this order: cheap checks first, the build next, the second opinion last. */
     val layers: List<CoreLayer> =

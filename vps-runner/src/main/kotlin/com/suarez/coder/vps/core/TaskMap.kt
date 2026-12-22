@@ -28,7 +28,7 @@ internal class TaskMap(
         val asked = contract.declarations.mapTo(LinkedHashSet()) { it.name }
         val names = namesIn(task, asked)
         val listed = if (names.isEmpty()) emptyList() else files()
-        if (listed.size <= MAX_SCANNED_FILES) listed.forEach { path -> runCatching { scan(path, names) } }
+        if (listed.size <= MAX_SCANNED_FILES) Scan(names).let { scan -> listed.forEach { path -> runCatching { scan.read(path) } } }
 
         val places = LinkedHashMap<String, MutableList<Pair<Name, Int>>>()
         contract.files.filter { File(root, it).isFile }.forEach { places[it] = ArrayList() }
@@ -66,32 +66,37 @@ internal class TaskMap(
         return (spelled.map { Name(it, true) } + parts.map { Name(it, false) }).distinctBy { it.text }.take(MAX_NAMES).associateBy { it.text }
     }
 
-    private fun scan(
-        path: String,
-        names: Map<String, Name>,
+    /** Finds the lines with one of [names]. */
+    private inner class Scan(
+        private val names: Map<String, Name>,
     ) {
-        if (!SourceOutline.isCode(path)) return
-        val file = File(root, path)
-        if (file.length() > MAX_FILE_BYTES) return
-        val text = file.readText()
-        var line = 1
-        var i = 0
-        while (i < text.length) {
-            if (!isWordChar(text[i])) {
-                if (text[i] == '\n') line++
-                i++
-                continue
-            }
-            val from = i
-            while (i < text.length && isWordChar(text[i])) i++
-            if (i - from !in NAME_LENGTH) continue
-            val name = names[text.substring(from, i)] ?: continue
-            val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
-            note(name, path, line, text.substring(text.lastIndexOf('\n', from) + 1, end))
-        }
-    }
+        /** For a first letter the lengths of the names that start with it, one bit each. Most words are ruled out by that. */
+        private val lengths = LongArray(ASCII).also { bits -> names.keys.forEach { bits[it[0].code] = bits[it[0].code] or (1L shl it.length) } }
 
-    private fun isWordChar(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+        fun read(path: String) {
+            if (!SourceOutline.isCode(path)) return
+            val file = File(root, path)
+            if (file.length() > MAX_FILE_BYTES) return
+            val text = file.readText()
+            var line = 1
+            var i = 0
+            while (i < text.length) {
+                if (!isWordChar(text[i])) {
+                    if (text[i] == '\n') line++
+                    i++
+                    continue
+                }
+                val from = i
+                while (i < text.length && isWordChar(text[i])) i++
+                if (i - from !in NAME_LENGTH || lengths[text[from].code] and (1L shl (i - from)) == 0L) continue
+                val name = names[text.substring(from, i)] ?: continue
+                val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
+                note(name, path, line, text.substring(text.lastIndexOf('\n', from) + 1, end))
+            }
+        }
+
+        private fun isWordChar(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+    }
 
     private fun note(
         name: Name,
@@ -136,7 +141,8 @@ internal class TaskMap(
         for ((name, line) in found.sortedBy { it.second }.take(MAX_PER_FILE)) {
             val end = SourceOutline.find(path, lines, name.text).firstOrNull { line in it.start..it.end }?.end ?: line
             out.append("\n  ").append(if (end > line) "$line-$end" else "$line").append("| ").append(lines[line - 1].trim().removeSuffix("{").trim().take(MAX_TEXT))
-            val users = name.used.filterKeys { it != path }
+            // With two declarations of one name nobody can tell from the text which of them a line means.
+            val users = if (name.declared.size == 1) name.used.filterKeys { it != path } else emptyMap()
             if (users.isNotEmpty()) out.append("\n    ").append(usedIn(users))
         }
         if (found.size > MAX_PER_FILE) out.append("\n  … and ${found.size - MAX_PER_FILE} more names of the task")
@@ -168,6 +174,7 @@ internal class TaskMap(
         private const val MEMBER_INDENT = 4
         private const val MAX_SCANNED_FILES = 20_000
         private const val MAX_FILE_BYTES = 2_000_000L
+        private const val ASCII = 128
         private val NAME_LENGTH = 4..60
         private val WORD = Regex("""[A-Za-z_]\w*""")
         private val QUOTED = Regex("""`([^`\n]+)`""")

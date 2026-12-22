@@ -16,7 +16,7 @@ internal class CoreToolbox(
     private val tools: VpsLocalTools,
     private val readOnly: Boolean = false,
     base: String = TreeState.HEAD,
-    val tree: TreeState = TreeState(worktreeRoot, base) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } },
+    val tree: TreeState = TreeState(worktreeRoot, base) { args -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } },
     private val shell: CoreShell = CoreShell(worktreeRoot, tools),
     /** Says why this job may not write a path or run a command; null allows it. A swarm branch owns only some files. */
     private val writeBlock: (String) -> String? = { null },

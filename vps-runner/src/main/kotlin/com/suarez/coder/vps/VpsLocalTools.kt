@@ -1745,6 +1745,9 @@ class VpsLocalTools(
 
     internal fun runCommand(args: List<String>): CommandResult = commandRunner.run(args, root)
 
+    /** Like [runCommand] with all of the output, for lists that a program reads and no model, such as every file of the repository. */
+    internal fun runCommandInFull(args: List<String>): CommandResult = (if (commandRunner === DefaultCommandRunner) FullOutputCommandRunner else commandRunner).run(args, root)
+
     internal fun runCommandAt(args: List<String>, directory: File): CommandResult = commandRunner.run(args, directory)
 
     /**
@@ -4937,6 +4940,9 @@ class VpsLocalTools(
 
         /** Like [DefaultCommandRunner] but keeps the whole output up to the critic's diff limit. */
         private val FullDiffCommandRunner: CommandRunner = createCommandRunner(maxOutputChars = MAX_ADVERSARIAL_DIFF_CHARS + 1)
+
+        private const val MAX_FULL_OUTPUT_CHARS = 32_000_000
+        private val FullOutputCommandRunner: CommandRunner = createCommandRunner(maxOutputChars = MAX_FULL_OUTPUT_CHARS)
 
         /** `bash -lc` inside [workdir]. Kills the process tree when [timeoutSec] elapses (exit 124). */
         val DefaultShellRunner: ShellRunner =

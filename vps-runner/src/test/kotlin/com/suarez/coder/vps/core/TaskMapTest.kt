@@ -56,6 +56,25 @@ class TaskMapTest {
     }
 
     @Test
+    fun aNameWithTwoDeclarationsHasNoListOfUses() {
+        repo.write("server/src/main/kotlin/b/PriceParser.kt", "package b\n\nclass PriceParser\n")
+        val text = map("`PriceParser` must keep the sign.")
+        assertTrue(text, text.contains("server/src/main/kotlin/b/PriceParser.kt (3 lines)\n  3| class PriceParser"))
+        assertTrue(text, text.contains("  4-13| class PriceParser("))
+        assertFalse("which of the two a line means is anybody's guess", text.contains("used in"))
+    }
+
+    /** A command's output is cut for the model at 64K characters. The list of files is for the program and has to be whole. */
+    @Test
+    fun seesTheLastFileOfALargeRepository() {
+        val folder = "docs/" + "a-folder-with-a-long-name/".repeat(8)
+        for (i in 1..400) repo.write("$folder$i.md", "")
+        repo.write("zzz/src/main/kotlin/a/LastOfAll.kt", "package a\n\nclass LastOfAll\n")
+        val text = map("Fix `LastOfAll`.")
+        assertTrue(text, text.contains("zzz/src/main/kotlin/a/LastOfAll.kt"))
+    }
+
+    @Test
     fun saysWhatDoesNotExistYet() {
         val text =
             map(
