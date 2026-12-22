@@ -24,6 +24,10 @@ internal class MinimalCodingLoop(
     private val compactTriggerTokens: Long = DEFAULT_COMPACT_TRIGGER_TOKENS,
     private val keepRecentMessages: Int = DEFAULT_KEEP_RECENT_MESSAGES,
     private val enablePromptContractCheck: Boolean = isPromptContractCheckEnabledFromEnv(),
+    /** S3: the one-turn critic. Null (no critic binding) means finish is never reviewed. */
+    private val finalDiffCritic: FinalDiffCritic.Llm? = null,
+    /** S3: the final unified diff, read only when the worker first calls finish. */
+    private val diffSnapshot: () -> String = { "" },
 ) {
     data class ToolCall(
         val id: String,
@@ -85,6 +89,8 @@ internal class MinimalCodingLoop(
         var lastShellFailed = false
         var lastShellFailureCommand = ""
         var contractNudges = 0
+        // S3: the critic runs at most once per job, on the first finish that gets past the contract check.
+        var finalDiffCriticRan = false
 
         while (turns < maxTurns) {
             checkpoint()
@@ -244,6 +250,53 @@ internal class MinimalCodingLoop(
                                 .put("content", rejectionText),
                         )
                         continue
+                    }
+                    // Reviewed only while the worker could still act on a nudge; otherwise a done job would end as
+                    // max_turns or budget_limit.
+                    val canContinue = turns < maxTurns && (maxBudgetUsd <= 0.0 || totalCostUsd < maxBudgetUsd)
+                    if (finalDiffCritic != null && !finalDiffCriticRan && canContinue) {
+                        finalDiffCriticRan = true
+                        val diff = runCatching { diffSnapshot() }.getOrDefault("")
+                        val review = FinalDiffCritic.review(prompt, diff, finalDiffCritic)
+                        val reply = review.reply
+                        if (review.verdict != FinalDiffCritic.Verdict.SKIPPED) {
+                            reply?.let { totalCostUsd += it.costUsd }
+                            emit(
+                                "final_diff_critic",
+                                JSONObject()
+                                    .put("turn", turns)
+                                    .put("role", "critic")
+                                    .put("verdict", review.verdict.name)
+                                    .put("defectPreview", review.defect.take(300))
+                                    .put("costUsd", reply?.costUsd ?: 0.0)
+                                    .put("promptTokens", reply?.promptTokens ?: 0L)
+                                    .put("completionTokens", reply?.completionTokens ?: 0L)
+                                    .put("cachedTokens", reply?.cachedTokens ?: 0L)
+                                    .put("message", "Final diff critic · ${review.verdict.name}"),
+                            )
+                        }
+                        val budgetLeft = maxBudgetUsd <= 0.0 || totalCostUsd < maxBudgetUsd
+                        if (review.verdict == FinalDiffCritic.Verdict.DEFECT && budgetLeft) {
+                            val nudge = FinalDiffCritic.nudgeText(review.defect)
+                            emit(
+                                "tool_result",
+                                JSONObject()
+                                    .put("turn", turns)
+                                    .put("step", totalToolCalls)
+                                    .put("tool", "finish")
+                                    .put("chars", nudge.length)
+                                    .put("preview", nudge.take(400)),
+                            )
+                            // Append-only, like the contract nudge: earlier messages stay byte-identical for the KV cache.
+                            messages.add(
+                                JSONObject()
+                                    .put("role", "tool")
+                                    .put("tool_call_id", call.id)
+                                    .put("name", "finish")
+                                    .put("content", nudge),
+                            )
+                            continue
+                        }
                     }
                     emit(
                         "tool_result",

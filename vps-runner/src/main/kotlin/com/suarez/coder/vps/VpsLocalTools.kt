@@ -1840,6 +1840,42 @@ class VpsLocalTools(
     }
 
     /**
+     * S3: the job's net change as one redacted unified diff: merge-base to worktree, plus files git does not track yet.
+     * Blank when nothing changed. Throws [AdversarialDiffUnavailableException] when git cannot produce it.
+     */
+    fun finalUnifiedDiff(
+        baseBranch: String,
+        additionalSecrets: Collection<String> = emptyList(),
+    ): String {
+        require(isSafeBranch(baseBranch)) { "Final diff base branch is invalid." }
+        val runner = if (commandRunner === DefaultCommandRunner) FullDiffCommandRunner else commandRunner
+        val base =
+            listOf(baseBranch, "origin/$baseBranch").firstOrNull { gitRefResolves(it) }?.let { ref ->
+                val res = commandRunner.run(listOf("git", "merge-base", ref, "HEAD"), root)
+                res.output.trim().takeIf { res.exitCode == 0 && it.matches(Regex("[0-9a-fA-F]{7,64}")) }
+            } ?: "HEAD"
+        val tracked = runner.run(listOf("git", "diff", "--no-color", "--no-ext-diff", base, "--"), root)
+        if (tracked.exitCode != 0) throw AdversarialDiffUnavailableException("Final diff failed (exit=${tracked.exitCode}).")
+        // ls-files lists each new file; `git status` would collapse a new directory into one entry.
+        val others = runner.run(listOf("git", "ls-files", "--others", "--exclude-standard", "-z"), root)
+        if (others.exitCode != 0) throw AdversarialDiffUnavailableException("New file list failed (exit=${others.exitCode}).")
+        val newFiles = others.output.split('\u0000').filter { it.isNotBlank() && !isExcludedToolOrCachePath(it) }
+        val raw =
+            buildString {
+                append(tracked.output)
+                for (path in newFiles.take(MAX_FINAL_DIFF_NEW_FILES)) {
+                    if (isNotEmpty() && !endsWith("\n")) append('\n')
+                    // --no-index exits 1 when the files differ, which is the normal case here.
+                    append(runner.run(listOf("git", "diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", path), root).output)
+                }
+                if (newFiles.size > MAX_FINAL_DIFF_NEW_FILES) {
+                    append("\n...[diff truncated: ${newFiles.size - MAX_FINAL_DIFF_NEW_FILES} more new files]\n")
+                }
+            }
+        return if (raw.isBlank()) "" else redactSensitiveText(raw, additionalSecrets)
+    }
+
+    /**
      * The change the Critic reviews, as raw unified diff text: committed branch work plus uncommitted edits.
      * Input for [PreCriticStaticGuard]. Not redacted: the guard reports file, line and kind, never the matched text.
      */
@@ -3452,6 +3488,8 @@ class VpsLocalTools(
         if (strategy == TolerantBlockMatcher.Strategy.EXACT) "" else " (toleranslı eşleşme: ${strategy.label})"
 
     companion object {
+        private const val MAX_FINAL_DIFF_NEW_FILES = 50
+
         private val X_ACCESS_TOKEN_REGEX = Regex("""x-access-token:[^@\s]+@""")
         private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+""")
         private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}""")
