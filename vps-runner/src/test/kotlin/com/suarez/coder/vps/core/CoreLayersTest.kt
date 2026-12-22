@@ -250,26 +250,47 @@ class CoreLayersTest {
             assertTrue(notes[2], notes[2].contains("survived 3 different edits"))
         }
 
+    /** An Android module with twelve test classes, one of which uses `Screen`. The layer sees jobs for [task]. */
+    private fun androidSuiteLayer(task: String): SuiteLayer {
+        repo.gradlew("exit 0")
+        repo.write("app/build.gradle.kts", "plugins { id(\"com.android.application\") }\n")
+        repo.write("app/src/main/kotlin/a/Screen.kt", "package a\n\nclass Screen\n")
+        for (n in 1..12) repo.write("app/src/test/kotlin/a/Part${n}Test.kt", "package a\n\nclass Part${n}Test {\n    @Test\n    fun t() = ${if (n == 5) "Screen()" else "1"}\n}\n")
+        repo.commit()
+        return SuiteLayer(task, repo.toolbox, AffectedTests(repo.root) { repo.tools.runCommand(it).output }, ScriptedHost())
+    }
+
+    private fun changeScreen(session: CoreSession) =
+        repo.call(session, "write_file", "path" to "app/src/main/kotlin/a/Screen.kt", "content" to "package a\n\nclass Screen(val x: Int = 1)\n")
+
     @Test
     fun aWholeAndroidSuiteRunsOnlyWhenTheModelInsists() =
         runBlocking {
-            repo.gradlew("exit 0")
-            repo.write("app/build.gradle.kts", "plugins { id(\"com.android.application\") }\n")
-            repo.write("app/src/main/kotlin/a/Screen.kt", "package a\n\nclass Screen\n")
-            for (n in 1..12) repo.write("app/src/test/kotlin/a/Part${n}Test.kt", "package a\n\nclass Part${n}Test {\n    @Test\n    fun t() = ${if (n == 5) "Screen()" else "1"}\n}\n")
-            repo.commit()
+            val layer = androidSuiteLayer("Change the screen.")
             val command = "./gradlew :app:testDebugUnitTest 2>&1 | tail -40"
-
-            fun layer(task: String) = SuiteLayer(task, repo.toolbox, AffectedTests(repo.root) { repo.tools.runCommand(it).output }, ScriptedHost())
-            val layer = layer("Change the screen.")
             val session = repo.session()
             assertEquals("nothing is changed yet", null, layer.onCommand(command, session))
-            repo.call(session, "write_file", "path" to "app/src/main/kotlin/a/Screen.kt", "content" to "package a\n\nclass Screen(val x: Int = 1)\n")
+            changeScreen(session)
             val swap = layer.onCommand(command, session)!!
             assertEquals("./gradlew :app:testDebugUnitTest --tests '*.Part5Test' 2>&1 | tail -40", swap.command)
             assertTrue(swap.note, swap.note.startsWith("Of :app only the tests that mention what you changed ran: Part5Test."))
             assertEquals("it insists", null, layer.onCommand("./gradlew :app:testDebugUnitTest 2>&1 | tail -20", session))
-            assertEquals("the task asks for it", null, layer("Run ./gradlew :core:test :app:testDebugUnitTest at the end.").onCommand(command, session))
+        }
+
+    @Test
+    fun aSuiteTheTaskAsksForRunsWholeUntilItHasPassed() =
+        runBlocking {
+            val layer = androidSuiteLayer("Run ./gradlew :core:test :app:testDebugUnitTest at the end.")
+            val command = "./gradlew :core:test :app:testDebugUnitTest"
+            val session = repo.session()
+            changeScreen(session)
+            assertEquals(null, layer.onCommand(command, session))
+            session.work.recordCheck(CheckRun(command, BuildCommands.Kind.TEST, false, session.work.editSeq, listOf("a.Part7Test.t: broken")))
+            assertEquals("it failed, so it has to run again", null, layer.onCommand(command, session))
+            session.work.recordCheck(CheckRun(command, BuildCommands.Kind.TEST, true, session.work.editSeq))
+            val swap = layer.onCommand("./gradlew :app:testDebugUnitTest", session)!!
+            assertEquals("./gradlew :app:testDebugUnitTest --tests '*.Part5Test'", swap.command)
+            assertTrue(swap.note, swap.note.startsWith("The whole suite passed earlier in this job. Of :app only the tests"))
         }
 
     @Test

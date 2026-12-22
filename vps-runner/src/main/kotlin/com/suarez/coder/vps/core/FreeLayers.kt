@@ -159,7 +159,8 @@ internal class VerifyLayer(
 /**
  * Cuts a whole Android test suite down to the tests that can see the change. Models like to end a job with every suite of
  * the repository, although `finish` runs the tests that matter. In the measured jobs the Android one took 5 to 15 minutes
- * and found nothing. Nothing is forbidden: the same command sent again runs as it is.
+ * and found nothing. A suite that the task asks for runs whole until it has passed once; after that only what changed since
+ * can break it. Nothing is forbidden: the same command sent again runs as it is.
  */
 internal class SuiteLayer(
     task: String,
@@ -169,7 +170,8 @@ internal class SuiteLayer(
 ) : CoreLayer {
     override val id = "suite"
     override val cost = LayerCost.FREE
-    private var runWhole = ASKED_FOR.containsMatchIn(task)
+    private val askedFor = ASKED_FOR.containsMatchIn(task)
+    private var runWhole = false
     private var lastCut: Pair<Set<String>, Int>? = null
 
     override suspend fun onCommand(
@@ -177,7 +179,10 @@ internal class SuiteLayer(
         session: CoreSession,
     ): CommandSwap? {
         if (runWhole) return null
-        val cut = affected.withoutWholeAndroidSuites(command, toolbox.changedPaths()) ?: return null
+        val changed = toolbox.changedPaths()
+        val cut = affected.withoutWholeAndroidSuites(command, changed) ?: return null
+        val passed = session.work.checks.any { it.passed && affected.withoutWholeAndroidSuites(it.command, changed)?.testClasses?.keys.orEmpty().containsAll(cut.testClasses.keys) }
+        if (askedFor && !passed) return null
         val asked = cut.testClasses.keys to session.work.editSeq
         if (asked == lastCut) {
             runWhole = true
@@ -189,7 +194,8 @@ internal class SuiteLayer(
             cut.testClasses.entries.joinToString(" ") { (module, classes) ->
                 if (classes.isEmpty()) "No test in $module mentions what you changed, so its tests were only compiled." else "Of $module only the tests that mention what you changed ran: ${classes.joinToString(", ")}."
             }
-        return CommandSwap(cut.command, "$ran The whole suite takes many minutes. Send the same command again if you need all of it.")
+        val before = if (passed) "The whole suite passed earlier in this job. " else ""
+        return CommandSwap(cut.command, "$before$ran The whole suite takes many minutes. Send the same command again if you need all of it.")
     }
 
     companion object {
