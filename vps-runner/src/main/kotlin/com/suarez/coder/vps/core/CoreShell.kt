@@ -26,6 +26,8 @@ internal class CoreShell(
         val kind: BuildCommands.Kind,
         val passed: Boolean,
         val failures: List<String>,
+        /** See [CheckRun.passedClasses]. */
+        val passedClasses: Set<String> = emptySet(),
     )
 
     private var checkNumber = 0
@@ -81,6 +83,7 @@ internal class CoreShell(
         val shownCode = if (passed || buildCode != 0) buildCode else 1
         val failures = if (passed) emptyList() else failuresOf(full, startedMs)
         val shown = BuildCommands.withoutNoise(raw.output)
+        val suites = if (kind == BuildCommands.Kind.TEST) runCatching { JUnitFailureReader.suites(worktreeRoot, startedMs - 1_000L) }.getOrDefault(emptyList()) else emptyList()
 
         val text =
             buildString {
@@ -89,11 +92,12 @@ internal class CoreShell(
                 if (!passed && raw.exitCode == 0) append(" (the build failed; the last command of the line returned 0)")
                 if (passed && raw.exitCode != 0) append(" (the build passed; a later command of the line returned ${raw.exitCode})")
                 append('\n').append(clip(shown))
-                append(if (passed) testsRan(kind, startedMs) + BuildCommands.upToDateNote(shown) else failureDetails(shown, failures, full, log))
+                append(if (passed) testsRan(suites) + BuildCommands.upToDateNote(shown) else failureDetails(shown, failures, full, log))
             }
         statusFile.delete()
         if (log.isFile && log.length() == 0L) log.delete()
-        return Run(shownCode, text, Check(kind, passed, failures.map { it.line }))
+        val good = suites.filter { it.failed == 0 }.mapTo(HashSet()) { "${it.task} ${it.testClass.substringAfterLast('.')}" }
+        return Run(shownCode, text, Check(kind, passed, failures.map { it.line }, good))
     }
 
     /** One thing that failed. [line] names it; [at] is where in the project it happened and shifts with every edit. */
@@ -103,16 +107,11 @@ internal class CoreShell(
     )
 
     /** Says which tests ran, because a build that passed prints nothing about them and models go looking for proof. */
-    private fun testsRan(
-        kind: BuildCommands.Kind,
-        startedMs: Long,
-    ): String {
-        if (kind != BuildCommands.Kind.TEST) return ""
-        val ran = runCatching { JUnitFailureReader.ran(worktreeRoot, startedMs - 1_000L) }.getOrDefault(emptyMap())
-        if (ran.isEmpty()) return ""
-        val names = ran.keys.map { it.substringAfterLast('.') }
+    private fun testsRan(suites: List<JUnitFailureReader.Suite>): String {
+        if (suites.isEmpty()) return ""
+        val names = suites.map { it.testClass.substringAfterLast('.') }.distinct()
         val more = if (names.size > MAX_NAMED_CLASSES) " and ${names.size - MAX_NAMED_CLASSES} more classes" else ""
-        return "\n[harness] ${ran.values.sum()} tests ran and passed: ${names.take(MAX_NAMED_CLASSES).joinToString(", ")}$more"
+        return "\n[harness] ${suites.sumOf { it.tests }} tests ran and passed: ${names.take(MAX_NAMED_CLASSES).joinToString(", ")}$more"
     }
 
     /** What failed, without repeating lines the model already sees. */

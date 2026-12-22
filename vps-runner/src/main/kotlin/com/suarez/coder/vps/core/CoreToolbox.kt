@@ -91,7 +91,7 @@ internal class CoreToolbox(
         session: CoreSession,
     ): CoreShell.Run {
         session.work.syncTree(tree.fingerprint())
-        run.check?.let { session.work.recordCheck(CheckRun(command.trim(), it.kind, it.passed, session.work.editSeq, it.failures)) }
+        run.check?.let { session.work.recordCheck(CheckRun(command.trim(), it.kind, it.passed, session.work.editSeq, it.failures, it.passedClasses)) }
         return run
     }
 

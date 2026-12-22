@@ -9,6 +9,8 @@ internal data class CheckRun(
     val editSeq: Int,
     /** Failing test names or compiler error lines; empty when the check passed. */
     val failures: List<String> = emptyList(),
+    /** Test classes without a failure in this run, as `:core:test PriceTest`. A run that failed has them too. */
+    val passedClasses: Set<String> = emptySet(),
 )
 
 /** What the job has changed and checked so far. Layers read it; the toolbox writes it. */
@@ -28,6 +30,9 @@ internal class WorkState {
 
     /** Checks that passed on exactly the current files. */
     val passedNow: List<CheckRun> get() = runs.filter { it.passed && it.editSeq == editSeq }
+
+    /** Test classes that passed on exactly the current files, see [CheckRun.passedClasses]. */
+    val passedClassesNow: Set<String> get() = runs.filter { it.editSeq == editSeq }.flatMapTo(HashSet()) { it.passedClasses }
 
     fun recordEdit(
         path: String,

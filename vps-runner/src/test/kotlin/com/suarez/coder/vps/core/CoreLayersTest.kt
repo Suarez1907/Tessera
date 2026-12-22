@@ -75,6 +75,55 @@ class CoreLayersTest {
             assertEquals("the same failure is not raised twice", 0, layer.onFinish(session, "done").size)
         }
 
+    /** Tests that write reports. `SlowTest` fails in the first run and passes from then on. */
+    private fun flakyTests() {
+        repo.write(".gitignore", "build/\n")
+        repo.write("core/src/test/kotlin/a/SlowTest.kt", "package a\n\nclass SlowTest {\n    @Test\n    fun waits() { Price() }\n}\n")
+        repo.gradlew(
+            """
+            echo "${'$'}*" >> .tessera/runs.txt
+            dir=core/build/test-results/test; mkdir -p ${'$'}dir; code=0
+            for name in PriceTest SlowTest; do
+              case "${'$'}*" in *${'$'}name*) ;; *) continue ;; esac
+              if [ ${'$'}name = SlowTest ] && [ ! -f .tessera/slept ]; then
+                touch .tessera/slept; code=1
+                echo '<testsuite name="a.SlowTest" tests="1" failures="1" errors="0"><testcase classname="a.SlowTest" name="waits"><failure message="timed out"/></testcase></testsuite>' > ${'$'}dir/TEST-a.SlowTest.xml
+              else
+                echo "<testsuite name=\"a.${'$'}name\" tests=\"1\" failures=\"0\" errors=\"0\"/>" > ${'$'}dir/TEST-a.${'$'}name.xml
+              fi
+            done
+            [ ${'$'}code = 0 ] && echo "BUILD SUCCESSFUL in 1s" || echo "BUILD FAILED in 1s"; exit ${'$'}code
+            """.trimIndent(),
+        )
+        repo.commit()
+    }
+
+    private fun commands(): List<String> = repo.root.resolve(".tessera/runs.txt").readLines()
+
+    @Test
+    fun verifyGivesALoneFailureASecondRunOfItsOwn() =
+        runBlocking {
+            flakyTests()
+            val host = ScriptedHost()
+            val session = repo.session()
+            edit(session, "good")
+            assertEquals(emptyList<String>(), VerifyLayer(repo.toolbox, affected, host).onFinish(session, "done"))
+            assertEquals(listOf(":core:test --tests *.PriceTest --tests *.SlowTest", ":core:test --tests *.SlowTest"), commands())
+            assertEquals(listOf(false, true), host.events.filter { it.first == "core_verify" }.map { it.second.getBoolean("passed") })
+        }
+
+    @Test
+    fun verifyDoesNotRepeatTestClassesThatPassedOnTheseFiles() =
+        runBlocking {
+            flakyTests()
+            val session = repo.session()
+            edit(session, "good")
+            val first = repo.call(session, "run_shell", "command" to "./gradlew :core:test --tests '*PriceTest' --tests '*SlowTest'")
+            assertTrue(first, first.contains("SlowTest.waits: timed out"))
+            assertEquals(0, VerifyLayer(repo.toolbox, affected, ScriptedHost()).onFinish(session, "done").size)
+            assertEquals(":core:test --tests *.SlowTest", commands().last())
+        }
+
     @Test
     fun verifyAcceptsWhatTheModelTestedItself() =
         runBlocking {

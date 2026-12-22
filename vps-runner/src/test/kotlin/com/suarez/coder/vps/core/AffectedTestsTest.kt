@@ -74,6 +74,27 @@ class AffectedTestsTest {
     }
 
     @Test
+    fun testClassesThatPassedAreLeftOut() {
+        val plan = affected.plan(listOf("core/src/main/kotlin/a/Price.kt"))!!
+        assertEquals("./gradlew :server:test --tests '*.InvoiceTest'", plan.commandFor(emptyList(), setOf(":core:test PriceTest")))
+        assertEquals("the same name in another module", "./gradlew :core:test --tests '*.PriceTest' :server:test --tests '*.InvoiceTest'", plan.commandFor(emptyList(), setOf(":server:test PriceTest")))
+        assertNull(plan.commandFor(emptyList(), setOf(":core:test PriceTest", ":server:test InvoiceTest")))
+    }
+
+    @Test
+    fun aCentralClassIsTestedWhereTheChangeIs() {
+        repo.write("app/src/main/kotlin/a/Model.kt", "package a\n\nclass Model {\n    fun load() = 1\n\n    fun save(): Int {\n        return 2\n    }\n}\n")
+        for (n in 10..30) repo.write("app/src/test/kotlin/a/Screen${n}Test.kt", test("Screen${n}Test", if (n == 28) "Model().save()" else "Model()"))
+        repo.write("app/src/test/kotlin/a/ModelTest.kt", test("ModelTest", "Model()"))
+        repo.commit()
+        repo.write("app/src/main/kotlin/a/Model.kt", "package a\n\nclass Model {\n    fun load() = 1\n\n    fun save(): Int {\n        return 3\n    }\n}\n")
+        val command = affected.plan(repo.toolbox.changedPaths())!!.commandFor(emptyList())!!
+        val classes = Regex("""\*\.(\w+)""").findAll(command).map { it.groupValues[1] }.toList()
+        assertEquals("Android tests start slowly, so there are few of them", 8, classes.size)
+        assertTrue(command, "ModelTest" in classes && "Screen28Test" in classes)
+    }
+
+    @Test
     fun documentsNeedNoTests() {
         assertNull(affected.plan(listOf("README.md", "docs/a.md")))
         assertNull(affected.plan(listOf("bench/run.sh")))

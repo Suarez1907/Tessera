@@ -55,25 +55,52 @@ internal class VerifyLayer(
         val changed = toolbox.changedPaths()
         if (changed.isEmpty()) return emptyList()
         val plan = affected.plan(changed)
-        val command = plan?.commandFor(session.work.passedNow.map { it.command })
+        val command = plan?.let { open(it, session) }
         if (command == null) {
             val last = session.work.lastCheck
             // No test runner is known here, so the newest result of the model's own check is what counts.
             if (plan != null || last == null || last.passed || last.editSeq != session.work.editSeq) return emptyList()
             return reject(last.failures, "The last check failed: ${last.command.take(200)}")
         }
-        host.checkpoint()
-        host.emit("status", JSONObject().put("message", "Bitirmeden önce doğrulanıyor: ${command.take(240)}"))
-        val run = toolbox.runForHarness(command, session)
+        var run = check(command, session)
+        // One or two failures among tests that passed, in classes that have nothing to do with the changed files by name:
+        // on a busy machine that is often a test that ran out of time, so it gets a second run of its own.
+        val again = open(plan, session)
+        if (run.check?.passed == false && again != null && again != command && seemsUnrelated(run.check?.failures.orEmpty(), changed)) run = check(again, session)
         val check = run.check
-        host.emit(
-            "core_verify",
-            JSONObject().put("turn", session.turns).put("command", command.take(600)).put("passed", check?.passed == true).put("exit", run.exitCode).put("failures", check?.failures.orEmpty().size),
-        )
         if (check?.passed == true) return emptyList()
         // Too slow to run here, or nothing to run: the delivery gate and CI still look at the change.
         if (run.exitCode == TIMED_OUT || run.text.contains(NO_TESTS)) return emptyList()
         return reject(check?.failures.orEmpty(), "This check fails on your change: $command\n${run.text.takeLast(MAX_OUTPUT_CHARS)}")
+    }
+
+    /** What [plan] still has to run after everything that passed on the current files. */
+    private fun open(
+        plan: AffectedTests.Plan,
+        session: CoreSession,
+    ): String? = plan.commandFor(session.work.passedNow.map { it.command }, session.work.passedClassesNow)
+
+    private suspend fun check(
+        command: String,
+        session: CoreSession,
+    ): CoreShell.Run {
+        host.checkpoint()
+        host.emit("status", JSONObject().put("message", "Bitirmeden önce doğrulanıyor: ${command.take(240)}"))
+        val run = toolbox.runForHarness(command, session)
+        host.emit(
+            "core_verify",
+            JSONObject().put("turn", session.turns).put("command", command.take(600)).put("passed", run.check?.passed == true).put("exit", run.exitCode).put("failures", run.check?.failures.orEmpty().size),
+        )
+        return run
+    }
+
+    private fun seemsUnrelated(
+        failures: List<String>,
+        changed: List<String>,
+    ): Boolean {
+        val classes = failures.mapNotNull { TEST_FAILURE.find(it)?.groupValues?.get(1) }.distinct()
+        if (classes.isEmpty() || classes.size > MAX_RETRIED_CLASSES || failures.any { !TEST_FAILURE.containsMatchIn(it) }) return false
+        return classes.none { name -> changed.any { name.startsWith(it.substringAfterLast('/').substringBeforeLast('.')) } }
     }
 
     private fun reject(
@@ -92,6 +119,10 @@ internal class VerifyLayer(
         private const val MAX_OUTPUT_CHARS = 8_000
         private const val TIMED_OUT = 124
         private const val NO_TESTS = "No tests found for given includes"
+        private const val MAX_RETRIED_CLASSES = 2
+
+        /** `a.b.PriceTest.adds: message`; group 1 is the class. */
+        private val TEST_FAILURE = Regex("""^(?:[\w$]+\.)*([A-Z]\w*)\.[^:/]+: """)
     }
 }
 

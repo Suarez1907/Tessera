@@ -29,9 +29,16 @@ internal class AffectedTests(
         val runner: String,
         val steps: List<Step>,
     ) {
-        /** The command for the steps that [passed] commands have not covered yet; null when all are covered. */
-        fun commandFor(passed: List<String>): String? {
-            val open = steps.filterNot { step -> passed.any { covers(it, step) } }
+        /** The command for the steps that [passed] commands and [passedClasses] have not covered yet; null when all are covered. */
+        fun commandFor(
+            passed: List<String>,
+            passedClasses: Set<String> = emptySet(),
+        ): String? {
+            val open =
+                steps.mapNotNull { step ->
+                    val left = step.copy(testClasses = step.testClasses.filterNot { "${step.task} $it" in passedClasses })
+                    left.takeUnless { (step.testClasses.isNotEmpty() && left.testClasses.isEmpty()) || passed.any { covers(it, left) } }
+                }
             if (open.isEmpty()) return null
             return (listOf(runner) + open.map { step -> step.task + step.testClasses.joinToString("") { " --tests '*.$it'" } }).joinToString(" ").trim().removePrefix("&& ")
         }
@@ -58,6 +65,9 @@ internal class AffectedTests(
     ) {
         val testTask: String get() = if (android) "$path:testDebugUnitTest" else "$path:test"
         val compileTask: String get() = if (android) "$path:compileDebugUnitTestKotlin" else "$path:testClasses"
+
+        /** Android tests start slowly, and one class can take a minute and a half. */
+        val maxTestClasses: Int get() = if (android) MAX_ANDROID_TEST_CLASSES else MAX_TEST_CLASSES
     }
 
     fun plan(changed: List<String>): Plan? {
@@ -108,14 +118,17 @@ internal class AffectedTests(
         if (byModule.isEmpty()) return null
 
         val classes = LinkedHashMap<Module, LinkedHashSet<String>>()
+        val closest = LinkedHashMap<Module, Set<String>>()
         val compileOnly = LinkedHashSet<Module>()
         for ((module, files) in byModule) {
             val (tests, main) = files.partition { isTestPath(it) }
             val found = classes.getOrPut(module) { LinkedHashSet() }
             tests.forEach { found += testClassesIn(it) }
+            val own = found.toSet()
             val names = main.flatMap { namesOf(it) }.distinct()
             if (names.isEmpty()) continue
             found += testsMentioning(module, names)
+            if (found.size > module.maxTestClasses) closest[module] = own + changedNames(main).let { if (it.isEmpty()) emptyList() else testsMentioning(module, it) }
             val declarationsChanged = changesDeclarations(main)
             for (user in modules.filter { it != module && it.buildText.contains("project(\"${module.path}\")") }) {
                 // Building an Android app takes minutes, so it is compiled only when code it calls may have changed.
@@ -126,12 +139,10 @@ internal class AffectedTests(
         }
         val steps =
             classes.map { (module, found) ->
-                when {
-                    found.isEmpty() -> Step(module.compileTask)
-                    // Too many matches means the change is broad: run the module's tests without a filter.
-                    found.size > MAX_TEST_CLASSES && !module.android -> Step(module.testTask)
-                    else -> Step(module.testTask, found.sortedByDescending { name -> namesMatch(name, byModule[module].orEmpty()) }.take(MAX_TEST_CLASSES).sorted())
-                }
+                // Dozens of tests mention a central class. The ones for the changed file and the changed functions come first.
+                val near = closest[module].orEmpty()
+                val ranked = found.sortedByDescending { name -> (if (namesMatch(name, byModule[module].orEmpty())) 2 else 0) + (if (name in near) 1 else 0) }
+                if (found.isEmpty()) Step(module.compileTask) else Step(module.testTask, ranked.take(module.maxTestClasses).sorted())
             } + compileOnly.filter { classes[it].isNullOrEmpty() }.map { Step(it.compileTask) }
         return Plan(gradle.command, steps)
     }
@@ -166,6 +177,20 @@ internal class AffectedTests(
         testClass: String,
         files: List<String>,
     ): Boolean = files.any { testClass.startsWith(it.substringAfterLast('/').substringBeforeLast('.')) }
+
+    /** The functions, types and properties in [files] that the change touches. */
+    private fun changedNames(files: List<String>): List<String> =
+        files.flatMap { path ->
+            val lines = File(root, path).takeIf { it.isFile }?.readLines() ?: return@flatMap emptyList<String>()
+            val hunks = HUNK.findAll(run(listOf("git", "diff", "-U0", base, "--", path)))
+            hunks.flatMap { hunk ->
+                val from = hunk.groupValues[1].toInt()
+                val count = hunk.groupValues[2].ifEmpty { "1" }.toInt()
+                (from until from + maxOf(count, 1)).asSequence().flatMap { n ->
+                    listOfNotNull(SourceOutline.around(path, lines, n), lines.getOrNull(n - 1)?.let { PROPERTY.find(it)?.groupValues?.get(1) })
+                }
+            }.toList()
+        }.filter { it.length > 2 && it.matches(IDENTIFIER) }.distinct()
 
     /** True when an existing declaration that other modules can see was removed or rewritten. */
     private fun changesDeclarations(files: List<String>): Boolean =
@@ -255,6 +280,7 @@ internal class AffectedTests(
 
         private const val MAX_WARM_UP_MODULES = 4
         private const val MAX_TEST_CLASSES = 30
+        private const val MAX_ANDROID_TEST_CLASSES = 8
         private const val MAX_MODULE_DEPTH = 4
         private val TEXT_ONLY = setOf("md", "txt", "png", "jpg", "svg", "webp", "pdf", "yml", "yaml", "lock")
         private val NODE_FILES = setOf("ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte")
@@ -262,6 +288,8 @@ internal class AffectedTests(
         private val ANDROID = Regex("""com\.android\.(?:application|library)|android\.(?:application|library)|^\s*android\s*\{""", RegexOption.MULTILINE)
         private val TEST_SOURCE_SET = Regex("""(?:^|/)src/\w*[tT]est\w*/""")
         private val IDENTIFIER = Regex("""\w+""")
+        private val HUNK = Regex("""(?m)^@@ -\S+ \+(\d+)(?:,(\d+))? @@""")
+        private val PROPERTY = Regex("""\b(?:val|var)\s+(\w+)""")
         private val VISIBLE_DECLARATION_REMOVED =
             Regex("""^-\s{0,8}(?!.*\bprivate\b)(?:@\S+\s+)*(?:(?:public|internal|protected|open|abstract|override|suspend|inline|data|sealed|enum|const|operator|static|final)\s+)*(?:fun|class|interface|object|val|var)\s""")
     }

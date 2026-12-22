@@ -24,6 +24,15 @@ object JUnitFailureReader {
         fun toJson(): JSONObject = JSONObject().put("class", testClass).put("test", test).put("message", message)
     }
 
+    /** The report of one test class. */
+    data class Suite(
+        val testClass: String,
+        /** The Gradle task that ran it, such as `:app:testDebugUnitTest`. */
+        val task: String,
+        val tests: Int,
+        val failed: Int,
+    )
+
     const val MAX_FAILURES = 10
     const val MAX_MESSAGE_CHARS = 300
     private const val MAX_REPORT_BYTES = 5L * 1024 * 1024
@@ -35,6 +44,7 @@ object JUnitFailureReader {
     private val SUITE = Regex("""<testsuite\s[^>]*>""")
     private val SUITE_NAME = Regex("""\sname="([^"]*)"""")
     private val SUITE_TESTS = Regex("""\stests="(\d+)"""")
+    private val SUITE_FAILED = Regex("""\s(?:failures|errors)="(\d+)"""")
     private val SKIPPED_DIRS = setOf(".git", ".gradle", "node_modules", ".idea")
 
     fun read(
@@ -49,17 +59,23 @@ object JUnitFailureReader {
         return out.take(MAX_FAILURES)
     }
 
-    /** Test classes that ran since [sinceMs], with the number of their tests. */
-    fun ran(
+    /** The test classes that ran since [sinceMs]. */
+    fun suites(
         root: File,
         sinceMs: Long,
-    ): Map<String, Int> =
+    ): List<Suite> =
         reports(root, sinceMs).mapNotNull { report ->
             val header = runCatching { report.bufferedReader().use { r -> CharArray(HEADER_CHARS).let { String(it, 0, r.read(it).coerceAtLeast(0)) } } }.getOrDefault("")
             val suite = SUITE.find(header)?.value ?: return@mapNotNull null
-            val count = SUITE_TESTS.find(suite)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
-            (SUITE_NAME.find(suite)?.groupValues?.get(1) ?: report.name.removePrefix("TEST-").removeSuffix(".xml")) to count
-        }.toMap()
+            // <module>/build/test-results/<task>/TEST-<class>.xml
+            val module = report.parentFile.parentFile.parentFile?.parentFile?.relativeToOrNull(root)?.path.orEmpty()
+            Suite(
+                testClass = SUITE_NAME.find(suite)?.groupValues?.get(1) ?: report.name.removePrefix("TEST-").removeSuffix(".xml"),
+                task = (if (module.isEmpty()) "" else ":" + module.replace(File.separatorChar, ':')) + ":" + report.parentFile.name,
+                tests = SUITE_TESTS.find(suite)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null,
+                failed = SUITE_FAILED.findAll(suite).sumOf { it.groupValues[1].toInt() },
+            )
+        }
 
     fun toJson(failures: List<Failure>): JSONArray = JSONArray().apply { failures.forEach { put(it.toJson()) } }
 

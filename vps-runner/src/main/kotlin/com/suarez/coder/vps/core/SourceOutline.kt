@@ -164,6 +164,23 @@ internal object SourceOutline {
         line: String,
     ): String? = declaredName(line, patternsFor(path))?.ifBlank { null }
 
+    /** The name of the innermost declaration around line [line] (1-based), or null outside of any. */
+    fun around(
+        path: String,
+        lines: List<String>,
+        line: Int,
+    ): String? {
+        val patterns = patternsFor(path)
+        var indent = Int.MAX_VALUE
+        for (i in minOf(line, lines.size) - 1 downTo 0) {
+            val text = lines[i]
+            if (text.isBlank() || indentOf(text) >= indent) continue
+            declaredName(text, patterns)?.ifBlank { null }?.let { return it }
+            indent = indentOf(text)
+        }
+        return null
+    }
+
     /** Names a file declares at its top level, without generated or anonymous ones. */
     fun topLevelNames(
         path: String,
