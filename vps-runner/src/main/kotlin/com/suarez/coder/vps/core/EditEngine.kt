@@ -26,6 +26,11 @@ internal object EditEngine {
     private const val MAX_NEAREST_LINES = 40
     private const val MIN_SIMILARITY = 0.35
 
+    /** The share of a line that has to be the same before a difference in it is pointed out. */
+    private const val MIN_SHARED = 0.7
+    private const val DIFFERENCE_CONTEXT = 12
+    private const val MAX_DIFFERENCE = 100
+
     /** A comment that stands for code the model did not write out, such as `// ... existing code ...`. */
     private val PLACEHOLDER =
         Regex("""(?im)^\s*(?://|#|/\*|<!--|\*|--)\s*(?:\.{3}|…)\s*(?:\(?\s*)?(?:existing|rest|remaining|unchanged|other|same|previous|keep|as before|omitted)\b.*$""")
@@ -93,14 +98,40 @@ internal object EditEngine {
             return "old_string is not in the file, but new_string is already there (line ${lineOf(content, content.indexOf(newText.trim()))}). The edit may be done already."
         }
         val nearest = nearestLines(content, oldText) ?: return "old_string is not in the file. Read the lines you want to change and copy them exactly."
-        return "old_string is not in the file. The closest lines are:\n$nearest\nCopy the text exactly (without line numbers) and send the edit again."
+        val shown = nearest.joinToString("\n") { (i, line) -> "${i + 1}|${line.take(300)}" }
+        val difference = differenceTo(nearest, oldText)?.let { "$it\n" }.orEmpty()
+        return "old_string is not in the file. The closest lines are:\n$shown\n${difference}Copy the text exactly (without line numbers) and send the edit again."
     }
 
-    /** The window of the file that shares the most lines with [oldText], with line numbers. */
+    /** The first line of [oldText] that is almost in [nearest], and how it differs. A model reads over one character and sends the same text again. */
+    private fun differenceTo(
+        nearest: List<IndexedValue<String>>,
+        oldText: String,
+    ): String? {
+        val lines = nearest.map { IndexedValue(it.index, it.value.trim()) }
+        val wanted = (withoutLineNumbers(oldText) ?: oldText).lines().map { it.trim() }.firstOrNull { line -> line.length > 2 && lines.none { it.value == line } } ?: return null
+        val (i, there) = lines.maxBy { sharedEnds(it.value, wanted).let { (start, end) -> start + end } }
+        val (start, end) = sharedEnds(there, wanted)
+        if (start + end < MIN_SHARED * maxOf(there.length, wanted.length)) return null
+
+        fun around(text: String): String = text.substring((start - DIFFERENCE_CONTEXT).coerceAtLeast(0), (text.length - end + DIFFERENCE_CONTEXT).coerceAtMost(text.length)).take(MAX_DIFFERENCE)
+        return "Line ${i + 1} has `${around(there)}` where old_string has `${around(wanted)}`."
+    }
+
+    /** How many characters [a] and [b] share at the start, and how many of the others at the end. */
+    private fun sharedEnds(
+        a: String,
+        b: String,
+    ): Pair<Int, Int> {
+        val start = a.commonPrefixWith(b).length
+        return start to a.drop(start).commonSuffixWith(b.drop(start)).length
+    }
+
+    /** The window of the file that shares the most lines with [oldText]. */
     private fun nearestLines(
         content: String,
         oldText: String,
-    ): String? {
+    ): List<IndexedValue<String>>? {
         val fileLines = content.lines()
         val wanted = (withoutLineNumbers(oldText) ?: oldText).lines().map { it.trim() }.filter { it.length > 2 }
         if (wanted.isEmpty()) return null
@@ -128,7 +159,7 @@ internal object EditEngine {
         if (bestStart < 0 || bestScore < MIN_SIMILARITY) return null
         val from = (bestStart - NEAREST_CONTEXT).coerceAtLeast(0)
         val to = minOf(bestStart + size + NEAREST_CONTEXT, fileLines.size, from + MAX_NEAREST_LINES)
-        return (from until to).joinToString("\n") { "${it + 1}|${fileLines[it].take(300)}" }
+        return (from until to).map { IndexedValue(it, fileLines[it]) }
     }
 
     private fun tokens(line: String): List<String> = TOKEN.findAll(line).map { it.value }.toList()

@@ -59,6 +59,16 @@ class EditEngineTest {
     }
 
     @Test
+    fun aSmallDifferenceIsPointedOut() {
+        val source = "val a = 1\nprivate val guard = Regex(\"\\\\b(if|while)\\\\s*\\\\(\\s*!\")\nval b = 2\n"
+        val reason = rejected("private val guard = Regex(\"\\\\b(if|while)\\\\s*\\\\(\\\\s*!\")", "private val guard = null", source)
+        assertTrue(reason, reason.contains("Line 2 has `ile)\\\\s*\\\\(\\s*!\")` where old_string has `ile)\\\\s*\\\\(\\\\s*!\")`."))
+        val other = rejected("    fun two(): Long {\n        return something(else)", "x")
+        assertTrue(other, other.contains("Line 4 has `fun two(): Int {` where old_string has `fun two(): Long {`."))
+        assertTrue("lines that have little in common are only shown", "where old_string has" !in rejected("fun three(a: String, b: String): Int {\n        return 2", "x"))
+    }
+
+    @Test
     fun saysWhenTheEditIsAlreadyThere() {
         assertTrue(rejected("fun zero() = 0 // old", "    fun two(): Int {\n        return 2").contains("already there"))
     }

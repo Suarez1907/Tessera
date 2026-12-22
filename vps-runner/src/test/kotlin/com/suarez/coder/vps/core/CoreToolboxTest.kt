@@ -179,6 +179,25 @@ class CoreToolboxTest {
     }
 
     @Test
+    fun editsWithNothingLeftToDoAreNoFailure() {
+        repo.write("a.txt", "import a\nimport c\n\nrun(first)\nrun(second)\n")
+        val session = repo.session()
+        val whole = edit("run(first)\nrun(second)", "run(first, 1)\nrun(second, 2)")
+        val partOfIt = edit("run(second)", "run(second, 2)")
+        val same = edit("import c", "import c")
+
+        val done = repo.toolbox.execute(CoreToolCall("c", "edit_file", JSONObject().put("path", "a.txt").put("edits", JSONArray(listOf(whole, partOfIt, same)))), session)
+        assertEquals("OK: edited a.txt at line 4 (2 of 3 edits had nothing left to change).", done.text)
+        assertEquals(null, done.failedEditPath)
+        assertEquals("import a\nimport c\n\nrun(first, 1)\nrun(second, 2)\n", repo.read("a.txt"))
+
+        // That text has been in the file before this call, so nobody knows whether the edit was meant for it.
+        val unsure = repo.toolbox.execute(CoreToolCall("c", "edit_file", JSONObject().put("path", "a.txt").put("edits", JSONArray(listOf(edit("import a", "import b"), edit("third()", "run(second, 2)"))))), session)
+        assertTrue(unsure.text, unsure.text.startsWith("PARTLY DONE: 1 of 2 edits are in a.txt."))
+        assertTrue(repo.call(session, "edit_file", "path" to "a.txt", "edits" to JSONArray(listOf(same, same))).startsWith("ERROR: a.txt not changed: edit 1: old_string and new_string are the same"))
+    }
+
+    @Test
     fun aListOfEditsIsUnderstoodHoweverAModelWritesIt() {
         repo.write("a.txt", "one\ntwo\n")
         val session = repo.session()

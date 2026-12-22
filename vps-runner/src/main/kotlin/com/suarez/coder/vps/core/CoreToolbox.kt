@@ -271,17 +271,26 @@ internal class CoreToolbox(
         val notes = ArrayList<String>()
         if (named.isEmpty()) notes += "path was missing; only this file has the text"
         val open = ArrayList<String>()
+        val needless = ArrayList<String>()
         for ((n, edit) in edits.withIndex()) {
             val everywhere = edit.optBoolean("replace_all", everyPlace)
-            when (val outcome = EditEngine.apply(content, revealed(edit.optString("old_string"), content), revealed(edit.optString("new_string"), content), everywhere)) {
+            val old = revealed(edit.optString("old_string"), content)
+            val new = revealed(edit.optString("new_string"), content)
+            when (val outcome = EditEngine.apply(content, old, new, everywhere)) {
                 is EditEngine.Outcome.Applied -> {
                     content = outcome.content
                     if (outcome.note.isNotEmpty()) notes += outcome.note
                 }
-                is EditEngine.Outcome.Rejected -> open += if (edits.size == 1) outcome.reason else "edit ${n + 1}: ${outcome.reason}"
+                is EditEngine.Outcome.Rejected -> {
+                    val reason = if (edits.size == 1) outcome.reason else "edit ${n + 1}: ${outcome.reason}"
+                    // Part of an earlier edit of this call, or no change at all: nothing to send again.
+                    if (old == new || (old !in content && new in content && new !in before)) needless += reason else open += reason
+                }
             }
         }
-        if (open.size == edits.size) return ToolResult("ERROR: $rawPath not changed: ${open.joinToString("\n")}", rawPath)
+        val made = edits.size - open.size - needless.size
+        if (made == 0) return ToolResult("ERROR: $rawPath not changed: ${(open + needless).joinToString("\n")}", rawPath)
+        if (needless.isNotEmpty()) notes += "${needless.size} of ${edits.size} edits had nothing left to change"
         file.writeText(content)
         saved(rawPath, session)
         val warning = standInWarning(before, content) ?: EditEngine.bracketWarning(rawPath, before, content)
@@ -289,8 +298,8 @@ internal class CoreToolbox(
         val done =
             when {
                 // What fits is kept: sending every edit again because of one would cost the model a long reply.
-                open.isNotEmpty() -> "PARTLY DONE: ${edits.size - open.size} of ${edits.size} edits are in $rawPath. Send only what is missing again.\n${open.joinToString("\n")}"
-                edits.size > 1 -> "OK: made ${edits.size} edits in $rawPath, the first $at"
+                open.isNotEmpty() -> "PARTLY DONE: $made of ${edits.size} edits are in $rawPath. Send only what is missing again.\n${open.joinToString("\n")}"
+                made > 1 -> "OK: made $made edits in $rawPath, the first $at"
                 else -> "OK: edited $rawPath $at"
             }
         return ToolResult(
