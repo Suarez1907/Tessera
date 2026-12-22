@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.prompt.InMemorySecretMasker
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -258,5 +259,42 @@ class CoreToolboxTest {
         assertEquals("class Keep\n", repo.read("src/main/a/build/Keep.kt"))
         assertFalse(repo.root.resolve("dir/later.txt").exists())
         assertEquals("the repository's own index is untouched", "", repo.git("diff", "--cached", "--name-only"))
+    }
+
+    /** Seen in a job: five replies went into edits of a line whose text the model could not know. */
+    @Test
+    fun anEditMayNameASecretThatTheFileHolds() {
+        val masker = InMemorySecretMasker()
+        val key = "sk-ant-" + "api03-abcdefghij0123456789"
+        val source = "class Api {\n    val key = \"$key\"\n    val url = \"x\"\n}\n"
+        repo.write("Api.kt", source)
+        val toolbox = CoreToolbox(repo.root, repo.tools, reveal = { masker.restoreForLocalExecution(it, authorized = true) })
+        val session = repo.session()
+
+        fun call(
+            name: String,
+            vararg args: Pair<String, Any>,
+        ) = toolbox.execute(CoreToolCall("c", name, JSONObject().apply { args.forEach { put(it.first, it.second) } }), session).text
+
+        val seen = masker.mask(source)
+        val standIn = InMemorySecretMasker.placeholdersIn(seen).single()
+        val edited = call("edit_file", "path" to "Api.kt", "old_string" to "val key = \"$standIn\"\n    val url = \"x\"", "new_string" to "val key = \"$standIn\"\n    val url = \"y\"")
+        assertEquals("OK: edited Api.kt at line 3.", edited)
+        assertEquals(source.replace("\"x\"", "\"y\""), repo.read("Api.kt"))
+
+        assertTrue(call("write_file", "path" to "Api.kt", "content" to seen).startsWith("OK: replaced Api.kt"))
+        assertEquals("the whole file goes back with its secret as well", source, repo.read("Api.kt"))
+
+        val copied = call("write_file", "path" to "Other.kt", "content" to "val key = \"$standIn\"\n")
+        assertTrue(copied, copied.contains("WARNING: $standIn stands for a secret that was hidden from you"))
+        assertFalse("a secret does not travel to another file", repo.read("Other.kt").contains(key))
+    }
+
+    @Test
+    fun textThatOnlyLooksLikeAStandInIsOrdinaryText() {
+        repo.write("MaskerTest.kt", "val first = \"__TESSERA_SECRET_1__\"\n")
+        val session = repo.session()
+        assertEquals("OK: edited MaskerTest.kt at line 1.", repo.call(session, "edit_file", "path" to "MaskerTest.kt", "old_string" to "__TESSERA_SECRET_1__", "new_string" to "__TESSERA_SECRET_2__"))
+        assertEquals("val first = \"__TESSERA_SECRET_2__\"\n", repo.read("MaskerTest.kt"))
     }
 }

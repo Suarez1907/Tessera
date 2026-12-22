@@ -3,6 +3,7 @@ package com.suarez.coder.vps
 import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
 import com.suarez.coder.prompt.RtkOutputCompressor
+import com.suarez.coder.security.SecretDetector
 import com.suarez.coder.vps.edit.TolerantBlockMatcher
 import com.suarez.coder.vps.sandbox.OsSandboxConfig
 import com.suarez.coder.vps.sandbox.OsWorktreeSandbox
@@ -3460,8 +3461,8 @@ class VpsLocalTools(
         if (strategy == TolerantBlockMatcher.Strategy.EXACT) "" else " (toleranslı eşleşme: ${strategy.label})"
 
     companion object {
-        private val X_ACCESS_TOKEN_REGEX = Regex("""x-access-token:[^@\s]+@""")
-        private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+""")
+        private val X_ACCESS_TOKEN_REGEX = Regex("""(x-access-token:)([^@\s]+)@""")
+        private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)(\S+)""")
         private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}""")
         private val API_KEY_REGEX = Regex("""(?i)\b(?:sk|ghp|gho|github_pat|xai|nvapi|AIza)[_-][A-Za-z0-9_\-]{8,}""")
         private val INLINE_ENV_SECRET_REGEX =
@@ -4540,7 +4541,7 @@ class VpsLocalTools(
             masked = BEARER_REGEX.replace(masked, "Bearer $REDACTED")
             masked = API_KEY_REGEX.replace(masked, REDACTED)
             // Shared detector: whole tokens of every known provider, private key blocks, URL credentials.
-            masked = com.suarez.coder.security.SecretDetector.mask(masked).replace("***REDACTED***", REDACTED)
+            masked = SecretDetector.mask(masked).replace("***REDACTED***", REDACTED)
             return masked
         }
 
@@ -4848,8 +4849,9 @@ class VpsLocalTools(
             for (s in secrets) {
                 masked = masked.replace(s, REDACTED)
             }
-            masked = X_ACCESS_TOKEN_REGEX.replace(masked, "x-access-token:$REDACTED@")
-            masked = AUTH_HEADER_REGEX.replace(masked, "$1$REDACTED")
+            // Code such as `x-access-token:{token}@` stays readable: it names the token and does not hold it.
+            masked = X_ACCESS_TOKEN_REGEX.replace(masked) { if (SecretDetector.isReference(it.groupValues[2])) it.value else "${it.groupValues[1]}$REDACTED@" }
+            masked = AUTH_HEADER_REGEX.replace(masked) { if (SecretDetector.isReference(it.groupValues[2].trimEnd('"', '\''))) it.value else it.groupValues[1] + REDACTED }
             return masked
         }
 

@@ -12,7 +12,7 @@ internal class CoreHarness(
     private val tools: VpsLocalTools,
     private val setup: Setup,
     private val host: CoreHost,
-    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base),
+    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal),
 ) {
     data class Setup(
         val task: String,
@@ -27,6 +27,8 @@ internal class CoreHarness(
         val reviewedLater: Boolean = false,
         /** See [TreeState.base]. */
         val base: String = TreeState.HEAD,
+        /** See [CoreToolbox]. */
+        val reveal: (String) -> String = { it },
     )
 
     private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }

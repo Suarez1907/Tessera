@@ -52,14 +52,14 @@ class InMemorySecretMasker(
                 BEARER_TOKEN_REGEX.replace(current) { match ->
                     val prefix = match.groupValues[1]
                     val credential = match.groupValues[2]
-                    if (isAlreadyMasked(credential)) match.value else "$prefix${placeholderForLocked(credential)}"
+                    if (isAlreadyMasked(credential) || SecretDetector.isReference(credential) || WORD.matches(credential)) match.value else "$prefix${placeholderForLocked(credential)}"
                 }
             // 4. Inline env secret assignments (preserve KEY= framing).
             current =
                 INLINE_ENV_SECRET_REGEX.replace(current) { match ->
                     val prefix = match.groupValues[1]
                     val value = match.groupValues[2]
-                    if (isAlreadyMasked(value)) match.value else "$prefix${placeholderForLocked(value)}"
+                    if (isAlreadyMasked(value) || SecretDetector.isReference(value)) match.value else "$prefix${placeholderForLocked(value)}"
                 }
             // 5. Well-known provider API key prefixes.
             current =
@@ -118,7 +118,7 @@ class InMemorySecretMasker(
         }
         return PEM_PRIVATE_KEY_REGEX.containsMatchIn(text) ||
             PROVIDER_SECRET_REGEX.containsMatchIn(text) ||
-            BEARER_TOKEN_REGEX.containsMatchIn(text) ||
+            BEARER_TOKEN_REGEX.findAll(text).any { it.groupValues[2].let { value -> !SecretDetector.isReference(value) && !WORD.matches(value) } } ||
             SecretDetector.find(text).any { !PLACEHOLDER_FINDER_REGEX.containsMatchIn(it.value) }
     }
 
@@ -180,6 +180,13 @@ class InMemorySecretMasker(
 
         private val PLACEHOLDER_REGEX = Regex("""^__TESSERA_SECRET_\d+__$""")
         private val PLACEHOLDER_FINDER_REGEX = Regex("""__TESSERA_SECRET_\d+__""")
+
+        /** As in "Bearer authentication". */
+        private val WORD = Regex("""[A-Za-z]?[a-z]+[.]?""")
+
+        /** The stand-ins that occur in [text], each once. */
+        fun placeholdersIn(text: String): List<String> =
+            if (text.contains(PLACEHOLDER_PREFIX)) PLACEHOLDER_FINDER_REGEX.findAll(text).map { it.value }.distinct().toList() else emptyList()
 
         private val PEM_PRIVATE_KEY_REGEX =
             Regex(

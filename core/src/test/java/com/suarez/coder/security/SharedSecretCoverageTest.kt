@@ -37,4 +37,43 @@ class SharedSecretCoverageTest {
         val hits = SecurityScanner.scanText("src/Pay.kt", "", "val k = \"sk_live_example_placeholder_value\"")
         assertTrue(hits.none { it.kind == "secret" && it.detail == "gizli anahtar kalıbı" })
     }
+
+    /** Hidden code cannot be edited, and code that only names a credential holds nothing to hide. */
+    @Test
+    fun codeThatNamesACredentialStaysReadable() {
+        for (line in listOf(
+            "return f\"https://x-access-token:{gh_tok}@github.com/{repo}.git\"",
+            "val url = \"https://x-access-token:\${token.trim()}@github.com/\$repo.git\"",
+            "git clone https://user:\$GITHUB_TOKEN@github.com/a/b.git",
+            "https://user:<password>@example.com",
+            "url = \"https://user:%s@example.com\" % password",
+            "API_KEY = os.environ.get(\"API_KEY\", \"\")",
+            "API_KEY = os.environ[\"API_KEY\"]",
+            "val API_KEY = BuildConfig.API_KEY",
+            "const API_KEY = process.env.API_KEY;",
+            "PASSWORD = getenv(\"PASSWORD\")",
+            "val bearer = CredentialPoolManager.pickKey(name)",
+            "The server uses Bearer authentication.",
+        )) {
+            assertEquals(line, InMemorySecretMasker().mask(line))
+            assertFalse(line, SecretDetector.containsSecret(line))
+            assertFalse(line, InMemorySecretMasker().containsRawSecret(line))
+        }
+    }
+
+    @Test
+    fun realValuesInTheSamePlacesAreStillHidden() {
+        val hex = "a1b2c3d4" + "e5f6a7b8"
+        val words = "correct-horse" + "-battery"
+        for ((line, secret) in listOf(
+            "https://x-access-token:$hex@github.com/a/b.git" to hex,
+            "https://user:$words@example.com" to words,
+            "API_KEY=$hex" to hex,
+            "PASSWORD=$words" to words,
+            "Authorization: Bearer $hex$hex" to hex,
+            "Bearer $hex" to hex,
+        )) {
+            assertFalse(line, InMemorySecretMasker().mask(line).contains(secret))
+        }
+    }
 }

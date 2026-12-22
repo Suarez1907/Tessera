@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.prompt.InMemorySecretMasker
 import com.suarez.coder.vps.ToolArgsRepair
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.WriteFileShrinkGuard
@@ -21,6 +22,8 @@ internal class CoreToolbox(
     /** Says why this job may not write a path or run a command; null allows it. A swarm branch owns only some files. */
     private val writeBlock: (String) -> String? = { null },
     private val commandBlock: (String) -> String? = { null },
+    /** Turns the stand-ins that the model sees for secrets back into them. Only text that a file holds already goes back into it. */
+    private val reveal: (String) -> String = { it },
 ) {
     data class ToolResult(
         val text: String,
@@ -247,7 +250,7 @@ internal class CoreToolbox(
         val open = ArrayList<String>()
         for ((n, edit) in edits.withIndex()) {
             val everywhere = edit.optBoolean("replace_all", args.optBoolean("replace_all", false))
-            when (val outcome = EditEngine.apply(content, edit.optString("old_string"), edit.optString("new_string"), everywhere)) {
+            when (val outcome = EditEngine.apply(content, revealed(edit.optString("old_string"), content), revealed(edit.optString("new_string"), content), everywhere)) {
                 is EditEngine.Outcome.Applied -> {
                     content = outcome.content
                     if (outcome.note.isNotEmpty()) notes += outcome.note
@@ -258,7 +261,7 @@ internal class CoreToolbox(
         if (open.size == edits.size) return ToolResult("ERROR: $rawPath not changed: ${open.joinToString("\n")}", rawPath)
         file.writeText(content)
         saved(rawPath, session)
-        val warning = EditEngine.bracketWarning(rawPath, before, content)
+        val warning = standInWarning(before, content) ?: EditEngine.bracketWarning(rawPath, before, content)
         val at = "at line ${EditEngine.lineOf(content, firstDifference(before, content))}"
         val done =
             when {
@@ -304,8 +307,9 @@ internal class CoreToolbox(
         val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
         if (file.isDirectory) return ToolResult("ERROR: $rawPath is a directory.", rawPath)
         writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
-        val content = args.optString("content").ifEmpty { contentWithoutPath ?: if (args.has("content")) "" else return ToolResult("ERROR: content is missing.", rawPath) }
+        val sent = args.optString("content").ifEmpty { contentWithoutPath ?: if (args.has("content")) "" else return ToolResult("ERROR: content is missing.", rawPath) }
         val before = if (file.isFile) file.readText() else null
+        val content = revealed(sent, before.orEmpty())
         EditEngine.placeholderIn(content, before)?.let {
             return ToolResult("ERROR: $rawPath not written: content has the placeholder line `$it`. Write the whole file, or change only a part with edit_file.", rawPath)
         }
@@ -320,11 +324,30 @@ internal class CoreToolbox(
         file.writeText(content)
         contentWithoutPath = null
         saved(rawPath, session)
-        val warning = EditEngine.bracketWarning(rawPath, "", content)
+        val warning = standInWarning(before.orEmpty(), content) ?: EditEngine.bracketWarning(rawPath, "", content)
         return ToolResult(
             "OK: ${if (before == null) "created" else "replaced"} $rawPath (${content.lines().size} lines)." + (warning?.let { "\nWARNING: $it" } ?: ""),
         )
     }
+
+    /** [text] with every secret that [current] holds in the place of its stand-in. */
+    private fun revealed(
+        text: String,
+        current: String,
+    ): String =
+        InMemorySecretMasker.placeholdersIn(text).fold(text) { out, standIn ->
+            val secret = reveal(standIn)
+            if (secret != standIn && standIn !in current && secret in current) out.replace(standIn, secret) else out
+        }
+
+    /** A stand-in that ends up in a file is broken code. */
+    private fun standInWarning(
+        before: String,
+        after: String,
+    ): String? =
+        InMemorySecretMasker.placeholdersIn(after).firstOrNull { it !in before && reveal(it) != it }?.let {
+            "$it stands for a secret that was hidden from you, and the file now has these very characters. Let the code read the value from a setting or an environment variable."
+        }
 
     private fun saved(
         rawPath: String,

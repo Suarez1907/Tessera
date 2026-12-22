@@ -5094,6 +5094,8 @@ class VpsWheelJobRunner(
             return "A search by meaning found these files for the task; they may be the right place to start: ${paths.joinToString(", ")}"
         }
 
+        private fun revealSecret(standIn: String): String = secretMasker.restoreForLocalExecution(standIn, authorized = true)
+
         private fun isCheap(worker: VpsModelBinding): Boolean =
             CheapTierGate.isCheapTier(worker.model, isZeroMarginalCostEndpoint(worker.baseUrl, worker.model, worker.provider))
 
@@ -5126,6 +5128,7 @@ class VpsWheelJobRunner(
                     lessons = if (isCheap(worker)) runCatching { LessonPrompt.select(spec.prompt, ctx.lessons) }.getOrDefault("") else "",
                     reviewedLater = !spec.evalOnly && spec.enableCriticReview && freeRouter == null && resolveCriticBinding(spec, roles) != null,
                     base = base,
+                    reveal = ::revealSecret,
                 )
             return CoreHarness(workdir, tools, setup, host)
         }
@@ -5190,6 +5193,7 @@ class VpsWheelJobRunner(
                         if (foreign) "$path belongs to another branch of this job. Change only: ${branch.subtask.ownedPaths.joinToString(", ")}." else null
                     },
                     commandBlock = SwarmCommandGuard::blockedReason,
+                    reveal = ::revealSecret,
                 )
             val core = CoreHarness(branch.worktreeDir, branch.tools, setup, host, toolbox)
             val session = core.newSession()
