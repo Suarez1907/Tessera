@@ -993,7 +993,7 @@ class VpsHttpServer(
                     .put("ok", false)
                     .put("jobId", existingActiveId)
                     .put("branch", spec.newBranch)
-                    .put("error", "Aynı repo ve dal için aktif bir iş zaten çalışıyor ($existingActiveId)"),
+                    .put("error", "Aynı repo ve dal ya da aynı sohbet için aktif bir iş zaten çalışıyor ($existingActiveId)"),
             )
             return
         }
@@ -1008,7 +1008,7 @@ class VpsHttpServer(
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
     }
 
-    /** Registers a job unless one for the same repo and branch is still active. Returns (job, null) or (null, activeId). */
+    /** Registers a job unless one for the same repo and branch, or of the same chat, is still active. Returns (job, null) or (null, activeId). */
     private fun admitJob(
         spec: VpsJobSpec,
         jobId: String,
@@ -1016,9 +1016,10 @@ class VpsHttpServer(
         synchronized(jobCreationLock) {
             val duplicate =
                 registry.jobs.values.firstOrNull { existing ->
+                    val sameChat = spec.conversation != null && existing.spec.conversation?.id == spec.conversation.id
                     !existing.terminal &&
                         existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
-                        existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
+                        (sameChat || existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true))
                 }
             if (duplicate != null) null to duplicate.id else registry.create(spec, jobId) to null
         }
@@ -1168,6 +1169,7 @@ class VpsHttpServer(
         job.coroutine =
             jobScheduler.submit(
                 id = jobId,
+                needsSlot = spec.conversation == null,
                 onQueued = { pos ->
                     job.status = "queued"
                     job.emit(
@@ -1853,11 +1855,12 @@ class VpsHttpServer(
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Boş mesaj"))
             return
         }
-        if (job.terminal || job.spec.readOnly) {
+        // Under the job's lock, because an ending job hands back what it did not read.
+        val taken = synchronized(job.monitor) { !job.terminal && !job.spec.readOnly && job.inbox.add(text.take(MAX_USER_MESSAGE_CHARS)) }
+        if (!taken) {
             sendJson(exchange, 409, JSONObject().put("ok", false).put("status", job.status).put("error", "İş artık mesaj almıyor"))
             return
         }
-        job.inbox.add(text.take(MAX_USER_MESSAGE_CHARS))
         job.emit("user_message", JSONObject().put("message", "Mesaj çalışan işe iletildi; bir sonraki turda okunacak."))
         sendJson(exchange, 200, JSONObject().put("ok", true).put("status", job.status))
     }

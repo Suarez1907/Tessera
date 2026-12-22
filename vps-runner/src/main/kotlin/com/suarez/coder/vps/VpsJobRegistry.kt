@@ -603,6 +603,9 @@ class VpsJobRegistry(
         var becameTerminal = false
         synchronized(job.monitor) {
             if (job.terminal) return
+            // What the user wrote too late for this job goes back to the client, which sends it as the next message.
+            val unread = generateSequence { job.inbox.poll() }.toList()
+            if (unread.isNotEmpty()) payload.put("unreadMessages", JSONArray(unread))
             job.status = when (type) {
                 "completed", "done" -> "completed"
                 "cancelled", "canceled" -> "cancelled"
@@ -744,6 +747,15 @@ class VpsJobContext(
     fun complete(type: String, payload: JSONObject = JSONObject()) {
         registry.finish(job, type, payload)
     }
+
+    /** A chat message starts without a slot of the server, because talk needs none. Before it changes or builds something it takes one, and may have to wait. */
+    internal suspend fun takeSlot() {
+        if (takeFreeSlot()) return
+        job.scheduler?.takeSlot(jobId)
+        registry.reacquiredSlot(job)
+    }
+
+    internal fun takeFreeSlot(): Boolean = job.scheduler?.takeFreeSlot(jobId) ?: true
 
     /** Her tur başında çağrılır: iptalde fırlatır, pause'da bekler. */
     suspend fun checkpoint() {

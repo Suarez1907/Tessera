@@ -11,7 +11,8 @@ import java.util.Locale
  * - The history only grows. Old messages keep their bytes, so almost all input is read from the provider's cache.
  *   The one exception is [HistoryCompactor], which runs late and rarely.
  * - Nothing blocks the model from reading or running commands. Only the turn and budget limits end a job.
- * - The job ends with an explicit `finish`, and the harness checks the work itself before it accepts one.
+ * - The job ends with an explicit `finish`, and the harness checks the work itself before it accepts one. In a chat ([talk])
+ *   it also ends with a plain answer, as long as no file changed.
  * - Everything else is a [CoreLayer] that can be switched off, and one that breaks is dropped without ending the job.
  */
 internal class CoreLoop(
@@ -22,16 +23,23 @@ internal class CoreLoop(
     private val compactor: HistoryCompactor = HistoryCompactor(limits.compactAtTokens, limits.keepRecentMessages),
     /** Leaves the model's private reasoning out of the history, which makes every later call smaller. */
     private val dropReasoning: Boolean = false,
+    /** True when the job is one message of a running chat, which may need an answer instead of work. */
+    private val talk: Boolean = false,
 ) {
     suspend fun run(session: CoreSession): CoreOutcome {
         toolbox.sync(session)
         session.passes++
         session.finishRejections = 0
+        val editsBefore = session.work.editSeq
         var emptyReplies = 0
         var textOnlyReplies = 0
+        var announced: Announced? = null
         while (true) {
             host.checkpoint()
-            host.userMessages().forEach { session.addUserMessage(USER_MESSAGE_PREFIX + it) }
+            host.userMessages().forEach {
+                session.addUserMessage(USER_MESSAGE_PREFIX + it)
+                announced = null
+            }
             limitReached(session)?.let { return forcedStop(session, it) }
             compactor.compactIfNeeded(session, host::emit)
             layers.forEach { layer -> guarded(session, layer, Unit) { layer.beforeCall(session) } }
@@ -46,7 +54,7 @@ internal class CoreLoop(
                         session.turns--
                         continue
                     }
-                    if (isEmptyReplyError(e)) null else throw e
+                    if (isEmptyReplyError(e)) null else announced?.let { return answeredBefore(session, it) } ?: throw e
                 }
             if (reply != null) account(session, reply, startedNs)
 
@@ -63,7 +71,20 @@ internal class CoreLoop(
             }
             emptyReplies = 0
             session.messages += historyMessage(reply)
-            if (reply.text.isNotBlank()) session.lastSummary = reply.text
+            if (talk && reply.toolCalls.isEmpty() && (session.work.editSeq == editsBefore || toolbox.changedPaths().isEmpty())) {
+                val earlier = announced
+                if (earlier != null && TalkReply.isDone(reply.text)) return answeredBefore(session, earlier)
+                if (earlier != null || !TalkReply.announces(reply.text)) return answered(session, reply.text)
+                announced = Announced(reply.text, session.messages.size)
+                say(session, reply.text)
+                session.addUserMessage(TalkReply.ANNOUNCED_NUDGE)
+                continue
+            }
+            announced = null
+            if (reply.text.isNotBlank()) {
+                session.lastSummary = reply.text
+                if (talk) say(session, reply.text)
+            }
 
             if (reply.toolCalls.isEmpty()) {
                 textOnlyReplies++
@@ -81,6 +102,35 @@ internal class CoreLoop(
             if (runTools(session, reply)) return finished(session)
         }
     }
+
+    /** A reply that may only have said what comes next, and how long the conversation was with it. */
+    private class Announced(
+        val text: String,
+        val messages: Int,
+    )
+
+    /** The reply was the answer after all. The question about it leaves the conversation again; nothing behind it depends on it. */
+    private fun answeredBefore(
+        session: CoreSession,
+        reply: Announced,
+    ): CoreOutcome {
+        session.messages.subList(reply.messages, session.messages.size).clear()
+        return answered(session, reply.text)
+    }
+
+    private fun answered(
+        session: CoreSession,
+        text: String,
+    ): CoreOutcome {
+        session.lastSummary = text
+        return outcome(session, CoreStop.ANSWERED)
+    }
+
+    /** Shows the user what the model writes on its way. */
+    private fun say(
+        session: CoreSession,
+        text: String,
+    ) = host.emit("assistant", JSONObject().put("turn", session.turns).put("progress", true).put("message", text))
 
     /** Runs the calls of one reply in order. Returns true when a `finish` was accepted. */
     private suspend fun runTools(
@@ -118,6 +168,7 @@ internal class CoreLoop(
                     else -> {
                         val checks = session.work.checks.size
                         val swap = swapFor(session, call)
+                        host.beforeTool(toolbox.isEdit(call) || toolbox.isCheck(call))
                         val outcome = toolbox.execute(if (swap == null) call else CoreToolCall(call.id, call.name, JSONObject(call.args.toString()).put("command", swap.command)), session)
                         if (outcome.failedEditPath != null) failedEdit = outcome.failedEditPath
                         if (session.work.checks.size > checks) failedCheck = session.work.lastCheck?.passed == false

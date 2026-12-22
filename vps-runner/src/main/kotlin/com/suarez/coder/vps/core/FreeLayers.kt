@@ -240,8 +240,10 @@ internal class WrapUpLayer(
 
     /** The task in full, because by now it stands far back in the conversation. */
     private fun taskOf(session: CoreSession): String {
-        val later = session.messages.filter { it.optString("role") == "user" }.map { it.optString("content") }.filter { it.startsWith(CoreLoop.USER_MESSAGE_PREFIX) }
         if (session.task.length > MAX_TASK_CHARS) return "Go through the task at the top of this conversation point by point and compare it with your change."
+        // "Yes, do that" says nothing without what stood before it.
+        if (session.isContinued && session.task.length < MIN_TASK_CHARS) return "Go through what the user asked for in this chat point by point and compare it with your change."
+        val later = session.messages.drop(session.taskAt + 1).filter { it.optString("role") == "user" }.map { it.optString("content") }.filter { it.startsWith(CoreLoop.USER_MESSAGE_PREFIX) }
         val text = (listOf(session.task.trim()) + later.map { "Later the user wrote: " + it.removePrefix(CoreLoop.USER_MESSAGE_PREFIX).trim() }).joinToString("\n\n")
         return "This is the task once more. Compare it with your change point by point.\n<task>\n$text\n</task>"
     }
@@ -250,6 +252,7 @@ internal class WrapUpLayer(
         private const val MAX_NOTES = 3
         private const val MAX_FILES = 12
         private const val MAX_TASK_CHARS = 8_000
+        private const val MIN_TASK_CHARS = 200
     }
 }
 
@@ -304,6 +307,8 @@ internal class LandingLayer(
 internal class StartLayer(
     private val contract: TaskContract,
     private val root: File,
+    /** In a chat the reading may be for a question, so the note has a way out for that. */
+    private val talk: Boolean = false,
 ) : CoreLayer {
     override val id = "start"
     override val cost = LayerCost.FREE
@@ -328,7 +333,8 @@ internal class StartLayer(
         session.advisedAtTurn = session.turns
         val start =
             if (open.isEmpty()) {
-                "Take the part you know enough about, first of all the one the task's tests check: make its edits in your next reply and test them."
+                (if (talk) "If the user asked a question, answer it now from what you have read. If they asked for a change: " else "") +
+                    "Take the part you know enough about, first of all the one the task's tests check: make its edits in your next reply and test them."
             } else {
                 "The task spells out ${open.take(MAX_NAMED).joinToString(", ")}, and that is not in the code yet. Write it in your next reply, together with the code that uses it, and test it."
             }

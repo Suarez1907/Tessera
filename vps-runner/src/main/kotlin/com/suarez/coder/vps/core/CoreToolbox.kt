@@ -49,11 +49,13 @@ internal class CoreToolbox(
     /** True for a shell call that builds or tests. */
     fun isCheck(call: CoreToolCall): Boolean = call.name == "run_shell" && BuildCommands.kindOfLine(call.args.optString("command")) != null
 
+    fun isEdit(call: CoreToolCall): Boolean = call.name == "edit_file" || call.name == "write_file"
+
     fun execute(
         call: CoreToolCall,
         session: CoreSession,
     ): ToolResult {
-        val isEdit = call.name == "edit_file" || call.name == "write_file"
+        val isEdit = isEdit(call)
         if (readOnly && (isEdit || call.name == "run_shell")) return ToolResult("ERROR: ${call.name} is off: this job only reads.")
         ToolArgsRepair.unrepairableHint(call.args)?.let { hint ->
             return ToolResult("ERROR: ${if (hint == ToolArgsRepair.SPLIT_HINT) CUT_ARGS else hint}", failedEditPath = if (isEdit) "a file" else null)

@@ -37,6 +37,9 @@ internal enum class CoreStop(
     val wire: String,
 ) {
     FINISHED("completed"),
+
+    /** The user's message needed an answer and no change, see [CoreHarness.Setup.talk]. */
+    ANSWERED("answered"),
     BUDGET("budget_limit"),
     TURNS("max_turns"),
     EMPTY("empty_response"),
@@ -83,12 +86,19 @@ internal data class CoreLimits(
         /** AMD Token Lab takes a fiftieth of the input price for a cached token. The price table has its models as free. */
         private const val AMD_CACHED_SHARE = 0.02
 
+        /** Most providers keep it in memory for some minutes; DeepSeek keeps it on disk for hours. */
+        private const val CACHE_LIFETIME_MS = 5L * 60 * 1000
+        private const val DISK_CACHE_LIFETIME_MS = 6L * 60 * 60 * 1000
+
         /** What [worker]'s endpoint charges for a cached token, as a share of the price of a new one. */
         fun cachedPriceShareOf(worker: VpsModelBinding): Double {
             if (FreeTierEndpointResolver.isAmdTokenLab(worker.provider, worker.model)) return AMD_CACHED_SHARE
             val price = Pricing.defaultFor(worker.model)
             return if (price.input > 0.0) price.cachedInput / price.input else 1.0
         }
+
+        /** How long [worker]'s provider goes on reading a conversation from its cache after the last call. */
+        fun cacheLifetimeMsOf(worker: VpsModelBinding): Long = if ("api.deepseek.com" in worker.baseUrl) DISK_CACHE_LIFETIME_MS else CACHE_LIFETIME_MS
 
         /**
          * The compaction threshold for a model whose context window is [contextWindow] tokens and that charges
@@ -124,6 +134,9 @@ internal interface CoreHost {
     /** Throws when the job was cancelled or stopped. */
     suspend fun checkpoint() {}
 
+    /** Called before a tool runs. [heavy] stands for one that changes files or builds; the host may hold it back until the machine has room. */
+    suspend fun beforeTool(heavy: Boolean) {}
+
     fun emit(
         type: String,
         payload: JSONObject,
@@ -144,17 +157,18 @@ internal interface CoreHost {
  * The conversation and working state of one job. A delivery gate can call [addUserMessage] with its feedback and run the
  * loop again. Earlier messages keep their bytes, so the provider's prompt cache stays warm.
  */
-internal class CoreSession(
-    systemText: String,
+internal class CoreSession private constructor(
+    val messages: MutableList<JSONObject>,
     val task: String,
-    /** Follows the task in the first message, for example what an earlier model left behind. */
-    context: String = "",
+    /** Where [task] stands in [messages]. Everything before it is from earlier jobs of the same chat. */
+    val taskAt: Int,
 ) {
-    val messages: MutableList<JSONObject> =
-        mutableListOf(
-            JSONObject().put("role", "system").put("content", systemText),
-            JSONObject().put("role", "user").put("content", if (context.isBlank()) task else "$task\n\n$context"),
-        )
+    /** A new conversation. [context] follows the task in its message, for example what an earlier model left behind. */
+    constructor(systemText: String, task: String, context: String = "") :
+        this(mutableListOf(message("system", systemText), message("user", withContext(task, context))), task, 1)
+
+    /** True when the conversation began in an earlier job. */
+    val isContinued: Boolean get() = taskAt > 1
     val work = WorkState()
     val disabledLayers: MutableSet<String> = linkedSetOf()
     var turns = 0
@@ -180,6 +194,29 @@ internal class CoreSession(
     var passes = 0
 
     fun addUserMessage(text: String) {
-        messages += JSONObject().put("role", "user").put("content", text)
+        messages += message("user", text)
+    }
+
+    companion object {
+        /** Goes on with the [earlier] messages of a chat; [task] is what the user says now. */
+        fun continuing(
+            earlier: List<JSONObject>,
+            earlierTokens: Long,
+            task: String,
+            context: String = "",
+        ) = CoreSession((earlier + message("user", withContext(task, context))).toMutableList(), task, earlier.size).also {
+            it.contextTokens = earlierTokens
+            it.countedMessages = earlier.size
+        }
+
+        private fun message(
+            role: String,
+            text: String,
+        ) = JSONObject().put("role", role).put("content", text)
+
+        private fun withContext(
+            task: String,
+            context: String,
+        ) = if (context.isBlank()) task else "$task\n\n$context"
     }
 }

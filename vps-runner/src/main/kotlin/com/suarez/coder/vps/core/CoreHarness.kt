@@ -4,6 +4,7 @@ import com.suarez.coder.vps.VpsJobSpec
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.MinimalCodingLoop
+import org.json.JSONObject
 import java.io.File
 
 /** Puts the core together for one worktree: tools, layers, limits and the fixed system message. */
@@ -17,6 +18,8 @@ internal class CoreHarness(
     data class Setup(
         val task: String,
         val readOnly: Boolean = false,
+        /** True when [task] is one message of a running chat: the model may answer it instead of working on it. */
+        val talk: Boolean = false,
         val limits: CoreLimits = CoreLimits(),
         val switches: LayerSwitches,
         /** Blocks for the system message, such as the repository's own rules and start hints. */
@@ -39,7 +42,7 @@ internal class CoreHarness(
             add(LandingLayer(setup.limits, setup.readOnly) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host))
             val contract = TaskContract.extract(setup.task)
-            if (!setup.readOnly) add(StartLayer(contract, worktreeRoot))
+            if (!setup.readOnly) add(StartLayer(contract, worktreeRoot, setup.talk))
             add(BatchLayer(setup.readOnly))
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
@@ -53,14 +56,23 @@ internal class CoreHarness(
             add(CheckpointLayer(toolbox, affected, host))
         }.filter { setup.switches.isOn(it.id, it.cost, it.onByDefault) }
 
-    private val loop = CoreLoop(toolbox, layers, setup.limits, host)
+    private val loop = CoreLoop(toolbox, layers, setup.limits, host, talk = setup.talk)
 
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
         val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + setup.lessons
-        val notes = layers.map { optional { it.taskNote(setup.task) } } + context
-        return CoreSession(CorePrompt.system(setup.readOnly, sections), setup.task, notes.filter { it.isNotBlank() }.joinToString("\n\n"))
+        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk), setup.task, withNotes(context))
     }
+
+    /** Goes on with the [earlier] messages of the chat. They stay as they are, the system message too, so the provider still has them in its cache. */
+    fun continueSession(
+        earlier: List<JSONObject>,
+        /** What the provider counted for [earlier]. */
+        earlierTokens: Long,
+        context: String = "",
+    ): CoreSession = CoreSession.continuing(earlier, earlierTokens, setup.task, withNotes(context))
+
+    private fun withNotes(context: String): String = (layers.map { optional { it.taskNote(setup.task) } } + context).filter { it.isNotBlank() }.joinToString("\n\n")
 
     suspend fun work(session: CoreSession): CoreOutcome = loop.run(session)
 

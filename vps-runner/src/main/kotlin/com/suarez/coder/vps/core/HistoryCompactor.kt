@@ -74,46 +74,6 @@ internal class HistoryCompactor(
         return true
     }
 
-    /** A shorter copy of an old message, or null when there is nothing worth removing. */
-    private fun shorten(message: JSONObject): JSONObject? {
-        when (message.optString("role")) {
-            "tool" -> {
-                val content = message.optString("content")
-                if (content.length <= KEEP_TOOL_CHARS + STUB_MARGIN) return null
-                val stub = content.take(KEEP_TOOL_CHARS) + "\n... [older output shortened by ${content.length - KEEP_TOOL_CHARS} chars; call the tool again if you need it]"
-                return JSONObject(message.toString()).put("content", stub)
-            }
-            "assistant" -> {
-                val copy = JSONObject(message.toString())
-                var changed = false
-                for (key in CoreLoop.REASONING_KEYS) if (copy.remove(key) != null) changed = true
-                val calls = copy.optJSONArray("tool_calls")
-                for (c in 0 until (calls?.length() ?: 0)) {
-                    val fn = calls!!.optJSONObject(c)?.optJSONObject("function") ?: continue
-                    val args = runCatching { JSONObject(fn.optString("arguments")) }.getOrNull() ?: continue
-                    val edits = args.optJSONArray("edits")
-                    for (part in listOf(args) + (0 until (edits?.length() ?: 0)).mapNotNull { edits!!.optJSONObject(it) }) {
-                        if (shortenArgs(part)) changed = true
-                    }
-                    fn.put("arguments", args.toString())
-                }
-                return copy.takeIf { changed }
-            }
-            else -> return null
-        }
-    }
-
-    private fun shortenArgs(args: JSONObject): Boolean {
-        var changed = false
-        for (key in BULKY_ARGS) {
-            val value = args.opt(key) as? String ?: continue
-            if (value.length <= KEEP_ARG_CHARS + STUB_MARGIN) continue
-            args.put(key, value.take(KEEP_ARG_CHARS) + " ... [${value.length - KEEP_ARG_CHARS} more chars, already applied]")
-            changed = true
-        }
-        return changed
-    }
-
     private fun stateNote(session: CoreSession): String =
         buildString {
             append("[harness] Older tool output in this conversation was shortened to save space. The files on disk are unchanged.")
@@ -137,6 +97,60 @@ internal class HistoryCompactor(
         private const val STUB_MARGIN = 200
         private const val CHARS_PER_TOKEN = 3.5
         private val BULKY_ARGS = listOf("content", "old_string", "new_string", "command")
+
+        /**
+         * [messages] with the bulky parts of all but the newest [keep] cut down. This is for a chat that goes on after a
+         * pause: the provider has forgotten the conversation by then and reads all of it at the full price anyway. The
+         * private reasoning goes too, because some providers accept it only behind the very messages it was written after.
+         */
+        fun shortened(
+            messages: List<JSONObject>,
+            keep: Int,
+        ): List<JSONObject> = withoutReasoning(messages.mapIndexed { i, message -> if (i in FIRST_COMPACTABLE until messages.size - keep) shorten(message) ?: message else message })
+
+        /** [messages] for another model than the one that wrote them. */
+        fun withoutReasoning(messages: List<JSONObject>): List<JSONObject> =
+            messages.map { message -> if (CoreLoop.REASONING_KEYS.none(message::has)) message else JSONObject(message.toString()).also { copy -> CoreLoop.REASONING_KEYS.forEach(copy::remove) } }
+
+        /** A shorter copy of an old message, or null when there is nothing worth removing. */
+        private fun shorten(message: JSONObject): JSONObject? {
+            when (message.optString("role")) {
+                "tool" -> {
+                    val content = message.optString("content")
+                    if (content.length <= KEEP_TOOL_CHARS + STUB_MARGIN) return null
+                    val stub = content.take(KEEP_TOOL_CHARS) + "\n... [older output shortened by ${content.length - KEEP_TOOL_CHARS} chars; call the tool again if you need it]"
+                    return JSONObject(message.toString()).put("content", stub)
+                }
+                "assistant" -> {
+                    val copy = JSONObject(message.toString())
+                    var changed = false
+                    for (key in CoreLoop.REASONING_KEYS) if (copy.remove(key) != null) changed = true
+                    val calls = copy.optJSONArray("tool_calls")
+                    for (c in 0 until (calls?.length() ?: 0)) {
+                        val fn = calls!!.optJSONObject(c)?.optJSONObject("function") ?: continue
+                        val args = runCatching { JSONObject(fn.optString("arguments")) }.getOrNull() ?: continue
+                        val edits = args.optJSONArray("edits")
+                        for (part in listOf(args) + (0 until (edits?.length() ?: 0)).mapNotNull { edits!!.optJSONObject(it) }) {
+                            if (shortenArgs(part)) changed = true
+                        }
+                        fn.put("arguments", args.toString())
+                    }
+                    return copy.takeIf { changed }
+                }
+                else -> return null
+            }
+        }
+
+        private fun shortenArgs(args: JSONObject): Boolean {
+            var changed = false
+            for (key in BULKY_ARGS) {
+                val value = args.opt(key) as? String ?: continue
+                if (value.length <= KEEP_ARG_CHARS + STUB_MARGIN) continue
+                args.put(key, value.take(KEEP_ARG_CHARS) + " ... [${value.length - KEEP_ARG_CHARS} more chars, already applied]")
+                changed = true
+            }
+            return changed
+        }
 
         /** Size of the conversation in tokens: what the provider counted, plus an estimate for the messages added since. */
         fun sizeOf(session: CoreSession): Long {

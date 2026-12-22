@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.conversation.ConversationSpec
 import com.suarez.coder.vps.routing.TaskComplexity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -69,7 +70,8 @@ data class VpsFreePoolEndpoint(
 data class VpsJobSpec(
     val repo: String,
     val baseBranch: String,
-    val newBranch: String,
+    /** The branch the work goes to. A job of a chat moves to the branch of the chat's open pull request once it starts. */
+    var newBranch: String,
     val prompt: String,
     val bindings: List<VpsModelBinding> = emptyList(),
     var githubToken: String = "",
@@ -200,6 +202,8 @@ data class VpsJobSpec(
      * alone) or `"wheel"`. Blank leaves the choice to the runner.
      */
     val harness: String = "",
+    /** The chat this job is a message of; null for a job of its own. Only the core goes on with a chat, the other loops work from [prompt]. */
+    val conversation: ConversationSpec? = null,
 ) {
     /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */
     fun escalationTiers(): List<VpsModelBinding> =
@@ -406,6 +410,7 @@ data class VpsJobSpec(
                 complexityRouting = strictBoolean(o, "complexityRouting"),
                 complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
                 harness = o.optString("harness").trim(),
+                conversation = ConversationSpec.fromJson(o.optJSONObject("conversation")),
                 harnessFlags =
                     runCatching {
                         val raw = o.optJSONObject("harnessFlags") ?: return@runCatching emptyMap()

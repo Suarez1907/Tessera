@@ -184,6 +184,9 @@ class InMemorySecretMasker(
         /** As in "Bearer authentication". */
         private val WORD = Regex("""[A-Za-z]?[a-z]+[.]?""")
 
+        /** [text] without stand-ins, for a place where nobody can tell any more what they stand for. */
+        fun withoutPlaceholders(text: String): String = PLACEHOLDER_FINDER_REGEX.replace(text, "***REDACTED***")
+
         /** The stand-ins that occur in [text], each once. */
         fun placeholdersIn(text: String): List<String> =
             if (text.contains(PLACEHOLDER_PREFIX)) PLACEHOLDER_FINDER_REGEX.findAll(text).map { it.value }.distinct().toList() else emptyList()

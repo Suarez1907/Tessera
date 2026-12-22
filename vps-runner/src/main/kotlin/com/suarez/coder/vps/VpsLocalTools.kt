@@ -4,6 +4,7 @@ import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
 import com.suarez.coder.prompt.RtkOutputCompressor
 import com.suarez.coder.security.SecretDetector
+import com.suarez.coder.vps.conversation.PullRequestState
 import com.suarez.coder.vps.edit.TolerantBlockMatcher
 import com.suarez.coder.vps.sandbox.OsSandboxConfig
 import com.suarez.coder.vps.sandbox.OsWorktreeSandbox
@@ -2324,6 +2325,8 @@ class VpsLocalTools(
         draftPr: Boolean = true,
         localVerifiedMarker: Boolean = false,
         gradleOutputCapChars: Int = com.suarez.coder.policy.HarnessThresholds.DEFAULT.gradleOutputCapChars,
+        /** True for a further message of a chat: its open pull request keeps its title, and the text about the earlier work stays. */
+        addsToPr: Boolean = false,
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -2507,7 +2510,11 @@ class VpsLocalTools(
         val res = Http.execute(req, httpClient)
         if (res.code == 422) {
             findOpenPullRequestInfo(repo, newBranch, effectiveToken)?.let { existing ->
-                updateOpenPullRequestBody(repo, existing.number, prTitle, prDescriptionFinal, effectiveToken)
+                if (addsToPr) {
+                    updateOpenPullRequestBody(repo, existing.number, existing.title.ifBlank { prTitle }, withEarlierWork(prDescriptionFinal, existing.body), effectiveToken)
+                } else {
+                    updateOpenPullRequestBody(repo, existing.number, prTitle, prDescriptionFinal, effectiveToken)
+                }
                 lastPrNodeId = existing.nodeId
                 return existing.htmlUrl
             }
@@ -2883,7 +2890,42 @@ class VpsLocalTools(
         val number: Int,
         val htmlUrl: String,
         val nodeId: String,
+        val title: String = "",
+        val body: String = "",
     )
+
+    /** The text of a pull request that got more work: the newest first, what it said before folded below. */
+    private fun withEarlierWork(
+        newest: String,
+        before: String,
+    ): String = if (before.isBlank()) newest else "$newest\n\n<details>\n<summary>Earlier in this pull request</summary>\n\n${before.take(MAX_EARLIER_PR_CHARS)}\n\n</details>"
+
+    /** What became of the pull request at [url]; null when GitHub does not say. */
+    internal suspend fun pullRequestState(
+        repo: String,
+        url: String,
+        githubToken: String,
+    ): PullRequestState? {
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val number = prNumberFromUrl(url)
+        if (token.isBlank() || number <= 0) return null
+        val request =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$repo/pulls/$number")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+        val response = runCatching { Http.execute(request, httpClient) }.getOrNull()?.takeIf { it.code in 200..299 } ?: return null
+        val pr = runCatching { JSONObject(response.body) }.getOrNull() ?: return null
+        return when {
+            pr.optBoolean("merged") -> PullRequestState.MERGED
+            pr.optString("state") == "open" -> PullRequestState.OPEN
+            pr.optString("state") == "closed" -> PullRequestState.CLOSED
+            else -> null
+        }
+    }
 
     fun hasCommitsAheadOf(baseBranch: String): Boolean {
         val base = baseBranch.trim()
@@ -2922,7 +2964,7 @@ class VpsLocalTools(
                 val url = first?.optString("html_url")?.ifBlank { null }
                 val num = first?.optInt("number", 0) ?: 0
                 if (url != null) {
-                    return OpenPullRequest(number = num, htmlUrl = url, nodeId = first.optString("node_id"))
+                    return OpenPullRequest(number = num, htmlUrl = url, nodeId = first.optString("node_id"), title = first.optString("title"), body = first.optString("body"))
                 }
             }
         }
@@ -2947,6 +2989,8 @@ class VpsLocalTools(
                     number = item.optInt("number", 0),
                     htmlUrl = url,
                     nodeId = item.optString("node_id"),
+                    title = item.optString("title"),
+                    body = item.optString("body"),
                 )
             }
         }
@@ -3490,6 +3534,7 @@ class VpsLocalTools(
         const val MAX_SHELL_TIMEOUT_SEC = 600
         const val DEFAULT_LIST_MAX = 200
         const val MAX_RG_SEARCH_HITS = 200
+        private const val MAX_EARLIER_PR_CHARS = 24_000
         const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
         private const val RG_TIMEOUT_SEC = 30L
         /** True when a real `rg` binary answers `--version` on PATH (checked once per JVM). */

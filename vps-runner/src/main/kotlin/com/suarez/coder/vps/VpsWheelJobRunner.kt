@@ -65,10 +65,13 @@ import com.suarez.coder.vps.context.L2RecalledPage
 import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.isStaleFilePage
 import com.suarez.coder.vps.context.TurnEntry
+import com.suarez.coder.vps.conversation.ConversationStore
+import com.suarez.coder.vps.conversation.JobConversation
 import com.suarez.coder.vps.core.AffectedTests
 import com.suarez.coder.vps.core.CoreHarness
 import com.suarez.coder.vps.core.CoreHost
 import com.suarez.coder.vps.core.CoreLimits
+import com.suarez.coder.vps.core.CoreLoop
 import com.suarez.coder.vps.core.CoreOutcome
 import com.suarez.coder.vps.core.CoreReply
 import com.suarez.coder.vps.core.CoreSession
@@ -230,6 +233,9 @@ class VpsWheelJobRunner(
      * because the tests of the wheel loop name none either.
      */
     private val coreByDefault: Boolean = false,
+    /** Where chats wait for their next message. */
+    private val conversations: ConversationStore =
+        ConversationStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/conversations")),
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -649,7 +655,8 @@ class VpsWheelJobRunner(
     override suspend fun run(ctx: VpsJobContext) {
         activeJobCount.incrementAndGet()
         try {
-            withContext(JobPinScope(ctx.jobId)) { JobRun(ctx).execute() }
+            // The messages of a chat share a scope, so a model that took over stays warm for the next one.
+            withContext(JobPinScope(ctx.spec.conversation?.id ?: ctx.jobId)) { JobRun(ctx).execute() }
         } finally {
             activeJobCount.decrementAndGet()
         }
@@ -779,6 +786,17 @@ class VpsWheelJobRunner(
                     envProvider = envProvider,
                     lspClient = HotSandboxLspClient.fromEnv(envProvider, spec.repo, spec.baseBranch, httpClient),
                 )
+        private val coreChosen = CoreHarness.isEnabled(spec, envProvider, coreByDefault)
+
+        /** The chat this job is a message of. A job that only reads or measures stands for itself. */
+        private val chat =
+            spec.conversation?.takeIf { coreChosen && !spec.evalOnly && !spec.readOnly }?.let { conversation ->
+                fun git(args: List<String>) = tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) }
+                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = ::git), ::git, ::withoutSecrets, watchdogClock)
+            }
+
+        /** What the user asks for. The prompt of a chat message also tells what came before, for the loops that keep no conversation. */
+        private val task = if (chat == null) spec.prompt else spec.conversation!!.message
         private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
         var fileMutatingTurns = 0
@@ -822,7 +840,7 @@ class VpsWheelJobRunner(
 
         // Paralel salt-okunur araç çağrıları dedup/okuma sayaçlarını eşzamanlı günceller; tek kilit.
         val readSearchLock = Any()
-        val gradleGuard = GradleLoopGuard(spec.prompt)
+        val gradleGuard = GradleLoopGuard(task)
         val shellLoopGuard =
             RunShellLoopGuard(
                 threshold = thresholds.runShellSteerThreshold,
@@ -871,7 +889,7 @@ class VpsWheelJobRunner(
         // Yapılandırılmış cross-model devir: tur boyunca biriken deterministik paket defteri.
         val handoffLedger =
             HandoffLedger(
-                goal = spec.prompt,
+                goal = task,
                 lockedConstraints =
                     buildList {
                         add("allowAutoMerge=false")
@@ -893,7 +911,7 @@ class VpsWheelJobRunner(
         var ktlintRepairTurns = 0
         var verifierRepairAttempts = 0
         var checklistNudges = 0
-        val checklistGate = RequirementChecklistGate.fromPrompt(spec.prompt)
+        val checklistGate = RequirementChecklistGate.fromPrompt(task)
         val workerSummaries = ArrayList<String>()
         val allTouchedFiles = LinkedHashSet<String>()
         var verified = false
@@ -1113,6 +1131,7 @@ class VpsWheelJobRunner(
                     )
                 }
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
+                chat?.begin { tools.pullRequestState(spec.repo, it, spec.githubToken) }?.let { spec.newBranch = it }
                 tools.prepareWorktree(
                     repo = spec.repo,
                     baseBranch = spec.baseBranch,
@@ -1172,15 +1191,16 @@ class VpsWheelJobRunner(
                         ),
                 )
                 // E10: warm the Gradle caches in the background while the model still reads. A replay job of the core does it
-                // too, because it measures what a real job gets. A job that only reads builds nothing.
-                val coreChosen = CoreHarness.isEnabled(spec, envProvider, coreByDefault)
+                // too, because it measures what a real job gets. A job that only reads builds nothing, and a chat message may
+                // only want an answer, so there the warm-up waits for the first tool call.
                 when {
-                    spec.readOnly -> Unit
-                    coreChosen -> tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir, TaskContract.extract(spec.prompt).files) }.getOrDefault(""))
+                    spec.readOnly || chat != null -> Unit
+                    coreChosen -> warmUpForCore()
                     !spec.evalOnly -> tools.startGradlePrewarm()
                 }
                 // CodeGraph index, in the background. Inert without the binary; eval jobs score a fixed snapshot, so skip them.
-                if (!spec.evalOnly) tools.codeGraph.startIndexInBackground()
+                // The core has no tool that reads it.
+                if (!spec.evalOnly && !coreChosen) tools.codeGraph.startIndexInBackground()
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
                 tools.networkClosed = spec.evalOnly && envProvider(EVAL_NETWORK_FLAG) != "1"
@@ -1595,6 +1615,7 @@ class VpsWheelJobRunner(
                 if (cleanCompletedWithDraftPr) {
                     runCatching { tools.cleanupJobWorktree(spec.repo) }
                 }
+                chat?.end()
                 runCatching {
                     tools.pruneOrphanedWorktrees(
                         workspacesRoot = workspacesRoot,
@@ -1811,11 +1832,12 @@ class VpsWheelJobRunner(
                         null
                     } else {
                         tools.commitPushAndDraftPr(
-                            message = PrHygiene.sanitizeTitle("feat(vps): ${spec.prompt}", branchName = spec.newBranch),
+                            message = PrHygiene.sanitizeTitle("feat(vps): $task", branchName = spec.newBranch),
                             newBranch = spec.newBranch,
                             baseBranch = spec.baseBranch,
                             repo = spec.repo,
                             githubToken = spec.githubToken,
+                            addsToPr = chat?.continuesPullRequest == true,
                             proofSummary = proof.prSummary(),
                             gradleSummary = gradleSummary,
                             gradleOutputCapChars = thresholds.gradleOutputCapChars,
@@ -3617,7 +3639,7 @@ class VpsWheelJobRunner(
                         changedPaths = changedForFinal,
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
-                            resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
+                            resolveFinalGradleTask(task, paths, spec.evalOnly, this.task, workdir)
                         },
                         repoRoot = workdir,
                     ).task
@@ -3641,7 +3663,7 @@ class VpsWheelJobRunner(
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
             val verifyStartedMs = System.currentTimeMillis()
             // The tests the prompt names run first, on their own: a failure there is the verdict, the module suite is skipped.
-            val namedTests = PromptTestTargets.extract(spec.prompt)
+            val namedTests = PromptTestTargets.extract(task)
             val namedTestsGradle =
                 GradleTestTaskPolicy.testTaskOf(finalGradleTask)
                     ?.takeIf { hasGradle && godot == null && namedTests.classes.isNotEmpty() }
@@ -4680,6 +4702,7 @@ class VpsWheelJobRunner(
                 "completed",
                 JSONObject()
                     .put("summary", summaryText)
+                    .put("answer", tools.redactSensitiveText(workerFinalSummary, sensitiveValues).take(8_000))
                     .put("whatWasDone", whatWasDone)
                     .put("modelBreakdown", telemetry.modelBreakdownJson())
                     .put("modelUsageText", modelBreakdownText)
@@ -4871,6 +4894,8 @@ class VpsWheelJobRunner(
             toolCalls: Int,
             stopReason: String,
             changedFiles: List<String>,
+            /** What the user reads as the reply, when the message needed one and no change. */
+            answer: String? = null,
         ) {
             val telPayload =
                 buildTelemetryPayload(
@@ -4904,6 +4929,8 @@ class VpsWheelJobRunner(
                 JSONObject()
                     .put("harness", harnessName)
                     .put("summary", summary.take(8_000))
+                    .put("answered", answer != null)
+                    .put("answer", answer ?: JSONObject.NULL)
                     .put("turns", turns)
                     .put("toolCalls", toolCalls)
                     .put("stopReason", stopReason)
@@ -5069,6 +5096,14 @@ class VpsWheelJobRunner(
 
             override suspend fun checkpoint() = ctx.checkpoint()
 
+            override suspend fun beforeTool(heavy: Boolean) {
+                if (chat == null) return
+                // Someone who asks a question hardly ever wants a build.
+                val expectsWork = !task.trimEnd().endsWith("?")
+                if (heavy) ctx.takeSlot() else if (!expectsWork || !ctx.takeFreeSlot()) return
+                warmUpForCore()
+            }
+
             override fun emit(
                 type: String,
                 payload: JSONObject,
@@ -5110,14 +5145,14 @@ class VpsWheelJobRunner(
                 gearCtl.selectGear(
                     WheelGearAndThinkingController.GearSelectionInput(
                         estimatedFileCount = 0,
-                        requestText = spec.prompt,
+                        requestText = task,
                         gear2MinFiles = spec.gear2MinFiles,
                         gear2MaxFiles = spec.gear2MaxFiles,
                     ),
                 )
             val decisions = Decision2Client(Decision2Config.fromEnv(envProvider))
             if (!decisions.available) return byRules
-            val tier = TaskComplexityTierRouter(decisions).classify(spec.prompt)
+            val tier = TaskComplexityTierRouter(decisions).classify(task)
             return when {
                 tier.source != TierSource.DECISION2 -> byRules
                 tier.tier == TaskTier.SIMPLE_FIX -> WheelGear.GEAR_1_FAST
@@ -5138,6 +5173,24 @@ class VpsWheelJobRunner(
             ctx.emit("npu_hints", JSONObject().put("files", paths.size).put("message", "NPU semantik ipuçları yüklendi: ${paths.size} dosya"))
             return "A search by meaning found these files for the task; they may be the right place to start: ${paths.joinToString(", ")}"
         }
+
+        private var warmedUp = false
+
+        private fun warmUpForCore() {
+            if (warmedUp) return
+            warmedUp = true
+            tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir, TaskContract.extract(task).files) }.getOrDefault(""))
+        }
+
+        /** A chat as it may be stored. The next job counts its stand-ins from one again, so an old one must not look like one of those. */
+        private fun withoutSecrets(messages: List<JSONObject>): List<JSONObject> =
+            secretMasker.maskAppendOnlyMessages(messages, 0).map { message ->
+                val text = message.toString()
+                if (InMemorySecretMasker.PLACEHOLDER_PREFIX in text) JSONObject(InMemorySecretMasker.withoutPlaceholders(text)) else message
+            }
+
+        /** Names who wrote the replies of a chat. */
+        private fun idOf(worker: VpsModelBinding): String = "${worker.provider}|${worker.baseUrl}|${worker.model}"
 
         private fun revealSecret(standIn: String): String = secretMasker.restoreForLocalExecution(standIn, authorized = true)
 
@@ -5162,12 +5215,13 @@ class VpsWheelJobRunner(
             val worker = host.worker
             val setup =
                 CoreHarness.Setup(
-                    task = spec.prompt,
+                    task = task,
                     readOnly = spec.readOnly,
+                    talk = chat != null,
                     limits = coreLimits(worker, (spec.maxWorkerTurns ?: CoreLimits.DEFAULT_MAX_TURNS).coerceIn(1, 200)),
                     switches = coreSwitches(worker),
                     sections = listOf(repoRulesBlock, npuStartHints()),
-                    lessons = if (isCheap(worker)) runCatching { LessonPrompt.select(spec.prompt, ctx.lessons) }.getOrDefault("") else "",
+                    lessons = if (isCheap(worker)) runCatching { LessonPrompt.select(task, ctx.lessons) }.getOrDefault("") else "",
                     reviewedLater = !spec.evalOnly && spec.enableCriticReview && freeRouter == null && resolveCriticBinding(spec, roles) != null,
                     base = base,
                     reveal = ::revealSecret,
@@ -5183,13 +5237,15 @@ class VpsWheelJobRunner(
             if (spec.readOnly || spec.evalOnly) return ""
             val activation =
                 FastVerifyWiring.resolveSwarmActivation(
-                    spec = spec,
+                    // In a chat the setting stands for work that can be split, not for every message.
+                    spec = if (chat == null) spec else spec.copy(prompt = task, parallelSwarmEnabled = false),
                     plan = "",
                     activeJobs = activeJobCount.get(),
                     maxConcurrentJobs = VpsJobScheduler.resolveMaxConcurrentJobs(envProvider),
                 )
             val large = activation.autoEnabled && coreSwitches(roles.outer).isOn("swarm", LayerCost.PAID, defaultOn = false)
-            if (!spec.effectiveParallelSwarmEnabled() && !large) return ""
+            val asked = spec.effectiveParallelSwarmEnabled() && (chat == null || activation.autoEnabled)
+            if (!asked && !large) return ""
             ctx.emit("swarm_decision", activation.toSsePayload(spec.parallelSwarmEnabled))
             val result =
                 runParallelSwarmIfEnabled(
@@ -5267,12 +5323,19 @@ class VpsWheelJobRunner(
             var session: CoreSession
             try {
                 val gear = coreGear()
+                val opening = chat?.open(idOf(roles.outer), CoreLimits.cacheLifetimeMsOf(roles.outer), resumed = spec.resumeHeadSha.isNotBlank())
                 val before = commitBeforeJob()
                 val fromBranches = coreSwarm(gear)
                 base = if (fromBranches.isBlank() && spec.resumeHeadSha.isBlank()) TreeState.HEAD else before
                 host = JobCoreHost(gear)
                 core = newCore(host, base)
-                session = core.newSession(fromBranches)
+                val context = listOf(fromBranches, opening?.context.orEmpty()).filter { it.isNotBlank() }
+                session =
+                    if (opening == null || opening.earlier.isEmpty()) {
+                        core.newSession(context.joinToString("\n\n"))
+                    } else {
+                        core.continueSession(opening.earlier, opening.contextTokens, (listOf(npuStartHints()) + context).filter { it.isNotBlank() }.joinToString("\n\n"))
+                    }
             } catch (t: Throwable) {
                 if (t is CancellationException || t is InterruptedException || t is StopException) throw t
                 ctx.emit(
@@ -5305,7 +5368,7 @@ class VpsWheelJobRunner(
                 val packet = coreHandoff(core, session)
                 emitHandoff(from, roles.outer.model, packet)
                 core = newCore(host, base)
-                session = core.newSession(HandoffRenderer.render(packet))
+                session = core.newSession(listOf(HandoffRenderer.render(packet), chat?.transcript().orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n"))
                 read = mailbox.size
                 return true
             }
@@ -5319,7 +5382,7 @@ class VpsWheelJobRunner(
                     val last = session.work.lastCheck
                     val reason =
                         when {
-                            outcome.stop == CoreStop.BUDGET -> null
+                            outcome.stop == CoreStop.BUDGET || outcome.stop == CoreStop.ANSWERED -> null
                             outcome.stop != CoreStop.FINISHED -> "işçi bitiremeden durdu (${outcome.stop.wire})"
                             last != null && !last.passed && last.editSeq == session.work.editSeq -> "son doğrulama kırmızı"
                             else -> null
@@ -5336,47 +5399,81 @@ class VpsWheelJobRunner(
                 return true
             }
 
-            delivery@ while (deliveryPass) {
-                deliveryPass = false
-                var idlePasses = 0
-                while (!verified) {
-                    val editsBefore = session.work.editSeq
-                    val tierBefore = cascadeTier
-                    val outcome = work()
-                    selfReview = outcome.summary
-                    workerSummaries += outcome.summary
-                    allTouchedFiles += outcome.changedFiles
-                    turnChangedPaths.invalidate()
-                    if (spec.readOnly) {
-                        gradleSummary = "SKIPPED — readOnly=true; Gradle/project writes are disabled."
-                        heldStopNote = "readOnly=true — inspection completed without commit, push, or Draft PR."
-                        criticReviewSummary = "SKIPPED — readOnly=true; Critic/push flow was not run."
-                        heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
-                        break@delivery
-                    }
-                    finalVerify(mailbox)
-                    if (verified) break
-                    if (outcome.stop == CoreStop.BUDGET) throw StopException("Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd))
-                    if (outcome.stop != CoreStop.FINISHED) break
-                    // The final check may have moved the job to a stronger model by itself. That one goes on in this conversation.
-                    if (cascadeTier == tierBefore && session.work.editSeq == editsBefore && ++idlePasses >= MAX_IDLE_CORE_PASSES) break
-                    readMail()
-                }
-                // A message that arrived after the check reopens the work once, before delivery.
-                if (verified && takeUserMessages(mailbox)) {
-                    verified = false
-                    deliveryPass = true
-                    readMail()
-                    continue@delivery
-                }
-                if (deliver(mailbox) == DeliveryStep.RETRY) {
-                    readMail()
-                    continue@delivery
-                }
-                break@delivery
+            /** Keeps the chat for its next message. */
+            fun keep() {
+                runCatching { chat?.save(session.messages, session.taskAt, session.contextTokens, idOf(host.worker), spec.newBranch, pushed = heldSha, prUrl = heldPrUrl.orEmpty()) }
+                    .onFailure { ctx.emit("status", JSONObject().put("message", "Sohbet kaydedilemedi (${it.javaClass.simpleName}); sonraki mesaj yazışmanın metninden sürecek")) }
             }
+
+            try {
+                delivery@ while (deliveryPass) {
+                    deliveryPass = false
+                    var idlePasses = 0
+                    while (!verified) {
+                        val editsBefore = session.work.editSeq
+                        val tierBefore = cascadeTier
+                        val outcome = work()
+                        if (chat != null && (outcome.stop == CoreStop.ANSWERED || outcome.stop == CoreStop.FINISHED && outcome.changedFiles.isEmpty())) {
+                            // Something the user wrote while the reply was on its way belongs to the same talk.
+                            val late = host.userMessages()
+                            if (late.isEmpty()) {
+                                keep()
+                                answerInChat(outcome)
+                                return true
+                            }
+                            ctx.emit("assistant", JSONObject().put("message", outcome.summary))
+                            late.forEach { session.addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + it) }
+                            continue
+                        }
+                        selfReview = outcome.summary
+                        workerSummaries += outcome.summary
+                        allTouchedFiles += outcome.changedFiles
+                        turnChangedPaths.invalidate()
+                        if (spec.readOnly) {
+                            gradleSummary = "SKIPPED — readOnly=true; Gradle/project writes are disabled."
+                            heldStopNote = "readOnly=true — inspection completed without commit, push, or Draft PR."
+                            criticReviewSummary = "SKIPPED — readOnly=true; Critic/push flow was not run."
+                            heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
+                            break@delivery
+                        }
+                        finalVerify(mailbox)
+                        if (verified) break
+                        if (outcome.stop == CoreStop.BUDGET) throw StopException("Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd))
+                        if (outcome.stop != CoreStop.FINISHED) break
+                        // The final check may have moved the job to a stronger model by itself. That one goes on in this conversation.
+                        if (cascadeTier == tierBefore && session.work.editSeq == editsBefore && ++idlePasses >= MAX_IDLE_CORE_PASSES) break
+                        readMail()
+                    }
+                    // A message that arrived after the check reopens the work once, before delivery.
+                    val late = if (verified) host.userMessages() else emptyList()
+                    if (late.isNotEmpty()) {
+                        late.forEach { session.addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + it) }
+                        verified = false
+                        deliveryPass = true
+                        continue@delivery
+                    }
+                    if (deliver(mailbox) == DeliveryStep.RETRY) {
+                        readMail()
+                        continue@delivery
+                    }
+                    break@delivery
+                }
+            } catch (t: Throwable) {
+                keep()
+                throw t
+            }
+            keep()
             completeJob()
             return true
+        }
+
+        /** Ends a chat message that needed an answer and no change. */
+        private fun answerInChat(outcome: CoreOutcome) {
+            val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
+            val answer = tools.redactSensitiveText(outcome.summary, sensitiveValues)
+            completeLoopJob(CoreHarness.NAME, elapsedMs, answer, outcome.turns, outcome.toolCalls, CoreStop.ANSWERED.wire, emptyList(), answer = answer)
+            // Nothing in the worktree is needed any more: a change that was not delivered stands in the stored chat.
+            runCatching { tools.cleanupJobWorktree(spec.repo) }
         }
 
         /** What the next model needs to know about the work so far. */

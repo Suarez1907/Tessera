@@ -114,7 +114,13 @@ class CoreLoopTest {
         layers: List<CoreLayer> = emptyList(),
         limits: CoreLimits = CoreLimits(maxTurns = 20),
         dropReasoning: Boolean = false,
-    ) = CoreLoop(repo.toolbox, layers, limits, host, dropReasoning = dropReasoning)
+        talk: Boolean = false,
+    ) = CoreLoop(repo.toolbox, layers, limits, host, dropReasoning = dropReasoning, talk = talk)
+
+    private fun talk(
+        host: ScriptedHost,
+        session: CoreSession = CoreSession("sys", "do it"),
+    ): CoreOutcome = runBlocking { loop(host, talk = true).run(session) }
 
     private fun run(
         host: ScriptedHost,
@@ -424,6 +430,60 @@ class CoreLoopTest {
         host.inbox += listOf("use Turkish texts")
         run(host)
         assertTrue(host.lastSeen().contains("use Turkish texts"))
+    }
+
+    @Test
+    fun inAChatAPlainReplyIsTheAnswer() {
+        val session = CoreSession("sys", "what is in a.txt?")
+        val host = ScriptedHost(reply(call("read_file", "path" to "a.txt"), text = "I look."), reply(text = "One and two."))
+        val out = talk(host, session)
+        assertEquals(CoreStop.ANSWERED, out.stop)
+        assertEquals("One and two.", out.summary)
+        assertEquals("I look.", host.events.single { it.first == "assistant" }.second.getString("message"))
+        assertEquals("One and two.", session.messages.last().getString("content"))
+    }
+
+    @Test
+    fun aReplyThatOnlyAnnouncesIsAskedToGoOn() {
+        val works = ScriptedHost(reply(text = "Let me look at the file:"), reply(call("read_file", "path" to "a.txt")), reply(text = "One and two."))
+        assertEquals("One and two.", talk(works).summary)
+        assertTrue(works.requests[1].last().contains("do it now"))
+
+        val session = CoreSession("sys", "do it")
+        val whole = ScriptedHost(reply(text = "Tomorrow I'll be here too."), reply(text = "Done."))
+        val out = talk(whole, session)
+        assertEquals("the reply was the answer", "Tomorrow I'll be here too.", out.summary)
+        assertEquals("the question about it left the conversation", listOf("sys", "do it", "Tomorrow I'll be here too."), session.messages.map { it.getString("content") })
+
+        val down = ScriptedHost(reply(text = "Let me look at the file:"), { throw IOException("HTTP 500") })
+        assertEquals("an answer is not lost to a failing server", "Let me look at the file:", talk(down).summary)
+    }
+
+    @Test
+    fun inAChatWorkStillNeedsAFinish() {
+        val change = reply(call("edit_file", "path" to "a.txt", "old_string" to "one", "new_string" to "1"))
+        val host = ScriptedHost(change, reply(text = "I changed it."), reply(call("finish", "summary" to "one is 1 now")))
+        val out = talk(host)
+        assertEquals(CoreStop.FINISHED, out.stop)
+        assertTrue(host.requests[2].last(), host.requests[2].last().contains("Text alone does nothing"))
+        assertEquals(listOf("a.txt"), out.changedFiles)
+    }
+
+    @Test
+    fun aQuestionAfterDeliveredWorkIsJustAnswered() {
+        repo.write("a.txt", "one\ntwo\nthree\n")
+        val host = ScriptedHost(reply(text = "It adds a third line."))
+        assertEquals("an earlier change that still lies there needs no finish", CoreStop.ANSWERED, talk(host).stop)
+    }
+
+    @Test
+    fun announcementsAreToldFromAnswers() {
+        for (text in listOf("Let me check the tests.", "Dosyayı inceliyorum.", "Önce testlere bakıyorum…", "Now I will edit it.", "Şimdi düzelteceğim.", "Here is what I do next:")) {
+            assertTrue(text, TalkReply.announces(text))
+        }
+        for (text in listOf("Saati bilmiyorum.", "Merhaba! Ne yapalım?", "It returns 3.", "Bence ikincisi daha iyi, onu öneriyorum.", "Let me explain. The cache holds.", "x".repeat(800) + ":")) {
+            assertFalse(text, TalkReply.announces(text))
+        }
     }
 
     @Test
