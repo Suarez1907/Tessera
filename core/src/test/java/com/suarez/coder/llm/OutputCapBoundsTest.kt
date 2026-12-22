@@ -36,4 +36,13 @@ class OutputCapBoundsTest {
             assertNull("$id rejects a temperature", ergo.effectiveTemperature("editor", 0.2))
         }
     }
+
+    /** https://api-docs.deepseek.com/quick_start/pricing: "CONTEXT LENGTH 1M". Too small a number makes a job shorten its history for nothing. */
+    @Test
+    fun deepSeekV4ReadsAMillionTokens() {
+        for (id in listOf("DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "amd_tokenlab/DeepSeek-V4.1-Flash", "deepseek/deepseek-v4-pro")) {
+            assertEquals(id, 1_000_000, ModelPresetRegistry.resolve(id).contextWindow)
+        }
+        assertEquals("an unknown model gets a careful guess", 163_840, ModelPresetRegistry.defaultAmdTokenLabPreset("custom-model").contextWindow)
+    }
 }
