@@ -670,6 +670,7 @@ class VpsBulletproofCompletionTest {
                 VpsGitHubCiWatcher(
                     githubApiBase = github.url("/").toString().trimEnd('/'),
                     envProvider = { if (it == "GITHUB_TOKEN") envSecret else null },
+                    sleeper = { },
                 )
 
             // Verify when spec.githubToken starts blank, envProvider supplies it through VpsWheelJobRunner
@@ -1014,6 +1015,7 @@ class VpsBulletproofCompletionTest {
                 githubApiBase = apiBase,
                 envProvider = envProvider,
                 ciWatcher = ciWatcher,
+                pacingSleeper = { },
                 toolsFactory = { _, dir ->
                     dir.mkdirs()
                     if (waitForCi) {

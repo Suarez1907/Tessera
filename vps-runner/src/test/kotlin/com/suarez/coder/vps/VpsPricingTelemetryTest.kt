@@ -175,6 +175,8 @@ class VpsPricingTelemetryTest {
             gradleTask = "testDebugUnitTest",
             maxWorkerTurns = 8,
             githubApiBase = github.url("/").toString().trimEnd('/'),
+            // A turn of a million tokens fills the model's minute.
+            pacingSleeper = { },
             toolsFactory = { _, dir ->
                 dir.mkdirs()
                 VpsLocalTools(
