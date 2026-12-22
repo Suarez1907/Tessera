@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.vps.VpsModelBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -198,6 +199,13 @@ class CoreLoopTest {
         assertEquals("a tenth of the price adds up", 150_000L, CoreLimits.compactAtTokensFor(1_048_576, cachedPriceShare = 0.1))
         assertEquals("the window comes first", 114_688L, CoreLimits.compactAtTokensFor(163_840, cachedPriceShare = 0.02))
         assertEquals(150_000L, CoreLimits.compactAtTokensFor(0))
+
+        fun share(provider: String, model: String) = CoreLimits.cachedPriceShareOf(VpsModelBinding("worker", provider, model))
+        assertEquals("the same model costs a tenth on Azure", 0.1, share("azure", "DeepSeek-V4.1-Flash"), 1e-9)
+        for (cheap in listOf(share("amd_tokenlab", "DeepSeek-V4.1-Flash"), share("AMD_TOKENLAB", "Qwen4-35B-A3B"), share("deepseek", "deepseek-flash"), share("bedrock", "us.amazon.ergo-1.0"))) {
+            assertTrue("$cheap", cheap in 0.0..0.05)
+        }
+        assertEquals("nothing is known about a free model", 1.0, share("nvidia_nim", "nvidia/nemotron-3-ultra-550b"), 1e-9)
     }
 
     @Test

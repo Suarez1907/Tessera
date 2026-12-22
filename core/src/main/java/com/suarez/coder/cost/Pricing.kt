@@ -36,6 +36,8 @@ object Pricing {
         // Azure AI Foundry Global Standard list price.
         "deepseek/deepseek-v4.1-flash" to Price(0.30, 1.20, 0.03),
         "deepseek-v4.1-flash-1017" to Price(0.30, 1.20, 0.03),
+        // DeepSeek's own API, https://api-docs.deepseek.com/quick_start/pricing, read on 2026-12-22. The peak rate; other hours cost half.
+        "deepseek-flash" to Price(0.30, 1.20, 0.006),
         "anthropic/claude-opus-4.6" to Price(5.00, 25.00, 0.50),
         "anthropic/claude-sonnet-4.6" to Price(3.00, 15.00, 0.30),
         "anthropic/claude-sonnet-4.5" to Price(3.00, 15.00, 0.30),

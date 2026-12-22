@@ -498,6 +498,7 @@ class PricingTest {
             Row("grok-4.6", 2.00, 6.00, 0.50),
             Row("grok-4-1-fast-reasoning", 0.20, 0.50, 0.05),
             Row("DeepSeek-V4.1-Flash-1017", 0.30, 1.20, 0.03),
+            Row("deepseek-flash", 0.30, 1.20, 0.006),
             Row("mistral-large-4-latest", 0.70, 2.10, 0.175),
         )
         for (row in rows) {

@@ -1,5 +1,8 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.cost.Pricing
+import com.suarez.coder.vps.FreeTierEndpointResolver
+import com.suarez.coder.vps.VpsModelBinding
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -76,6 +79,16 @@ internal data class CoreLimits(
         const val LATE_COMPACT_AT_TOKENS = 240_000L
         private const val LARGE_WINDOW = 500_000
         private const val CHEAP_CACHE_SHARE = 0.05
+
+        /** AMD Token Lab takes a fiftieth of the input price for a cached token. The price table has its models as free. */
+        private const val AMD_CACHED_SHARE = 0.02
+
+        /** What [worker]'s endpoint charges for a cached token, as a share of the price of a new one. */
+        fun cachedPriceShareOf(worker: VpsModelBinding): Double {
+            if (FreeTierEndpointResolver.isAmdTokenLab(worker.provider, worker.model)) return AMD_CACHED_SHARE
+            val price = Pricing.defaultFor(worker.model)
+            return if (price.input > 0.0) price.cachedInput / price.input else 1.0
+        }
 
         /**
          * The compaction threshold for a model whose context window is [contextWindow] tokens and that charges

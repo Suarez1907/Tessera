@@ -657,7 +657,7 @@ object ModelPresetRegistry {
             id = "deepseek/deepseek-v4.1-flash",
             displayName = "DeepSeek V4.1 Flash",
             family = ModelFamily.DEEPSEEK,
-            aliases = listOf("deepseek-v4.1-flash-1017", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek/deepseek-v4"),
+            aliases = listOf("deepseek-v4.1-flash-1017", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek/deepseek-v4", "deepseek-flash"),
             contextWindow = 1_000_000,
             maxOutputTokens = 32_768,
             defaultArchitectMaxOut = 12_288,
