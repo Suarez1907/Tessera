@@ -16,6 +16,7 @@ internal class TestsFirstLayer(
 ) : CoreLayer {
     override val id = "tests_first"
     override val cost = LayerCost.PAID
+    private var told = false
     private var asked = false
 
     override fun systemNote(): String =
@@ -26,23 +27,39 @@ internal class TestsFirstLayer(
                 "Run that test until it passes: these exact values decide whether the work is accepted."
         }
 
+    /** With the first green test, when the model turns to its own tests anyway. Heard only at the finish it cost up to 16 more replies. */
+    override suspend fun afterTurn(session: CoreSession): String {
+        if (told || contract.assertions.size < MIN_ASSERTIONS || !session.work.green || session.work.lastCheck?.kind != BuildCommands.Kind.TEST) return ""
+        if (session.turnResults.any { it.call.name == CoreLoop.FINISH } || toolbox.changedPaths().isEmpty()) return ""
+        told = true
+        val open = openAssertions()
+        return if (open.isEmpty()) "" else "These assertions from the task are in no test yet. Put them into your next test as they stand; finish asks for them:\n${listed(open)}"
+    }
+
     override suspend fun onFinish(
         session: CoreSession,
         summary: String,
     ): List<String> {
-        if (asked || contract.assertions.size < MIN_ASSERTIONS) return emptyList()
+        if (asked) return emptyList()
         asked = true
+        val open = openAssertions()
+        if (open.isEmpty()) return emptyList()
+        return listOf("These assertions from the task are in no test you wrote, so nobody has checked them. Add them to a test, run it and fix what fails:\n${listed(open)}")
+    }
+
+    /** The assertions of the task that no changed test holds; none when only a few are left out. */
+    private fun openAssertions(): List<String> {
+        if (contract.assertions.size < MIN_ASSERTIONS) return emptyList()
         val changed = toolbox.changedPaths()
         if (changed.isEmpty()) return emptyList()
         val tests = changed.filter { it.contains("est") }.map { File(root, it) }.filter { it.isFile }.joinToString("\n") { it.readText() }
         val written = TaskContract.squeeze(tests)
         val open = contract.assertions.filterNot { written.contains(TaskContract.squeeze(it).trimEnd(';')) }
-        if (open.size <= contract.assertions.size * ALLOWED_OPEN_SHARE) return emptyList()
-        return listOf(
-            "These assertions from the task are in no test you wrote, so nobody has checked them. Add them to a test, run it and fix what fails:\n" +
-                open.take(MAX_LISTED).joinToString("\n") { "  $it" } + if (open.size > MAX_LISTED) "\n  ... and ${open.size - MAX_LISTED} more" else "",
-        )
+        return if (open.size <= contract.assertions.size * ALLOWED_OPEN_SHARE) emptyList() else open
     }
+
+    private fun listed(open: List<String>): String =
+        open.take(MAX_LISTED).joinToString("\n") { "  $it" } + if (open.size > MAX_LISTED) "\n  ... and ${open.size - MAX_LISTED} more" else ""
 
     companion object {
         private const val MIN_ASSERTIONS = 2

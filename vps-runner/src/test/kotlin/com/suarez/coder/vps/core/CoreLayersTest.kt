@@ -350,8 +350,17 @@ class CoreLayersTest {
             edit(session, "good")
             assertTrue(layer.onFinish(session, "done").single().contains("assertEquals(3, Price().sum(1, 2))"))
 
+            repo.gradlew("exit 0")
+            val early = TestsFirstLayer(listed, repo.root, repo.toolbox)
+            assertEquals("no test ran yet", "", early.afterTurn(session))
+            val note = turn(early, session, "./gradlew :core:test")
+            assertTrue(note, note.startsWith("These assertions from the task are in no test yet.") && note.contains("\n  assertTrue(Price().ok())"))
+            assertEquals("said once", "", turn(early, session, "./gradlew :core:test"))
+            assertEquals("the finish still asks for them", 1, early.onFinish(session, "done").size)
+
             val second = TestsFirstLayer(listed, repo.root, repo.toolbox)
             repo.write("core/src/test/kotlin/a/SumTest.kt", "assertEquals(3,\n    Price().sum(1, 2))\nassertTrue(Price().ok())\n")
+            assertEquals("", turn(second, session, "./gradlew :core:test"))
             assertEquals(0, second.onFinish(session, "done").size)
         }
 
