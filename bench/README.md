@@ -39,6 +39,11 @@ The Tessera runner clones the repository itself; in evaluation mode it turns the
 one-commit repository before the agent starts, so it sees no later history either. The hidden tests travel with the
 job (`evalFiles`) and are written just before the verify command.
 
+**The answer is on GitHub too.** This repository is public, and two measured runs found the fix commit there and
+copied it. In evaluation mode the agent's commands therefore have no network; `TESSERA_EVAL_NETWORK=1` on the runner
+opens it for tasks whose tools download packages. Local agents keep the network: search their logs for `github.com`
+before you count a pass.
+
 **Prompts:** most commits on this repository carry a one-line title (some truncated at 111 characters), not the
 original request. Each prompt therefore adds the hidden test names that must pass and the interface the tests call
 (signatures only, bodies omitted), as SWE-bench Pro does. `mine_tasks.py --refresh-prompts` rebuilds them.
