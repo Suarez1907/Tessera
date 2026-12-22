@@ -38,7 +38,7 @@ object LlmRequestParams {
 
     /** 400 body markers that mean the VALUE of a parameter is invalid (the parameter itself is accepted). */
     private val INVALID_VALUE_MARKERS =
-        listOf("unsupported value", "invalid value", "invalid_value", "not one of", "must be one of", "supported values are")
+        listOf("unsupported value", "invalid value", "invalid_value", "not one of", "must be one of", "supported values are", "supported types are")
 
     private val PARAMS_TO_CHECK = listOf("reasoning_effort", "temperature")
 
@@ -143,7 +143,8 @@ object LlmRequestParams {
         val invalid = ArrayList<String>(2)
         val valueRejected = INVALID_VALUE_MARKERS.any { lower.contains(it) }
         for (param in PARAMS_TO_CHECK) {
-            if (!lower.contains(param)) continue
+            // "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."
+            if (!lower.contains(param) && !(valueRejected && lower.contains(param.replace('_', ' ')))) continue
             if (valueRejected) invalid += param else unknown += param
         }
         return Diagnosis(unknownParams = unknown, invalidValueParams = invalid)

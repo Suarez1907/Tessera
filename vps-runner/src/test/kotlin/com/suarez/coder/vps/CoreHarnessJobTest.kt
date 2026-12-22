@@ -1,5 +1,7 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -52,6 +54,8 @@ class CoreHarnessJobTest {
                     val reply = answer(body) ?: replies.poll()?.invoke()
                     return if (reply == null) {
                         MockResponse().setResponseCode(400).setBody("""{"error":{"message":"no reply left"}}""")
+                    } else if (reply.has(STATUS)) {
+                        MockResponse().setResponseCode(reply.getInt(STATUS)).setBody("""{"error":{"message":"try later"}}""")
                     } else if (reply.has(STREAM)) {
                         MockResponse().setResponseCode(200).setHeader("Content-Type", "text/event-stream").setBody(reply.getString(STREAM))
                     } else {
@@ -220,10 +224,25 @@ class CoreHarnessJobTest {
         harnessFlags = flags,
     )
 
+    /** Time that passes at once, for jobs that wait for a provider. */
+    private class SkippedTime {
+        var now = 1_000_000L
+            private set
+
+        fun skip(ms: Long) {
+            now += ms
+        }
+    }
+
+    private fun VpsJobRegistry.Job.outagePauses(): List<Long> =
+        payloads("llm_retry").filter { it.optString("reason") == "provider_outage" }.map { it.getLong("delayMs") }
+
     private fun run(
         spec: VpsJobSpec,
+        clock: SkippedTime? = null,
         during: (VpsJobRegistry.Job) -> Unit = {},
     ): VpsJobRegistry.Job {
+        val wait: suspend (Long) -> Unit = { if (clock == null) delay(it) else clock.skip(it) }
         val runner =
             VpsWheelJobRunner(
                 workspacesRoot = workspaces,
@@ -232,6 +251,9 @@ class CoreHarnessJobTest {
                     VpsLocalTools(root = dir, commandRunner = localGitHub, githubApiBase = github.url("/").toString().trimEnd('/'), envProvider = { null })
                 },
                 envProvider = { null },
+                retrySleeper = wait,
+                pacingSleeper = wait,
+                rateBudgetScheduler = ModelRateBudgetScheduler(clockMs = { clock?.now ?: System.currentTimeMillis() }, envProvider = { null }),
             )
         val registry = VpsJobRegistry()
         val job = registry.create(spec, "job-core")
@@ -292,9 +314,69 @@ class CoreHarnessJobTest {
     }
 
     @Test
+    fun aProviderThatIsDownForMinutesDoesNotCostTheWork() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        repeat(9) { replies += { JSONObject().put(STATUS, 503) } }
+        reply(call("finish", "summary" to "hello() now greets the world."))
+
+        val job = run(spec(evalOnly = true), SkippedTime())
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(listOf(15_000L, 30_000L), job.outagePauses())
+        assertEquals("the call is repeated as it was", 1, requests.drop(1).map { messages(it) }.distinct().size)
+    }
+
+    @Test
+    fun aProviderThatStaysDownEndsTheJob() {
+        repeat(100) { replies += { JSONObject().put(STATUS, 503) } }
+
+        val job = run(spec(evalOnly = true), SkippedTime())
+
+        assertEquals("error", job.status)
+        assertTrue(job.trace(), JSONObject(job.events.last().data).getString("message").contains("LLM HTTP 503"))
+        assertEquals("a quarter of an hour is enough", 945_000L, job.outagePauses().sum())
+    }
+
+    @Test
+    fun aStreamThatBreaksOffIsAskedForAgain() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        replies += { JSONObject().put(STREAM, "data: [DONE]\n\n") }
+        replies += { JSONObject().put(STREAM, "data: {\"error\":{\"message\":\"server overloaded\",\"type\":\"server_error\"}}\n\n") }
+        reply(call("finish", "summary" to "hello() now greets the world."))
+
+        val job = run(spec(evalOnly = true), SkippedTime())
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals("the model hears nothing of it", 1, requests.drop(1).map { messages(it) }.distinct().size)
+    }
+
+    @Test
+    fun aCallWithBrokenArgumentsGoesBackAsJsonEveryServerTakes() {
+        fun raw(arguments: Any) =
+            reply(JSONObject().put("id", "c${replies.size}").put("type", "function").put("function", JSONObject().put("name", "run_shell").put("arguments", arguments)))
+        raw("")
+        raw("{'command': 'echo one',}")
+        raw("{\"command\": \"echo tw")
+        raw(JSONObject().put("command", "echo three"))
+        reply(edit("\"hello\"", "\"hello world\""), call("finish", "summary" to "done"))
+
+        val job = run(spec(evalOnly = true))
+
+        assertEquals(job.trace(), "completed", job.status)
+        val sent = messages(requests.last()).map { JSONObject(it) }
+        val arguments = sent.mapNotNull { it.optJSONArray("tool_calls") }.map { it.getJSONObject(0).getJSONObject("function").get("arguments") }
+        assertEquals(listOf<Any>("{}", """{"command":"echo one"}""", "{}", """{"command":"echo three"}"""), arguments)
+        val results = sent.filter { it.optString("role") == "tool" }.map { it.getString("content") }
+        assertTrue(results[1], results[1].contains("one"))
+        assertTrue(results[2], results[2].startsWith("ERROR: the arguments of this call were cut off"))
+        assertTrue(results[3], results[3].contains("three"))
+    }
+
+    @Test
     fun aModelThatOnlyThinksIsCalledBackToWorkWithItsThoughts() {
         val chunk = JSONObject("""{"choices":[{"index":0,"delta":{"reasoning_content":"${"think ".repeat(100)}"}}]}""")
-        val endless = JSONObject().put(STREAM, "data: $chunk\n\n".repeat(100))
+        val end = """{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}"""
+        val endless = JSONObject().put(STREAM, "data: $chunk\n\n".repeat(100) + "data: $end\n\n")
         repeat(3) { replies += { endless } }
         reply(edit("\"hello\"", "\"hello world\""), call("finish", "summary" to "hello() now greets the world."))
 
@@ -419,5 +501,6 @@ class CoreHarnessJobTest {
     private companion object {
         /** A scripted reply with this key is sent as an event stream, exactly as it stands. */
         const val STREAM = "stream"
+        const val STATUS = "_status"
     }
 }

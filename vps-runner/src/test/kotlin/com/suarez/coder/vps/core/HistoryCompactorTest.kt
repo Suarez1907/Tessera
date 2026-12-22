@@ -65,6 +65,26 @@ class HistoryCompactorTest {
     }
 
     @Test
+    fun aRefusedConversationIsShortenedToItsEnd() {
+        val s = session(6)
+        s.countedMessages = s.messages.size
+        s.contextTokens = 60_000
+        val compactor = HistoryCompactor(150_000, 20)
+        assertFalse(compactor.compactIfNeeded(s) { _, _ -> })
+
+        fun outputs() = s.messages.filter { it.optString("role") == "tool" }.map { it.getString("content").length > 4_000 }
+        assertTrue(compactor.makeRoom(s) { _, _ -> })
+        assertEquals("the newest four messages are left first", listOf(false, false, false, false, true, true), outputs())
+        assertTrue(compactor.makeRoom(s) { _, _ -> })
+        assertEquals("then they are shortened too", List(6) { false }, outputs())
+        assertFalse("nothing is left", compactor.makeRoom(s) { _, _ -> })
+
+        s.contextTokens = 41_000
+        s.countedMessages = s.messages.size
+        assertFalse(compactor.compactIfNeeded(s) { _, _ -> })
+    }
+
+    @Test
     fun theTextInAListOfEditsIsShortenedToo() {
         val s = session(40)
         val edits = JSONArray().put(JSONObject().put("old_string", "a").put("new_string", "n".repeat(5_000)))

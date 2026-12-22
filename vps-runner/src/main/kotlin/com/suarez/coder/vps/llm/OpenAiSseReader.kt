@@ -1,14 +1,16 @@
 package com.suarez.coder.vps.llm
 
 import com.suarez.coder.llm.Http
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okio.BufferedSource
 import org.json.JSONObject
+import java.io.EOFException
 import java.io.IOException
 import java.net.SocketTimeoutException
 
@@ -18,7 +20,8 @@ import java.net.SocketTimeoutException
  * Each line calls [onActivity] (the idle breaker's heartbeat), so slow output counts as progress. A stalled stream
  * fails through the read timeout or the watchdog. A 2xx `text/event-stream` answer is returned as the rebuilt
  * non-streaming JSON in [Http.Result.body], so the caller parses it as before. Any other body (an error, or a
- * provider that ignored `stream`) is returned unchanged.
+ * provider that ignored `stream`) is returned unchanged. A server that fails after its 200 went out reports that inside
+ * the stream; the result then has the status it would have sent. Cancelling the caller closes the connection at once.
  */
 object OpenAiSseReader {
     /** What the reader itself puts an end to. */
@@ -38,46 +41,47 @@ object OpenAiSseReader {
         limits: Limits = Limits(),
         onActivity: () -> Unit = {},
     ): Http.Result =
-        withContext(Dispatchers.IO) {
+        coroutineScope {
             val call = client.newCall(request)
-            val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+            // Reading blocks its thread, so only closing the connection ends it. The error that causes is nobody's failure.
+            val answer = async(Dispatchers.IO) { runCatching { call.execute().use { result(it, limits, onActivity) } } }
             try {
-                call.execute().use { resp ->
-                    val contentType = resp.header("Content-Type")
-                    val isSse = contentType?.contains("text/event-stream", ignoreCase = true) == true
-                    val body =
-                        if (resp.code in 200..299 && isSse) {
-                            readSse(resp.body?.source(), limits, onActivity)
-                        } else {
-                            readWhole(resp.body?.source())
-                        }
-                    Http.Result(
-                        code = resp.code,
-                        body = body,
-                        contentType = contentType,
-                        retryAfter = resp.header("Retry-After"),
-                        location = resp.header("Location"),
-                        etag = resp.header("ETag"),
-                        mcpSessionId = resp.header("Mcp-Session-Id"),
-                        rateLimitHeaders =
-                            Http.RATE_LIMIT_HEADERS
-                                .mapNotNull { name -> resp.header(name)?.let { name.lowercase() to it } }
-                                .toMap(),
-                    )
-                }
-            } finally {
-                cancelHook?.dispose()
+                answer.await().getOrThrow()
+            } catch (e: CancellationException) {
+                call.cancel()
+                throw e
             }
         }
 
-    /** Reads every `data:` event and returns the rebuilt chat-completions JSON text. */
+    private fun result(
+        resp: Response,
+        limits: Limits,
+        onActivity: () -> Unit,
+    ): Http.Result {
+        val contentType = resp.header("Content-Type")
+        val isSse = contentType?.contains("text/event-stream", ignoreCase = true) == true
+        val (code, body) = if (resp.code in 200..299 && isSse) readSse(resp.code, resp.body?.source(), limits, onActivity) else resp.code to readWhole(resp.body?.source())
+        return Http.Result(
+            code = code,
+            body = body,
+            contentType = contentType,
+            retryAfter = resp.header("Retry-After"),
+            location = resp.header("Location"),
+            etag = resp.header("ETag"),
+            mcpSessionId = resp.header("Mcp-Session-Id"),
+            rateLimitHeaders = Http.RATE_LIMIT_HEADERS.mapNotNull { name -> resp.header(name)?.let { name.lowercase() to it } }.toMap(),
+        )
+    }
+
+    /** Reads every `data:` event and returns the status with the rebuilt chat-completions JSON text. */
     private fun readSse(
+        code: Int,
         source: BufferedSource?,
         limits: Limits,
         onActivity: () -> Unit,
-    ): String {
+    ): Pair<Int, String> {
         val acc = OpenAiStreamAccumulator()
-        if (source == null) return JSONObject().toString()
+        if (source == null) return code to JSONObject().toString()
         var lastDataNs = System.nanoTime()
         while (true) {
             val line = source.readUtf8Line() ?: break
@@ -92,17 +96,31 @@ object OpenAiSseReader {
             val payload = trimmed.removePrefix("data:").trim()
             if (payload == "[DONE]") break
             val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
-            chunk.optJSONObject("error")?.let { err ->
-                throw IOException("LLM stream error: ${err.optString("message").take(200)}")
-            }
+            chunk.opt("error")?.takeIf { it is JSONObject || it is String }?.let { return statusOf(it) to payload }
             acc.add(chunk)
             if (acc.thinkingChars > limits.maxThinkingChars) {
                 acc.cutOff()
                 break
             }
         }
-        return acc.toChatCompletion().toString()
+        if (acc.isUnanswered) throw EOFException("the stream ended without an answer")
+        return code to acc.toChatCompletion().toString()
     }
+
+    /** The HTTP status that fits an [error] in a stream: the one it names, else what its words say. */
+    private fun statusOf(error: Any): Int {
+        val named = (error as? JSONObject)?.let { fields -> listOf("code", "status", "status_code").map { fields.optInt(it) }.firstOrNull { it in 400..599 } }
+        val words = error.toString()
+        return when {
+            named != null -> named
+            RATE_LIMITED.containsMatchIn(words) -> 429
+            BAD_REQUEST.containsMatchIn(words) -> 400
+            else -> 500
+        }
+    }
+
+    private val RATE_LIMITED = Regex("""rate.?limit|too many requests|quota""", RegexOption.IGNORE_CASE)
+    private val BAD_REQUEST = Regex("""invalid.?request|bad.?request|context.?length""", RegexOption.IGNORE_CASE)
 
     private fun readWhole(source: BufferedSource?): String {
         if (source == null) return ""

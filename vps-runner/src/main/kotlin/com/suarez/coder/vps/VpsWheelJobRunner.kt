@@ -109,6 +109,7 @@ import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
 import com.suarez.coder.vps.llm.ReasoningField
+import com.suarez.coder.vps.llm.StrictJson
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -190,6 +191,8 @@ class VpsWheelJobRunner(
     private val watchdogClock: () -> Long = { System.currentTimeMillis() },
     private val stickyCacheTracker: StickyCacheAffinityTracker = StickyCacheAffinityTracker(clock = watchdogClock),
     private val retrySleeper: suspend (Long) -> Unit = { delay(it) },
+    /** Waits until a model's own per-minute window has room again. */
+    private val pacingSleeper: suspend (Long) -> Unit = { delay(it) },
     private val maxSwarmSubWorkerTurns: Int = MAX_SWARM_SUB_WORKER_TURNS,
     /** Local-verification vs CI measurements per repository (decides whether a job waits for CI). */
     val ciParity: CiParityLedger =
@@ -4944,24 +4947,28 @@ class VpsWheelJobRunner(
             ): CoreReply {
                 val spentBefore = telemetry.estimatedUsd
                 val mayCut = toolDefinitions != null && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(worker).isOn("think_cap", LayerCost.FREE)
+                val decision = gearCtl.resolveTurnEffort(effort, recordTelemetry = true)
                 val resp =
-                    callLlmMessages(
-                        watchdog = watchdog,
-                        binding = worker,
-                        messages = messages,
-                        decision = gearCtl.resolveTurnEffort(effort, recordTelemetry = true),
-                        includeTools = toolDefinitions != null,
-                        readOnly = spec.readOnly,
-                        secretMasker = secretMasker,
-                        immutablePrefixCount = 1,
-                        sse = ::emit,
-                        freeTier = freeTier,
-                        stallFailoverCandidates = backups(),
-                        customTools = toolDefinitions,
-                        allowEmptyResponse = true,
-                        maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
-                        streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
-                    )
+                    outlastOutages {
+                        callLlmMessages(
+                            watchdog = watchdog,
+                            binding = worker,
+                            messages = messages,
+                            decision = decision,
+                            includeTools = toolDefinitions != null,
+                            readOnly = spec.readOnly,
+                            secretMasker = secretMasker,
+                            immutablePrefixCount = 1,
+                            sse = ::emit,
+                            freeTier = freeTier,
+                            stallFailoverCandidates = backups(),
+                            customTools = toolDefinitions,
+                            allowEmptyResponse = true,
+                            repairToolArgs = true,
+                            maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
+                            streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
+                        )
+                    }
                 cutThoughts = if (resp.truncated && resp.text.isBlank() && resp.toolCalls.isEmpty()) cutThoughts + 1 else 0
                 // A stream the reader cut has no token count of its own. Its input was the conversation so far, most of it cached.
                 val known = session?.contextTokens?.takeIf { resp.truncated && resp.usage.input == 0L && it > 0L }
@@ -4977,6 +4984,36 @@ class VpsWheelJobRunner(
                     costUsd = (telemetry.estimatedUsd - spentBefore).coerceAtLeast(0.0),
                     truncated = resp.truncated,
                 )
+            }
+
+            /**
+             * Sends a call again while the provider is down. The conversation has not changed, so waiting loses nothing,
+             * and giving up would throw away all the work so far: a live job ended like that after 41 minutes.
+             */
+            private suspend fun <T> outlastOutages(call: suspend () -> T): T {
+                val startedAt = watchdogClock()
+                var waitedMs = 0L
+                var pauseMs = FIRST_OUTAGE_PAUSE_MS
+                while (true) {
+                    try {
+                        return call()
+                    } catch (e: Exception) {
+                        if (!isProviderOutage(e) || waitedMs >= MAX_OUTAGE_PAUSES_MS || watchdogClock() - startedAt >= MAX_OUTAGE_MS) throw e
+                        emit(
+                            "llm_retry",
+                            JSONObject()
+                                .put("reason", "provider_outage")
+                                .put("delayMs", pauseMs)
+                                .put("message", "Sağlayıcı yanıt vermiyor (${e.message.orEmpty().take(80)}); iş korunuyor, ${pauseMs / 1_000} sn sonra aynı çağrı yinelenecek"),
+                        )
+                        watchdog.recordExternalWait("provider_outage")
+                        retrySleeper(pauseMs)
+                        watchdog.recordExternalWait("provider_outage")
+                        ctx.checkpoint()
+                        waitedMs += pauseMs
+                        pauseMs = (pauseMs * 2).coerceAtMost(MAX_OUTAGE_PAUSE_MS)
+                    }
+                }
             }
 
             override suspend fun callWorker(
@@ -6819,6 +6856,8 @@ class VpsWheelJobRunner(
         freeRouter: FreeTierPoolRouter? = null,
         customTools: JSONArray? = null,
         allowEmptyResponse: Boolean = false,
+        /** Repairs malformed tool arguments whatever [ToolArgsRepair.ENV_FLAG] says. */
+        repairToolArgs: Boolean = false,
         /** Output cap of this call; null means the cap of the binding's role. */
         maxOutputTokens: Int? = null,
         streamLimits: OpenAiSseReader.Limits = OpenAiSseReader.Limits(),
@@ -6897,7 +6936,7 @@ class VpsWheelJobRunner(
                         .put("waitMs", paceMs)
                         .put("estimatedTokens", estimatedTokens),
                 )
-                delay(paceMs)
+                pacingSleeper(paceMs)
             }
         }
         var url = endpointUrl(activeBinding)
@@ -7532,7 +7571,7 @@ class VpsWheelJobRunner(
                         } else {
                             res.body
                         }
-                    val parsed = parseLlmHttpBody(wireBody, binding.role, allowEmptyResponse = allowEmptyResponse)
+                    val parsed = parseLlmHttpBody(wireBody, binding.role, allowEmptyResponse = allowEmptyResponse, repairToolArgs = repairToolArgs)
                     if (parsed.response != null) {
                         recordFreeResponse(
                             res.code,
@@ -7622,6 +7661,7 @@ class VpsWheelJobRunner(
         rawBody: String,
         role: String,
         allowEmptyResponse: Boolean = false,
+        repairToolArgs: Boolean = false,
     ): ParsedLlmBody {
         val json =
             runCatching { JSONObject(rawBody) }.getOrNull()
@@ -7634,6 +7674,8 @@ class VpsWheelJobRunner(
                     retryable = true,
                     emptyUsage = parseUsage(json.optJSONObject("usage")).takeIf { it.input > 0L || it.output > 0L },
                 )
+        // The message goes back with every later request, and strict servers refuse a field that is null.
+        rawMsg.keySet().filter { it != "content" && rawMsg.isNull(it) }.forEach { rawMsg.remove(it) }
         ReasoningField.store(rawMsg)
         val content = rawMsg.opt("content")
         val rawText =
@@ -7652,7 +7694,8 @@ class VpsWheelJobRunner(
                     ""
                 }
             }
-        val structuredToolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+        val structuredToolCalls = parseOpenAiToolCalls(rawMsg, repairToolArgs)
+        if (rawMsg.isNull("content") && !rawMsg.has("tool_calls")) rawMsg.put("content", "")
         // A model may write its tool call as DSML text instead. Only used when no structured call came back.
         // The text is checked first, then reasoning_content. The DSML markup is stripped from the stored text.
         val fromContent = if (structuredToolCalls.isEmpty()) DsmlToolCalls.extract(rawText) else null
@@ -7717,31 +7760,38 @@ class VpsWheelJobRunner(
             }
         }
 
-    private fun parseOpenAiToolCalls(arr: JSONArray?): List<ToolCallSpec> {
-        if (arr == null || arr.length() == 0) return emptyList()
-        val out = ArrayList<ToolCallSpec>(arr.length())
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
+    /**
+     * Reads the tool calls of [message] and leaves them there in a form every server takes back: each with a name, an id and
+     * a JSON object as arguments. The message is sent again with each later request, and one call without arguments made
+     * Qwen4's server answer HTTP 400 to the whole conversation, which ends a job.
+     */
+    private fun parseOpenAiToolCalls(
+        message: JSONObject,
+        alwaysRepair: Boolean,
+    ): List<ToolCallSpec> {
+        val received = message.optJSONArray("tool_calls") ?: return emptyList()
+        val out = ArrayList<ToolCallSpec>(received.length())
+        val kept = JSONArray()
+        for (i in 0 until received.length()) {
+            val item = received.optJSONObject(i) ?: continue
             val fn = item.optJSONObject("function") ?: continue
             val name = fn.optString("name").trim()
             if (name.isBlank()) continue
             val id = item.optString("id").ifBlank { "call_${i + 1}" }
-            val argsObj =
-                when (val rawArgs = fn.opt("arguments")) {
-                    is JSONObject -> {
-                        rawArgs
-                    }
-
-                    is String -> {
-                        ToolArgsRepair.parseArguments(rawArgs, envProvider)
-                    }
-
-                    else -> {
-                        JSONObject()
-                    }
+            val rawArgs = fn.opt("arguments")
+            val args =
+                when (rawArgs) {
+                    is JSONObject -> rawArgs
+                    is String -> ToolArgsRepair.parseArguments(rawArgs, if (alwaysRepair) ({ "on" }) else envProvider)
+                    else -> JSONObject()
                 }
-            out += ToolCallSpec(id = id, name = name, args = argsObj)
+            if (rawArgs !is String || !StrictJson.isObject(rawArgs)) {
+                fn.put("arguments", if (ToolArgsRepair.unrepairableHint(args) == null) args.toString() else "{}")
+            }
+            kept.put(item.put("id", id))
+            out += ToolCallSpec(id = id, name = name, args = args)
         }
+        if (kept.isEmpty) message.remove("tool_calls") else message.put("tool_calls", kept)
         return out
     }
 
@@ -8914,6 +8964,20 @@ class VpsWheelJobRunner(
 
         /** After this many cut thoughts in a row the model may think as long as it wants, so the cap can never hold up a job. */
         private const val MAX_CUT_THOUGHTS = 2
+
+        /** Pauses of a core job whose provider is down: 15 s, 30 s, 60 s, then every two minutes. After that the job fails as before. */
+        private const val FIRST_OUTAGE_PAUSE_MS = 15_000L
+        private const val MAX_OUTAGE_PAUSE_MS = 120_000L
+        private const val MAX_OUTAGE_PAUSES_MS = 15 * 60_000L
+
+        /** The same limit on the clock, because a call that gets no answer takes minutes itself. */
+        private const val MAX_OUTAGE_MS = 40 * 60_000L
+
+        /** `LLM HTTP 503 (worker): ...`, what [callLlmMessages] throws when its own quick retries are used up. */
+        private val OUTAGE_STATUS = Regex("""^LLM HTTP (?:408|5\d\d)\b""")
+
+        private fun isProviderOutage(e: Exception): Boolean =
+            e is StreamIdleTimeoutException || (e is IOException && (isTransientLlmIoException(e) || OUTAGE_STATUS.containsMatchIn(e.message.orEmpty())))
         private const val MAX_CORE_HINT_FILES = 8
 
         /** A swarm branch does a part of the job, so it gets half the turns of a whole one. */

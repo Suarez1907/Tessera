@@ -42,6 +42,10 @@ internal class CoreLoop(
                 try {
                     host.callWorker(session.messages.toList(), toolbox.definitions)
                 } catch (e: IOException) {
+                    if (CONTEXT_OVERFLOW.containsMatchIn(e.message.orEmpty()) && compactor.makeRoom(session, host::emit)) {
+                        session.turns--
+                        continue
+                    }
                     if (isEmptyReplyError(e)) null else throw e
                 }
             if (reply != null) account(session, reply, startedNs)
@@ -353,6 +357,13 @@ internal class CoreLoop(
         const val USER_MESSAGE_PREFIX = "The user sent this while you were working. The original task still stands; take this into account:\n"
 
         private fun hasReasoning(message: JSONObject): Boolean = REASONING_KEYS.any { message.has(it) && !message.isNull(it) }
+
+        /** The provider refused a conversation that does not fit into the model's window. Every provider has its own words for it. */
+        private val CONTEXT_OVERFLOW =
+            Regex(
+                """^LLM HTTP 4(?:00|13|22)\b.*(?:context.?(?:length|window)|maximum context|too many (?:input )?tokens|(?:prompt|input)\b.{0,60}(?:too long|longer than|exceeds))""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            )
 
         /** The runner reports an empty model reply as an [IOException] with one of these texts. */
         private fun isEmptyReplyError(e: IOException): Boolean {

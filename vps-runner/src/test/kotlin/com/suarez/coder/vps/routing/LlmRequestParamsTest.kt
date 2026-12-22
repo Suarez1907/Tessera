@@ -145,6 +145,13 @@ class LlmRequestParamsTest {
     }
 
     @Test
+    fun aRejectedEffortIsRecognizedInPlainWordsToo() {
+        val d = LlmRequestParams.diagnose400("""{"error":{"message":"Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."}}""")
+        assertEquals(listOf("reasoning_effort"), d.invalidValueParams)
+        assertTrue(d.unknownParams.isEmpty())
+    }
+
+    @Test
     fun unrelatedBodyClassifiesNothing() {
         val d = LlmRequestParams.diagnose400("""{"error":{"message":"Invalid messages array"}}""")
         assertTrue(d.unknownParams.isEmpty())

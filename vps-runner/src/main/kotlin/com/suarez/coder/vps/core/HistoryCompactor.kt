@@ -10,19 +10,42 @@ import org.json.JSONObject
  * one go, and does not run again until the history has really grown.
  */
 internal class HistoryCompactor(
-    private val triggerTokens: Long,
+    private var triggerTokens: Long,
     private val keepRecentMessages: Int,
 ) {
     private var nextTrigger = triggerTokens
+    private var refusedAtTurn = -1
 
     fun compactIfNeeded(
         session: CoreSession,
         emit: (String, JSONObject) -> Unit,
     ): Boolean {
-        val before = sizeOf(session)
-        if (before < nextTrigger) return false
-        val cutoff = session.messages.size - keepRecentMessages
+        if (sizeOf(session) < nextTrigger) return false
+        return shortenUpTo(session.messages.size - keepRecentMessages, session, emit)
+    }
+
+    /**
+     * Shortens newer output too, after the provider refused the conversation as too long, and all of it when that was not
+     * enough. The window is smaller than assumed then, so later runs start earlier as well. False when nothing is left to
+     * shorten.
+     */
+    fun makeRoom(
+        session: CoreSession,
+        emit: (String, JSONObject) -> Unit,
+    ): Boolean {
+        triggerTokens = minOf(triggerTokens, (sizeOf(session) * SHARE_OF_REFUSED).toLong())
+        val refusedAgain = session.turns == refusedAtTurn
+        refusedAtTurn = session.turns
+        return (!refusedAgain && shortenUpTo(session.messages.size - KEEP_WHEN_REFUSED, session, emit)) || shortenUpTo(session.messages.size, session, emit)
+    }
+
+    private fun shortenUpTo(
+        cutoff: Int,
+        session: CoreSession,
+        emit: (String, JSONObject) -> Unit,
+    ): Boolean {
         if (cutoff <= FIRST_COMPACTABLE) return false
+        val before = sizeOf(session)
         var savedChars = 0L
         for (i in FIRST_COMPACTABLE until cutoff) {
             val message = session.messages[i]
@@ -107,6 +130,8 @@ internal class HistoryCompactor(
     companion object {
         /** The system message and the task are never touched. */
         private const val FIRST_COMPACTABLE = 2
+        private const val KEEP_WHEN_REFUSED = 4
+        private const val SHARE_OF_REFUSED = 0.7
         private const val KEEP_TOOL_CHARS = 300
         private const val KEEP_ARG_CHARS = 200
         private const val STUB_MARGIN = 200

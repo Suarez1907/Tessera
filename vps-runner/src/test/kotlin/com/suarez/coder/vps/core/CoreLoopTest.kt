@@ -317,6 +317,37 @@ class CoreLoopTest {
         assertEquals("broken", host.events.single { it.first == "core_layer_off" }.second.getString("layer"))
     }
 
+    private fun refusal(message: String): () -> CoreReply = { throw IOException("LLM HTTP 400 (worker): {\"error\":{\"message\":\"$message\"}}") }
+
+    @Test
+    fun aConversationThatIsTooLongIsShortenedAndSentAgain() {
+        val tooLong = refusal("The input (170000 tokens) is longer than the model's context length (163840 tokens).")
+        val host = ScriptedHost(reply(call("run_shell", "command" to "seq 1 3000")), tooLong, reply(call("finish", "summary" to "ok")))
+        val out = run(host)
+        assertEquals(CoreStop.FINISHED, out.stop)
+        assertEquals("a refused call is no turn", 2, out.turns)
+        assertTrue(host.requests[1].sumOf { it.length } > 10_000 && host.requests[2].sumOf { it.length } < 3_000)
+
+        for (message in listOf("This model's maximum context length is 8192 tokens", "Input is too long for requested model.", "prompt is too long: 205000 tokens > 200000 maximum", "The input token count (1100000) exceeds the maximum")) {
+            assertEquals(message, CoreStop.FINISHED, run(ScriptedHost(reply(call("run_shell", "command" to "seq 1 3000")), refusal(message), reply(call("finish", "summary" to "ok")))).stop)
+        }
+    }
+
+    @Test
+    fun anErrorThatShorteningCannotCureEndsTheRun() {
+        val lookAround = reply(call("run_shell", "command" to "seq 1 3000"))
+        val other = ScriptedHost(lookAround, refusal("Invalid input: messages must alternate"))
+        val nothingLeft = ScriptedHost(refusal("maximum context length is 10 tokens"))
+        for (host in listOf(other, nothingLeft)) {
+            try {
+                run(host)
+                fail("expected the provider's error")
+            } catch (e: IOException) {
+                assertTrue(e.message, e.message.orEmpty().startsWith("LLM HTTP 400"))
+            }
+        }
+    }
+
     @Test
     fun cancellationPassesThroughALayer() {
         try {

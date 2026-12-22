@@ -30,6 +30,9 @@ class OpenAiStreamAccumulator {
     /** Characters of reasoning so far; 0 as soon as the answer itself has begun. */
     val thinkingChars: Int get() = if (content.isBlank() && calls.isEmpty()) reasoning.length else 0
 
+    /** True when the server has said nothing yet that makes up an answer: no text, no call, no end mark and no bill. */
+    val isUnanswered: Boolean get() = finishReason == null && usage == null && content.isBlank() && calls.isEmpty()
+
     /** Ends the answer here, as the server's output limit would. The server's own token count is lost with the rest of the stream. */
     fun cutOff() {
         finishReason = "length"
