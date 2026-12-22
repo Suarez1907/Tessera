@@ -1,6 +1,9 @@
 package com.suarez.coder.execution
 
 import androidx.test.core.app.ApplicationProvider
+import com.suarez.coder.data.AgentRole
+import com.suarez.coder.data.Provider
+import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.data.Settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,5 +28,20 @@ class CascadeBindingsTest {
     @Test fun noneOrBlankSendsNoTiers() {
         assertTrue(PersistentVpsRunnerClient.escalationBindings(settings("none")).isEmpty())
         assertTrue(PersistentVpsRunnerClient.escalationBindings(settings("")).isEmpty())
+    }
+
+    @Test fun theChosenEffortGoesToTheModelThatDoesTheWork() {
+        val settings = settings("none").apply { thinkingLevel = "max" }
+        settings.setRoleBinding(AgentRole.IMPLEMENTER, RoleEndpointBinding(Provider.ANTHROPIC, "claude-opus-5-6"))
+        settings.setRoleBinding(AgentRole.ARCHITECT, RoleEndpointBinding(Provider.ANTHROPIC, "claude-opus-5-6", effortOverride = "xhigh"))
+        fun effortOf(role: AgentRole) = PersistentVpsRunnerClient.collectModelBindings(settings).first { it.role == role.id }.toJson().optString("effort", "none")
+
+        assertEquals("max", effortOf(AgentRole.IMPLEMENTER))
+        assertEquals("xhigh", effortOf(AgentRole.ARCHITECT))
+        settings.setRoleBinding(AgentRole.IMPLEMENTER, RoleEndpointBinding(Provider.ANTHROPIC, "claude-opus-5-6", effortOverride = "low"))
+        assertEquals("a role's own effort comes first", "low", effortOf(AgentRole.IMPLEMENTER))
+        settings.setRoleBinding(AgentRole.IMPLEMENTER, RoleEndpointBinding(Provider.ANTHROPIC, "claude-opus-5-6"))
+        settings.thinkingLevel = "auto"
+        assertEquals("the runner decides", "none", effortOf(AgentRole.IMPLEMENTER))
     }
 }

@@ -423,35 +423,9 @@ class AgentBotWorker(
                 mission = mission.copy(repo = repo),
                 vpsUrl = vpsUrl,
                 baseBranch = baseBranch,
-                worker =
-                    PersistentVpsRunnerClient.ModelBindingPayload(
-                        role = "implementer",
-                        provider = workerResolved.ref.provider.name,
-                        model = workerResolved.ref.model,
-                        baseUrl = workerResolved.baseUrl,
-                        apiKey = workerResolved.apiKey,
-                        locked = workerResolved.locked,
-                    ),
-                architect =
-                    PersistentVpsRunnerClient.ModelBindingPayload(
-                        role = "architect",
-                        provider = architectResolved.ref.provider.name,
-                        model = architectResolved.ref.model,
-                        baseUrl = architectResolved.baseUrl,
-                        apiKey = architectResolved.apiKey,
-                        locked = true,
-                    ),
-                critic =
-                    criticResolved?.let {
-                        PersistentVpsRunnerClient.ModelBindingPayload(
-                            role = "critic",
-                            provider = it.ref.provider.name,
-                            model = it.ref.model,
-                            baseUrl = it.baseUrl,
-                            apiKey = it.apiKey,
-                            locked = it.locked,
-                        )
-                    },
+                worker = PersistentVpsRunnerClient.ModelBindingPayload.of("implementer", workerResolved),
+                architect = PersistentVpsRunnerClient.ModelBindingPayload.of("architect", architectResolved, locked = true),
+                critic = criticResolved?.let { PersistentVpsRunnerClient.ModelBindingPayload.of("critic", it) },
                 npuHints = hints,
                 lessons = safe.persistentMemory.takeLast(8).map { it.text },
                 freeTierMode = settings.freeTierModeEnabled,

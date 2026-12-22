@@ -21,16 +21,7 @@ fun ChatViewModel.modelOptions(): List<ModelRef> {
             "deepseek/deepseek-reasoner",
         )
     if (settings.openrouterKey.isNotBlank()) keys += "openrouter/" + settings.openrouterModel
-    if (settings.anthropicKey.isNotBlank()) {
-        keys +=
-            listOf(
-                "anthropic/claude-sonnet-4-6",
-                "anthropic/claude-opus-4-6",
-                "anthropic/claude-sonnet-4-5-20250929",
-                "anthropic/claude-opus-4-5-20251101",
-                "anthropic/claude-haiku-4-5-20251001",
-            )
-    }
+    if (settings.anthropicKey.isNotBlank()) keys += com.suarez.coder.llm.ModelPresetRegistry.ANTHROPIC_CURATED_MODELS.map { "anthropic/$it" }
     if (settings.qwenKey.isNotBlank()) {
         keys +=
             listOf(
@@ -88,7 +79,7 @@ fun ChatViewModel.modelOptionsFor(provider: Provider): List<String> {
         when (provider) {
             Provider.NVIDIA_NIM -> settings.nvidiaNimCatalog + com.suarez.coder.llm.NvidiaNimProvider.CURATED_MODELS
             Provider.AMD_TOKENLAB -> settings.amdTokenLabCatalog + com.suarez.coder.llm.AmdTokenLabProvider.CURATED_MODELS
-            Provider.ANTHROPIC -> listOf("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001")
+            Provider.ANTHROPIC -> com.suarez.coder.llm.ModelPresetRegistry.ANTHROPIC_CURATED_MODELS
             Provider.QWEN -> listOf("qwen3-coder-plus", "qwen3-coder-flash", "qwen3-max")
             Provider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
             Provider.GEMINI -> listOf("gemini-4-neon", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
@@ -149,6 +140,9 @@ fun ChatViewModel.setArchitectMode(on: Boolean) {
     settings.architectMode = on
     refreshSettings()
 }
+
+/** The model that does the work of the next message. */
+fun ChatViewModel.workerModel(): String = com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.IMPLEMENTER).ref.model
 
 fun ChatViewModel.setThinking(level: String) {
     settings.thinkingLevel = level

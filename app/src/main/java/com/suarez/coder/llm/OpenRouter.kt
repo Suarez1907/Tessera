@@ -63,7 +63,7 @@ object OpenRouterCatalog {
         level.isNullOrBlank() -> null
         else -> when (level.trim().lowercase()) {
             "minimal" -> "low"
-            "xhigh", "extra", "extra_high", "extra-high" -> "high"
+            "xhigh", "extra", "extra_high", "extra-high", "max" -> "high"
             "low", "medium", "high" -> level.trim().lowercase()
             else -> null
         }

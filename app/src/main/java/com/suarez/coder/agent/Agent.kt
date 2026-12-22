@@ -1452,7 +1452,9 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
             ),
             recordTelemetry = true,
         )
-        val dynamicThinking = effortDecision.wireValue
+        // The wheel's steps end at xhigh. Max is for models that know it, and only where the user chose it.
+        val wantsMax = "max" in listOf(roleEffort, thinking) && "max" in com.suarez.coder.llm.ModelPresetRegistry.effortChoices(ref.model)
+        val dynamicThinking = if (wantsMax && effortDecision.wireValue == "xhigh") "max" else effortDecision.wireValue
         val effectiveTemperature = if (effortDecision.allowTemperature) temperature else null
         notifyWheelTelemetry()
         val chosenTtl = if (ref.provider == Provider.ANTHROPIC) {

@@ -133,7 +133,7 @@ class Settings(
         set(v) = put("anthropic_key", v.trim())
 
     var anthropicModel: String
-        get() = str("anthropic_model", "claude-sonnet-4-6")
+        get() = str("anthropic_model", com.suarez.coder.llm.AnthropicClient.DEFAULT_MODEL)
         set(v) = put("anthropic_model", v.trim())
 
     var anthropicBaseUrl: String
@@ -468,7 +468,7 @@ class Settings(
         get() = str("editor_model", "gemini/gemini-2.5-flash")
         set(v) = put("editor_model", v)
 
-    /** auto | low | medium | high */
+    /** auto | low | medium | high, and with models that have them xhigh | max */
     var thinkingLevel: String
         get() = str("thinking_level", "auto")
         set(v) = put("thinking_level", v)

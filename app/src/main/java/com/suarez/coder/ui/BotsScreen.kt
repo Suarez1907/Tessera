@@ -114,6 +114,7 @@ import com.suarez.coder.bots.WorkerModelPolicy
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.RoleBindingResolver
+import com.suarez.coder.ui.components.EffortChips
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
 import com.suarez.coder.ui.components.TesseraTopBarStatus
@@ -1375,20 +1376,8 @@ private fun BotEndpointBindingSheet(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(stringResource(R.string.ui_efor), style = Mono.tiny, color = dim)
-            listOf("auto" to "Oto", "minimal" to "minimal", "low" to "low", "medium" to "medium", "high" to "high").forEach { (k, lbl) ->
-                FilterChip(
-                    selected = effort == k,
-                    onClick = { effort = k },
-                    label = { Text(lbl, style = Mono.micro) },
-                )
-            }
-        }
+        Text(stringResource(R.string.ui_efor), style = Mono.tiny, color = dim)
+        EffortChips(effort, modelId.ifBlank { s.modelFor(selectedProvider) }) { effort = it }
 
         Row(
             modifier = Modifier.fillMaxWidth(),

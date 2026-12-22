@@ -75,6 +75,8 @@ class PersistentVpsRunnerClient(
         val baseUrl: String,
         val apiKey: String,
         val locked: Boolean,
+        /** How long the model may think. Empty leaves it to the runner. */
+        val effort: String = "",
     ) {
         fun toJson(): JSONObject =
             JSONObject()
@@ -84,6 +86,25 @@ class PersistentVpsRunnerClient(
                 .put("baseUrl", baseUrl)
                 .put("apiKey", apiKey)
                 .put("locked", locked)
+                .also { if (effort.isNotEmpty()) it.put("effort", effort) }
+
+        companion object {
+            fun of(
+                role: String,
+                endpoint: RoleBindingResolver.ResolvedEndpoint,
+                locked: Boolean = endpoint.locked,
+                /** The effort for a role that has none of its own. */
+                effort: String = "",
+            ) = ModelBindingPayload(
+                role = role,
+                provider = endpoint.ref.provider.name,
+                model = endpoint.ref.model,
+                baseUrl = endpoint.baseUrl,
+                apiKey = endpoint.apiKey,
+                locked = locked,
+                effort = endpoint.effortOverride ?: effort,
+            )
+        }
     }
 
     data class RedLines(
@@ -2298,14 +2319,13 @@ class PersistentVpsRunnerClient(
                                 RoleBindingResolver.isLocked(settings, role)
                             }
                         }
-                    ModelBindingPayload(
+                    ModelBindingPayload.of(
                         // Tessera's configured Verifier is the independent Critic in VPS jobs.
                         role = if (role == AgentRole.VERIFIER) "critic" else role.id,
-                        provider = resolved.ref.provider.name,
-                        model = resolved.ref.model,
-                        baseUrl = resolved.baseUrl,
-                        apiKey = resolved.apiKey,
+                        endpoint = resolved,
                         locked = isLocked,
+                        // The choice on the chat screen is for the model that does the work.
+                        effort = if (role == AgentRole.IMPLEMENTER || role == AgentRole.AGENT) settings.thinkingLevel.takeIf { it != "auto" }.orEmpty() else "",
                     )
                 }
             val escalation = escalationBindings(settings)

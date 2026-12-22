@@ -40,6 +40,7 @@ data class VpsFailureSummary(
             "timeout" -> "Zaman aşımı"
             "loop_breaker" -> "Döngü kesici"
             "verify_failed" -> "Doğrulama başarısız"
+            "refused" -> "Model yanıtlamadı"
             "unknown" -> "Bilinmeyen hata"
             else -> null
         }

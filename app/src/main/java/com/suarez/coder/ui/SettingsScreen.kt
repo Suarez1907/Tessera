@@ -116,12 +116,14 @@ import com.suarez.coder.util.runCatchingCancellable
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
+import com.suarez.coder.llm.AnthropicClient
 import com.suarez.coder.llm.CredentialPoolManager
 import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.llm.AmdTokenLabProvider
 import com.suarez.coder.llm.NvidiaNimProvider
 import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.components.DisclosureSection
+import com.suarez.coder.ui.components.EffortChips
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
 import com.suarez.coder.ui.components.TesseraTopBarStatus
@@ -782,8 +784,8 @@ private fun ProvidersPage(vm: ChatViewModel) {
         }
         TextButton(onClick = { uri.openUri("https://console.anthropic.com/settings/keys") }) { Text(stringResource(R.string.ui_anahtar_al_console_anthropic_com)) }
         key(modelVersion) {
-            TextSetting("Model", s.anthropicModel, mono = true, placeholder = "claude-sonnet-4-6") {
-                s.anthropicModel = it.ifBlank { "claude-sonnet-4-6" }
+            TextSetting("Model", s.anthropicModel, mono = true, placeholder = AnthropicClient.DEFAULT_MODEL) {
+                s.anthropicModel = it.ifBlank { AnthropicClient.DEFAULT_MODEL }
                 vm.refreshSettings()
             }
         }
@@ -1623,28 +1625,10 @@ private fun RoleBindingAccordionCard(
                 }
 
                 // Effort override
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.ui_efor), style = Mono.tiny, color = coder.muted)
-                    listOf(
-                        "auto" to "Oto",
-                        "minimal" to "minimal",
-                        "low" to "low",
-                        "medium" to "medium",
-                        "high" to "high",
-                    ).forEach { (valKey, label) ->
-                        FilterChip(
-                            selected = effort == valKey,
-                            onClick = {
-                                effort = valKey
-                                commit(nextEffort = valKey)
-                            },
-                            label = { Text(label, style = Mono.micro) },
-                        )
-                    }
+                Text(stringResource(R.string.ui_efor), style = Mono.tiny, color = coder.muted)
+                EffortChips(effort, modelId.ifBlank { s.modelFor(selectedProvider) }) {
+                    effort = it
+                    commit(nextEffort = it)
                 }
             }
         }

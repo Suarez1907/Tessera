@@ -28,6 +28,7 @@ import kotlin.math.min
  * Supports prompt caching (`cache_control: {"type": "ephemeral"}`),
  * tool use / tool result conversion, extended thinking, SSE streaming,
  * and Retry-After / exponential backoff on 429, 529, and 5xx errors.
+ * What each model accepts is in [ClaudeModel], how its answer is read in [ClaudeAnswer]; the VPS runner uses the same two.
  */
 class AnthropicClient(
     private val apiKey: String,
@@ -40,6 +41,11 @@ class AnthropicClient(
     private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_BASE_URL }
     private val endpointRoot: String = cleanBaseUrl.removeSuffix("/v1")
     private val useBearerAuth: Boolean = isBedrockEndpoint(cleanBaseUrl)
+    private val claude = ClaudeModel(model)
+    private val host = if (ClaudeHost.of(cleanBaseUrl, model) == ClaudeHost.ANTHROPIC) ClaudeHost.ANTHROPIC else ClaudeHost.COMPATIBLE
+
+    /** The newest version refuses sampling settings, which the older models still take. */
+    private val apiVersion = if (claude.thinksAdaptively) claude.apiVersion(host) else ANTHROPIC_VERSION
 
     override val exhaustionKey: String get() = "anthropic|$cleanBaseUrl/$model"
 
@@ -61,7 +67,8 @@ class AnthropicClient(
         val req = Request.Builder()
             .url("$endpointRoot/v1/messages")
             .withAuth()
-            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("anthropic-version", apiVersion)
+            .apply { claude.betas(host).takeIf { it.isNotEmpty() }?.let { header("anthropic-beta", it.joinToString(",")) } }
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
             .apply { if (options.freshSocket) header("Connection", "close") }
@@ -70,8 +77,9 @@ class AnthropicClient(
 
         val idleMs = options.stallTimeoutMs ?: 60_000L
         val streamHttp = Http.streamClient(idleMs, options.freshSocket, base = http)
+        val showsProgress = body.optJSONObject("thinking")?.optString("display") == "updates"
         executeWithRetry(req, streamHttp, idleMs) { responseBody, cancel ->
-            parseSseStream(responseBody, options.onProgress, options.watchdog, cancel)
+            parseSseStream(responseBody, options.onProgress, options.watchdog, cancel, showsProgress)
         }
     }
 
@@ -79,7 +87,7 @@ class AnthropicClient(
         val req = Request.Builder()
             .url("$endpointRoot/v1/models")
             .withAuth()
-            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("anthropic-version", apiVersion)
             .get()
             .build()
         suspendCancellableCoroutine { cont ->
@@ -122,9 +130,10 @@ class AnthropicClient(
         options: CallOptions,
         stream: Boolean,
     ): JSONObject {
-        val maxTokens = (options.maxOutputTokens ?: defaultMaxTokens).coerceAtLeast(1024)
+        // Such a model thinks before it writes, and both count here. Only what it writes is paid for, so a small cap saves nothing.
+        val maxTokens = (options.maxOutputTokens ?: defaultMaxTokens).coerceAtLeast(if (claude.thinksAdaptively) ADAPTIVE_MIN_TOKENS else 1024)
         val root = JSONObject()
-        root.put("model", model)
+        root.put("model", if (host == ClaudeHost.ANTHROPIC) claude.firstPartyId else model)
         root.put("max_tokens", maxTokens)
         root.put("stream", stream)
 
@@ -134,7 +143,9 @@ class AnthropicClient(
         val thinkingRequested = !options.minimalThinking &&
             ((options.reasoningMaxTokens ?: 0) > 0 ||
                 options.thinkingLevel?.lowercase() in setOf("low", "medium", "high", "xhigh"))
-        if (thinkingBudget > 0 && supportsThinking(model)) {
+        if (claude.thinksAdaptively) {
+            claude.configure(root, if (options.minimalThinking) "low" else options.thinkingLevel ?: ClaudeModel.DEFAULT_EFFORT, host)
+        } else if (thinkingBudget > 0 && supportsThinking(model)) {
             root.put(
                 "thinking",
                 JSONObject()
@@ -240,8 +251,16 @@ class AnthropicClient(
                     i++
                 }
                 is ChatMessage.Assistant -> {
+                    val own = ownBlocks(msg)
+                    if (own != null) {
+                        if (own.isNotEmpty()) appendOrMerge(out, "assistant", JSONArray(own))
+                        i++
+                        continue
+                    }
                     val blocks = JSONArray()
-                    if (!msg.reasoning.isNullOrBlank() && !msg.textSignature.isNullOrBlank()) {
+                    // Gemini signs its answers too, and Claude refuses a signature that is not its own.
+                    val isFromClaude = msg.model.isBlank() || msg.model.contains("claude", ignoreCase = true)
+                    if (isFromClaude && !msg.reasoning.isNullOrBlank() && !msg.textSignature.isNullOrBlank()) {
                         blocks.put(
                             JSONObject()
                                 .put("type", "thinking")
@@ -301,6 +320,21 @@ class AnthropicClient(
             }
         }
         return out
+    }
+
+    /** What Claude wrote, for the next request. Null when another model wrote [msg] or it has been shortened since. */
+    private fun ownBlocks(msg: ChatMessage.Assistant): List<JSONObject>? {
+        val blocks = msg.claudeBlocks?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return null
+        val calls = msg.toolCalls.mapTo(HashSet()) { it.id }
+        // Only these two hosts can be told to drop a thought behind messages that the phone has shortened. Others refuse the request.
+        val takesThoughts = host != ClaudeHost.COMPATIBLE || !claude.thinksAdaptively
+        return (0 until blocks.length()).mapNotNull { blocks.optJSONObject(it) }.filter {
+            when (it.optString("type")) {
+                "tool_use" -> it.optString("id") in calls
+                "thinking", "redacted_thinking" -> takesThoughts
+                else -> true
+            }
+        }
     }
 
     private fun appendOrMerge(out: JSONArray, role: String, blocks: JSONArray) {
@@ -398,36 +432,30 @@ class AnthropicClient(
         throw lastError ?: LlmException("Anthropic request failed after $MAX_RETRIES attempts")
     }
 
+    /** Reads the events of one answer. [showsProgress]: the request asked for the notes between tool calls. */
     internal fun parseSseStream(
         body: ResponseBody,
         onProgress: ((StreamProgress) -> Unit)?,
         watchdog: MidStreamWatchdog?,
         onCancel: (() -> Unit)? = null,
+        showsProgress: Boolean = false,
     ): LlmResponse {
+        val answer = ClaudeAnswer(showsProgress)
         val textBuf = StringBuilder()
         val thoughtBuf = StringBuilder()
-        val thoughtSigBuf = StringBuilder()
-        val toolBlocks = linkedMapOf<Int, ToolBuilder>()
-        var inputTokens = 0L
-        var outputTokens = 0L
-        var cachedTokens = 0L
-        var actualUsd: Double? = null
-        var stopReason: String? = null
-        var cutByWatchdog = false
+        var toolCount = 0
         var lastProgressAt = 0L
-        var lastToolCount = 0
 
         fun emitProgress(force: Boolean = false) {
             val cb = onProgress ?: return
             val now = System.currentTimeMillis()
-            if (!force && now - lastProgressAt < 200L && toolBlocks.size == lastToolCount) return
+            if (!force && now - lastProgressAt < 200L) return
             lastProgressAt = now
-            lastToolCount = toolBlocks.size
             cb.invoke(
                 StreamProgress(
                     thoughtChars = thoughtBuf.length,
                     textChars = textBuf.length,
-                    toolCalls = toolBlocks.size,
+                    toolCalls = toolCount,
                     lastThought = thoughtBuf.takeLast(120).toString(),
                     previewText = textBuf.takeLast(4_000).toString(),
                 ),
@@ -435,140 +463,62 @@ class AnthropicClient(
         }
 
         val source = body.source()
-        while (!source.exhausted() && !cutByWatchdog) {
+        while (true) {
             val line = source.readUtf8Line() ?: break
             if (!line.startsWith("data:")) continue
             val payload = line.removePrefix("data:").trim()
-            if (payload.isEmpty() || payload == "[DONE]") continue
-
             val event = runCatching { JSONObject(payload) }.getOrNull() ?: continue
-            when (event.optString("type")) {
-                "message_start" -> {
-                    val usage = event.optJSONObject("message")?.optJSONObject("usage")
-                    if (usage != null) {
-                        val cacheRead = usage.optLong("cache_read_input_tokens", 0L)
-                        val cacheCreate = usage.optLong("cache_creation_input_tokens", 0L)
-                        val baseInput = usage.optLong("input_tokens", 0L)
-                        inputTokens = baseInput + cacheCreate + cacheRead
-                        cachedTokens = cacheRead
-                        Usage.parseCostUsd(usage)?.let { actualUsd = it }
+            if (event.optString("type") == "error") {
+                val msg = event.optJSONObject("error")?.optString("message").orEmpty().ifBlank { payload.take(300) }
+                throw LlmException("Anthropic stream error: $msg")
+            }
+            when (val piece = answer.add(event)) {
+                is ClaudeAnswer.Piece.Text -> {
+                    textBuf.append(piece.text)
+                    val verdict = watchdog?.observe(piece.text, sawToolCall = toolCount > 0)
+                    if (verdict != null && verdict.cut) {
+                        onCancel?.invoke()
+                        throw WatchdogCut(verdict.reason!!, verdict.consumedChars, watchdog.captured().ifBlank { textBuf.toString() }, answer.tokens())
                     }
+                    emitProgress()
                 }
-                "content_block_start" -> {
-                    val idx = event.optInt("index", -1)
-                    val block = event.optJSONObject("content_block") ?: continue
-                    if (block.optString("type") == "tool_use" && idx >= 0) {
-                        toolBlocks[idx] = ToolBuilder(
-                            id = block.optString("id"),
-                            name = block.optString("name"),
-                        )
-                        emitProgress(force = true)
-                    }
+                is ClaudeAnswer.Piece.Thought -> {
+                    thoughtBuf.append(piece.text)
+                    emitProgress()
                 }
-                "content_block_delta" -> {
-                    val idx = event.optInt("index", -1)
-                    val delta = event.optJSONObject("delta") ?: continue
-                    when (delta.optString("type")) {
-                        "text_delta" -> {
-                            val chunk = delta.optString("text")
-                            if (chunk.isNotEmpty()) {
-                                textBuf.append(chunk)
-                                val verdict = watchdog?.observe(chunk, sawToolCall = toolBlocks.isNotEmpty())
-                                if (verdict != null && verdict.cut) {
-                                    cutByWatchdog = true
-                                    onCancel?.invoke()
-                                    throw WatchdogCut(
-                                        verdict.reason!!,
-                                        verdict.consumedChars,
-                                        watchdog.captured().ifBlank { textBuf.toString() },
-                                        Usage(input = inputTokens, output = outputTokens, cached = cachedTokens, actualUsd = actualUsd),
-                                    )
-                                }
-                                emitProgress()
-                            }
-                        }
-                        "thinking_delta" -> {
-                            val chunk = delta.optString("thinking")
-                            if (chunk.isNotEmpty()) {
-                                thoughtBuf.append(chunk)
-                                emitProgress()
-                            }
-                        }
-                        "signature_delta" -> {
-                            val sig = delta.optString("signature")
-                            if (sig.isNotEmpty()) thoughtSigBuf.append(sig)
-                        }
-                        "input_json_delta" -> {
-                            val partial = delta.optString("partial_json")
-                            if (partial.isNotEmpty()) {
-                                toolBlocks[idx]?.args?.append(partial)
-                            }
-                        }
-                    }
+                is ClaudeAnswer.Piece.Call -> if (piece.id != null) {
+                    toolCount++
+                    emitProgress(force = true)
                 }
-                "message_delta" -> {
-                    val delta = event.optJSONObject("delta")
-                    if (delta != null && delta.has("stop_reason")) {
-                        stopReason = delta.optString("stop_reason")
-                    }
-                    val usage = event.optJSONObject("usage")
-                    if (usage != null) {
-                        outputTokens = usage.optLong("output_tokens", outputTokens)
-                        Usage.parseCostUsd(usage)?.let { actualUsd = it }
-                    }
-                }
-                "error" -> {
-                    val err = event.optJSONObject("error")
-                    val msg = err?.optString("message").orEmpty().ifBlank { payload.take(300) }
-                    throw LlmException("Anthropic stream error: $msg")
-                }
+                null -> Unit
             }
         }
-
-        val calls = toolBlocks.values.map { tb ->
-            val argsObj = runCatching {
-                val raw = tb.args.toString().trim()
-                if (raw.isEmpty()) JSONObject() else JSONObject(raw)
-            }.getOrElse { JSONObject() }
-            ToolCall(
-                id = tb.id.ifBlank { "tool_${tb.name}" },
-                name = tb.name,
-                args = argsObj,
-            )
+        try {
+            answer.requireWhole()
+        } catch (e: ModelRefusedException) {
+            // Not a network failure: the same request would get the same answer.
+            throw LlmException(e.message.orEmpty())
         }
-
-        val message = ChatMessage.Assistant(
-            text = textBuf.toString(),
-            toolCalls = calls,
-            reasoning = thoughtBuf.toString().ifBlank { null },
-            textSignature = thoughtSigBuf.toString().ifBlank { null },
-            model = model,
-        )
-        val usage = Usage(
-            input = inputTokens,
-            output = outputTokens,
-            cached = cachedTokens,
-            actualUsd = actualUsd,
-        )
         return LlmResponse(
-            message = message,
-            usage = usage,
-            truncated = stopReason == "max_tokens" || cutByWatchdog,
-            costUsd = actualUsd,
+            message = ChatMessage.Assistant(
+                text = textBuf.toString(),
+                toolCalls = answer.calls(),
+                reasoning = thoughtBuf.toString().ifBlank { null },
+                model = model,
+                claudeBlocks = answer.blocks().takeIf { it.isNotEmpty() }?.let { JSONArray(it).toString() },
+            ),
+            usage = answer.tokens(),
+            truncated = answer.stopReason == "max_tokens",
+            costUsd = answer.tokens().actualUsd,
         )
     }
 
-    private class ToolBuilder(
-        val id: String,
-        val name: String,
-        val args: StringBuilder = StringBuilder(),
-    )
-
     companion object {
         const val DEFAULT_BASE_URL = "https://api.anthropic.com"
-        const val DEFAULT_MODEL = "claude-sonnet-4-6"
+        const val DEFAULT_MODEL = "claude-opus-5-6"
         const val ANTHROPIC_VERSION = "2023-06-01"
         const val DEFAULT_MAX_TOKENS = 8192
+        private const val ADAPTIVE_MIN_TOKENS = 16_000
         private const val MAX_RETRIES = 4
         private const val BASE_BACKOFF_MS = 1_500L
         private const val MAX_BACKOFF_MS = 30_000L

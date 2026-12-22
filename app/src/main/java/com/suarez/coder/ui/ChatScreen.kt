@@ -161,6 +161,7 @@ import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.orchestrator.TaskStatus
 import com.suarez.coder.report.ReportStatus
 import com.suarez.coder.report.ResultSummaryFormatter
+import com.suarez.coder.ui.components.EffortChips
 import com.suarez.coder.ui.components.ResultSummaryCard
 import com.suarez.coder.ui.components.TesseraCircularProgressRing
 import com.suarez.coder.ui.components.TesseraDarkSapphireCard
@@ -2396,24 +2397,7 @@ private fun ControlSheet(
         )
 
         Text(stringResource(R.string.ui_dusunme), style = MaterialTheme.typography.labelLarge, color = coder.muted)
-        val levels = listOf("auto" to "Oto", "low" to "low", "medium" to "medium", "high" to "high")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            levels.forEachIndexed { i, (lv, label) ->
-                SegmentedButton(
-                    selected = s.thinkingLevel == lv,
-                    onClick = { vm.setThinking(lv) },
-                    shape = SegmentedButtonDefaults.itemShape(i, levels.size),
-                    colors =
-                        SegmentedButtonDefaults.colors(
-                            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            activeBorderColor = Color.Transparent,
-                            inactiveBorderColor = Color.Transparent,
-                        ),
-                ) { Text(label) }
-            }
-        }
+        EffortChips(s.thinkingLevel, vm.workerModel(), onSelect = vm::setThinking)
 
         HorizontalDivider(color = coder.border)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
