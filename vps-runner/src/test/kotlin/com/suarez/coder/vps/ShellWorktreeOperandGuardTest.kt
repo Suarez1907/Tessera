@@ -91,4 +91,34 @@ class ShellWorktreeOperandGuardTest {
     fun regexCharacterClassWithSlashIsNotMistakenForAbsolutePath() {
         assertNull(check("""python3 -c 'import re; re.compile(r"[A-Za-z0-9+/=-]{4}")'"""))
     }
+
+    /** Two thirds of the blocks in the measured jobs were patterns like these. */
+    @Test
+    fun globsAreNoAbsolutePaths() {
+        for (command in listOf(
+            "find . -path '*/build/*' -prune -o -name '*.kt' -print",
+            "find . -name '*.kt' -not -path '*/test/*' | head -100",
+            "find . -ipath '/src/test/*' -type f",
+            "rg -n foo . --glob '!**/build/**' | head -40",
+            "rg -il mutation -g '!/docs/**' src",
+            "ls */build/reports src/?/main src/[ab]/main",
+        )) {
+            assertNull(command, check(command))
+        }
+    }
+
+    @Test
+    fun globsDoNotHideAnEscape() {
+        for (command in listOf("cat /*/passwd", "ls /*", "cat <</*/passwd", "cat /e*/passwd", "find /etc -name '*.conf'", "rg -g '*.conf' foo /etc", "cat */../../etc/passwd", "cat \${X}/etc/passwd", "find . -name '*.kt' -exec cp {} /tmp/x \\;")) {
+            assertNotNull(command, check(command))
+        }
+    }
+
+    @Test
+    fun aCdToAFolderThatDoesNotExistIsHarmless() {
+        assertNull(check("cd /no-such-folder/repo 2>/dev/null || pwd; ls"))
+        assertNotNull(check("cd /etc && ls"))
+        assertNotNull(check("cd /no-such-folder; cat /etc/passwd"))
+        assertNotNull(check("mkdir /no-such-folder"))
+    }
 }

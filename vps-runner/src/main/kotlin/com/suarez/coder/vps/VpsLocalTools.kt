@@ -4033,17 +4033,19 @@ class VpsLocalTools(
         ): String? {
             val root = worktreeRoot.canonicalFile
             val rootPrefix = root.path + File.separator
-            val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
+            // A slash behind `*`, `?` or `]` goes on with a relative pattern such as `*/build/*`.
+            val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/*?\]-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
             for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
                 val words = tokens.map { it.text }
                 val leadingEnvCount = words.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size
-                val dataIndexes = searchPatternOperandIndexes(tokens, leadingEnvCount)
+                val dataIndexes = searchPatternOperandIndexes(tokens, leadingEnvCount) + filePatternIndexes(words, leadingEnvCount)
                 for ((tokenIndex, rawToken) in words.withIndex()) {
                     val token = rawToken.trim()
                     if (
                         token.isEmpty() ||
                         tokenIndex < leadingEnvCount ||
                         tokenIndex in dataIndexes ||
+                        isCdToNowhere(words, leadingEnvCount, tokenIndex) ||
                         WorktreeShellAllowlist.isDevNullRedirection(words, tokenIndex)
                     ) {
                         continue
@@ -4073,7 +4075,7 @@ class VpsLocalTools(
                     ) {
                         return "Worktree dışına path traversal yasak"
                     }
-                    if (token.trimStart('>', '<') == "/") return "Worktree dışındaki / yoluna erişim yasak"
+                    if (token.trimStart('>', '<') == "/" || ROOT_GLOB.containsMatchIn(token)) return "Worktree dışındaki / yoluna erişim yasak"
                     val relativeCandidate = token.substringAfterLast('=', token).trimStart('>', '<')
                     if (
                         !relativeCandidate.startsWith("/") &&
@@ -4109,6 +4111,32 @@ class VpsLocalTools(
         private val SCRIPT_PATTERN_OPTIONS = setOf("-e", "-F", "--field-separator")
         private val SCRIPT_VALUE_OPTIONS = setOf("-f")
         private val REDIRECT_OPERATOR_REGEX = Regex("""^[0-9&]*[<>]+&?$""")
+
+        private val FILE_PATTERN_OPTIONS =
+            mapOf(
+                "rg" to setOf("-g", "--glob", "--iglob"),
+                "find" to setOf("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex"),
+            )
+
+        /** Indexes of the values of options such as `rg --glob` and `find -path`. They choose among files and open none. */
+        private fun filePatternIndexes(
+            words: List<String>,
+            exeIndex: Int,
+        ): Set<Int> {
+            val options = FILE_PATTERN_OPTIONS[words.getOrNull(exeIndex)?.substringAfterLast('/')] ?: return emptySet()
+            return (exeIndex + 2 until words.size).filterTo(HashSet()) { words[it - 1] in options }
+        }
+
+        /** `cd /workspace 2>/dev/null; …`: models guess a folder that is not there. The cd fails, and the rest runs in the worktree. */
+        private fun isCdToNowhere(
+            words: List<String>,
+            exeIndex: Int,
+            index: Int,
+        ): Boolean = index == exeIndex + 1 && words[exeIndex] == "cd" && PLAIN_ABSOLUTE_PATH.matches(words[index]) && !File(words[index]).exists()
+
+        // Such as `/*/passwd`.
+        private val ROOT_GLOB = Regex("""(?:^|=)[<>&0-9]*/[*?\[{]\S*$""")
+        private val PLAIN_ABSOLUTE_PATH = Regex("""/[\w.-]+(?:/[\w.-]+)*/?""")
 
         /**
          * Indexes of words that are search patterns, sed/awk scripts or echo/printf text, not filesystem operands.

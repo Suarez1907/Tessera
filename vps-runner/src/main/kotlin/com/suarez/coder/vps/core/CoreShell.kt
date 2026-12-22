@@ -39,8 +39,10 @@ internal class CoreShell(
     ): Run {
         val command = BuildCommands.withoutNoDaemon(rawCommand.trim())
         if (command.isEmpty()) return Run(2, "ERROR: command must not be empty.")
-        val blocked = VpsLocalTools.shellBlockReason(command) ?: VpsLocalTools.shellWorktreeBlockReason(command, worktreeRoot)
-        if (blocked != null) return Run(126, "exit=126\nBLOCKED: $blocked")
+        VpsLocalTools.shellBlockReason(command)?.let { return Run(126, "exit=126\nBLOCKED: $it") }
+        VpsLocalTools.shellWorktreeBlockReason(command, worktreeRoot)?.let {
+            return Run(126, "exit=126\nBLOCKED: $it\nEvery command starts in the worktree root. Use paths relative to it, without a cd.")
+        }
 
         val kind = BuildCommands.kindOfLine(command)
         val limit = (timeoutSec ?: if (kind != null) CHECK_TIMEOUT_SEC else DEFAULT_TIMEOUT_SEC).coerceIn(5, MAX_TIMEOUT_SEC)

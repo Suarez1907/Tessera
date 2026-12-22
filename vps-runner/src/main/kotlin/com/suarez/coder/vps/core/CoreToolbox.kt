@@ -444,7 +444,7 @@ internal class CoreToolbox(
                 out.put(
                     tool(
                         "run_shell",
-                        "Run a bash command in the worktree root. For a build or test the exit code is the one of the build, also behind a pipe, " +
+                        "Run a bash command. It starts in the worktree root, so it needs no cd. For a build or test the exit code is the one of the build, also behind a pipe, " +
                             "and compile errors and failing tests are listed for you.",
                         listOf("command"),
                         "command" to text("The command"),
