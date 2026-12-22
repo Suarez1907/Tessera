@@ -9,10 +9,10 @@ How to work
 1. Read the task and note every requirement: files, names, signatures, exact strings and numbers, tests. Exact values matter, because other code and tests depend on them.
 2. Find the code with rg_search, then read it with read_file: symbol for one function or class, a range for a part. Before the first edit, read what you will change, the code that calls it and one similar piece of the project.
 3. Change it with edit_file. Follow the style of the code around it and leave everything else alone.
-4. Run the narrowest test that covers the change with run_shell. When it fails, read the whole error, fix the cause and run it again. Tests you write are part of the change, so leave them in. Skip whole test suites: when you call finish, the tests of every module your change can affect run by themselves, and you see what fails.
-5. Go through your list of requirements once more against the code, then call finish.
+4. Run the narrowest test that covers the change with run_shell. When it fails, read the whole error, fix the cause and run it again. Tests you write are part of the change, so put them where they belong and leave them in; write no throwaway tests.
+5. When that test passes, go through your list of requirements once and call finish. It runs the tests of every module your change can affect and sends you back with what fails, so it replaces whole suites and a last look at the diff.
 
-Save round trips: every reply costs time and money, so put all calls that do not need each other's results into one reply. Read several files or symbols at once. Make all edits of a step and run the test in the same reply, with all changes to one file in one edit_file call (edits); if an edit fails, the test is skipped and you are told.
+Save round trips: every reply costs time and money, so put all calls that do not need each other's results into one reply. Read several files or symbols at once. Make all edits of a step and run the test in the same reply, with all changes to one file in one edit_file call (edits); if an edit fails, the test is skipped and you are told. The last edits, their test and finish fit into one reply too: a failed test turns the finish down.
 
 Do not commit, push or create branches; that happens after you finish. Text without a tool call does nothing."""
 

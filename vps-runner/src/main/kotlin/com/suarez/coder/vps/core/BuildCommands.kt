@@ -33,7 +33,8 @@ internal object BuildCommands {
             """^\s*$WRAPPERS(?:cargo\s+(?:\+\S+\s+)?(?:build|check|clippy)|(?:npm|pnpm|yarn|bun)\s+run\s+(?:build|lint|typecheck|check)|npx\s+(?:tsc|eslint)|tsc|""" +
                 """go\s+(?:build|vet)|(?:\./)?mvnw?\s.*\b(?:compile|package|install)|make(?:\s+(?:all|build))?\s*$|flutter\s+(?:build|analyze)|dotnet\s+build)""",
         )
-    private val GRADLE_TEST_TASK = Regex("""^(?:.*:)?(?:test|check|build|allTests|connected\w*Test|test\w*UnitTest|\w+Test)$""")
+    private val GRADLE_TEST_TASK =
+        Regex("""^(?:.*:)?(?!(?:javaPreCompile|package|process|merge|generate|compile|bundle|extract|hilt|kapt|ksp)\w*$)(?:test|check|build|allTests|connected\w*Test|test\w*UnitTest|\w+Test)$""")
     private val GRADLE_BUILD_TASK = Regex("""^(?:.*:)?(?:compile\w*|assemble\w*|classes|testClasses|jar|installDist|lint\w*|detekt\w*|ktlint\w*Check\w*|ktlintCheck|kapt\w*|ksp\w*|package\w*|bundle\w*)$""")
     private val GRADLE_VALUE_OPTIONS = setOf("--tests", "-x", "--exclude-task", "-p", "--project-dir", "-I", "--init-script", "-g", "--gradle-user-home", "-c", "-b", "--max-workers")
 
@@ -89,6 +90,15 @@ internal object BuildCommands {
             out += line
         }
         return out.joinToString("\n").trimEnd()
+    }
+
+    private val SKIPPED_TASK = Regex("""(?m)^> Task (\S+) (?:UP-TO-DATE|FROM-CACHE)$""")
+
+    /** Says what it means that Gradle did not run a test task again. Models take it for a gap and force a full rebuild. */
+    fun upToDateNote(output: String): String {
+        val tasks = SKIPPED_TASK.findAll(output).map { it.groupValues[1] }.filter { GRADLE_TEST_TASK.matches(it) }.distinct().toList()
+        if (tasks.isEmpty()) return ""
+        return "\n[harness] ${tasks.joinToString(", ")} did not have to run again: the same tests passed before on exactly these files."
     }
 
     /** The builds and tests in a whole shell line, in order. */

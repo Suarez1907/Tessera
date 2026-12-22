@@ -115,6 +115,62 @@ class CoreLayersTest {
             assertTrue(repo.read("core/src/main/kotlin/a/Price.kt").contains("newer"))
         }
 
+    /** Runs [command] as the only call of a turn and returns what [layer] adds to its result. */
+    private suspend fun turn(
+        layer: CoreLayer,
+        session: CoreSession,
+        command: String,
+        vararg more: CoreToolResult,
+    ): String {
+        val call = CoreToolCall("c", "run_shell", JSONObject().put("command", command))
+        session.turnResults = listOf(CoreToolResult(call, repo.toolbox.execute(call, session).text)) + more
+        return layer.afterTurn(session)
+    }
+
+    @Test
+    fun wrapUpShowsTheTaskAgainWhenTheTestsPassOnTheLatestEdits() =
+        runBlocking {
+            val task = "Give Price a `good` comment."
+            val layer = WrapUpLayer(TaskContract.extract(task), repo.root, repo.toolbox)
+            val session = CoreSession("system", task).also { repo.toolbox.sync(it) }
+            session.addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + "Keep it short.")
+            val test = "./gradlew :core:test"
+
+            edit(session, "bad")
+            assertEquals("a failing test", "", turn(layer, session, test))
+            edit(session, "good")
+            assertEquals("no test since the edit", "", turn(layer, session, "ls"))
+            val note = turn(layer, session, test)
+            assertTrue(note, note.startsWith("The tests pass on your latest edits. Changed files: core/src/main/kotlin/a/Price.kt.\n"))
+            assertTrue(note, note.contains("<task>\n$task\n\nLater the user wrote: Keep it short.\n</task>"))
+            assertTrue(note, note.contains("call finish in your next reply"))
+            assertEquals("nothing was tested in this turn", "", turn(layer, session, "ls"))
+
+            val turnedDown = CoreToolResult(CoreToolCall("f", "finish", JSONObject()), "FINISH REJECTED")
+            assertEquals("the answer to the finish says what to do", "", turn(layer, session, test, turnedDown))
+            val again = List(3) { turn(layer, session, test) }
+            assertTrue(again[0], again[0].contains("call finish now") && !again[0].contains("<task>"))
+            assertEquals("three notes are enough", listOf(true, true, false), again.map { it.isNotEmpty() })
+        }
+
+    @Test
+    fun wrapUpNamesWhatIsStillOpen() =
+        runBlocking {
+            val task = "Do it.\n```kotlin\n// core/src/main/kotlin/a/Price.kt\nfun total(): Int\n```"
+            repo.gradlew("exit 0")
+            repo.commit()
+            val layer = WrapUpLayer(TaskContract.extract(task), repo.root, repo.toolbox)
+            val session = CoreSession("system", task).also { repo.toolbox.sync(it) }
+            repo.call(session, "write_file", "path" to "core/src/test/kotlin/a/NewTest.kt", "content" to "class NewTest\n")
+            assertEquals("only a test was written so far", "", turn(layer, session, "./gradlew :core:test"))
+
+            edit(session, "good")
+            val open = turn(layer, session, "./gradlew :core:test")
+            assertTrue(open, open.contains("Still open from the task:\n- The task asks for declarations that are not there: total"))
+            val next = turn(layer, session, "./gradlew :core:test")
+            assertTrue("a model that has seen the gap and goes on has a reason", next.contains("call finish in your next reply"))
+        }
+
     @Test
     fun landingSpeaksTwice() =
         runBlocking {

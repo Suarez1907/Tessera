@@ -85,6 +85,7 @@ internal class CoreLoop(
     ): Boolean {
         var accepted = false
         var failedEdit: String? = null
+        var failedCheck = false
         val results = ArrayList<JSONObject>(reply.toolCalls.size)
         val seen = ArrayList<CoreToolResult>(reply.toolCalls.size)
         for (raw in reply.toolCalls) {
@@ -99,6 +100,8 @@ internal class CoreLoop(
                     accepted -> "SKIPPED: finish was accepted earlier in this reply."
                     call.name == FINISH && editBefore != null ->
                         "FINISH REJECTED: the edit of $editBefore in this reply failed. Fix it and check again before finishing."
+                    call.name == FINISH && failedCheck ->
+                        "FINISH REJECTED: the check in this reply failed. Fix the cause, or say in the summary why it has nothing to do with your change, and call finish again."
                     call.name == FINISH -> {
                         val summary = call.args.optString("summary").trim().ifBlank { reply.text.trim() }
                         if (summary.isNotBlank()) session.lastSummary = summary
@@ -109,8 +112,10 @@ internal class CoreLoop(
                     editBefore != null && toolbox.isCheck(call) ->
                         "SKIPPED: the edit of $editBefore in this reply failed, so this check would test the old code. Fix the edit first."
                     else -> {
+                        val checks = session.work.checks.size
                         val outcome = toolbox.execute(call, session)
                         if (outcome.failedEditPath != null) failedEdit = outcome.failedEditPath
+                        if (session.work.checks.size > checks) failedCheck = session.work.lastCheck?.passed == false
                         outcome.text
                     }
                 }
@@ -321,7 +326,7 @@ internal class CoreLoop(
         const val MAX_TEXT_ONLY_NUDGES = 1
 
         /** After this many rejections the finish is accepted, so a wrong check can never trap a job. */
-        const val MAX_FINISH_REJECTIONS = 4
+        const val MAX_FINISH_REJECTIONS = 8
 
         /** Message keys that carry the model's private reasoning, per provider. */
         val REASONING_KEYS =

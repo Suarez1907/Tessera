@@ -88,10 +88,59 @@ internal class VerifyLayer(
     }
 
     companion object {
-        private const val MAX_REJECTIONS = 3
+        private const val MAX_REJECTIONS = 6
         private const val MAX_OUTPUT_CHARS = 8_000
         private const val TIMED_OUT = 124
         private const val NO_TESTS = "No tests found for given includes"
+    }
+}
+
+/**
+ * Shows the task again once the tests pass on the latest edits, and asks for the finish. In the first measured pack 70% of
+ * a job's time went by after its first green test, mostly in throwaway tests, whole suites and diffs read once more, which
+ * `finish` makes needless.
+ */
+internal class WrapUpLayer(
+    private val contract: TaskContract,
+    private val root: File,
+    private val toolbox: CoreToolbox,
+) : CoreLayer {
+    override val id = "wrapup"
+    override val cost = LayerCost.FREE
+    private var checks = 0
+    private var notes = 0
+    private val told = HashSet<String>()
+
+    override suspend fun afterTurn(session: CoreSession): String {
+        val checked = session.work.checks.size > checks
+        checks = session.work.checks.size
+        // A finish that was turned down says itself what to do next.
+        if (!checked || !session.work.green || session.work.lastCheck?.kind != BuildCommands.Kind.TEST || session.turnResults.any { it.call.name == CoreLoop.FINISH }) return ""
+        val changed = toolbox.changedPaths()
+        if (changed.all(AffectedTests::isTestPath)) return ""
+        val open = contract.gaps(root, changed).filter(told::add)
+        if (open.isNotEmpty()) return "The tests pass on your latest edits. Still open from the task:\n" + open.joinToString("\n") { "- $it" }
+        if (notes >= MAX_NOTES) return ""
+        notes++
+        if (notes > 1) return "The tests pass on your latest edits. If no point of the task is open, call finish now: it runs the tests your change can affect by itself."
+        val files = changed.take(MAX_FILES).joinToString(", ") + if (changed.size > MAX_FILES) " and ${changed.size - MAX_FILES} more" else ""
+        return "The tests pass on your latest edits. Changed files: $files.\n${taskOf(session)}\n" +
+            "If a point is open, work on it next. If none is open, call finish in your next reply: it runs the tests of every module your change can affect " +
+            "and sends you back with what fails. Throwaway tests, whole suites and another look at the diff before that only cost time."
+    }
+
+    /** The task in full, because by now it stands far back in the conversation. */
+    private fun taskOf(session: CoreSession): String {
+        val later = session.messages.filter { it.optString("role") == "user" }.map { it.optString("content") }.filter { it.startsWith(CoreLoop.USER_MESSAGE_PREFIX) }
+        if (session.task.length > MAX_TASK_CHARS) return "Go through the task at the top of this conversation point by point and compare it with your change."
+        val text = (listOf(session.task.trim()) + later.map { "Later the user wrote: " + it.removePrefix(CoreLoop.USER_MESSAGE_PREFIX).trim() }).joinToString("\n\n")
+        return "This is the task once more. Compare it with your change point by point.\n<task>\n$text\n</task>"
+    }
+
+    companion object {
+        private const val MAX_NOTES = 3
+        private const val MAX_FILES = 12
+        private const val MAX_TASK_CHARS = 8_000
     }
 }
 

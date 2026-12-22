@@ -126,6 +126,25 @@ class CoreShellTest {
     }
 
     @Test
+    fun aTestTaskThatDidNotRunAgainIsExplained() {
+        repo.gradlew(
+            """
+            echo "> Task :app:packageDebugUnitTestForUnitTest UP-TO-DATE"
+            echo "> Task :app:testDebugUnitTest FROM-CACHE"
+            echo "> Task :core:test UP-TO-DATE"
+            echo
+            echo "BUILD SUCCESSFUL in 1s"
+            """.trimIndent(),
+        )
+        val run = shell.run("./gradlew test", null)
+        assertEquals(
+            "> Task :app:testDebugUnitTest FROM-CACHE\n> Task :core:test UP-TO-DATE\n\nBUILD SUCCESSFUL in 1s\n" +
+                "[harness] :app:testDebugUnitTest, :core:test did not have to run again: the same tests passed before on exactly these files.",
+            run.text.substringAfter('\n'),
+        )
+    }
+
+    @Test
     fun plainCommandsKeepTheirExitCode() {
         val run = shell.run("echo hi; exit 3", null)
         assertEquals(3, run.exitCode)

@@ -89,7 +89,7 @@ internal class CoreShell(
                 if (!passed && raw.exitCode == 0) append(" (the build failed; the last command of the line returned 0)")
                 if (passed && raw.exitCode != 0) append(" (the build passed; a later command of the line returned ${raw.exitCode})")
                 append('\n').append(clip(shown))
-                append(if (passed) testsRan(kind, startedMs) else failureDetails(shown, failures, full, log))
+                append(if (passed) testsRan(kind, startedMs) + BuildCommands.upToDateNote(shown) else failureDetails(shown, failures, full, log))
             }
         statusFile.delete()
         if (log.isFile && log.length() == 0L) log.delete()

@@ -136,8 +136,6 @@ internal class AffectedTests(
         return Plan(gradle.command, steps)
     }
 
-    private fun isTestPath(path: String): Boolean = path.contains("/src/test") || path.startsWith("src/test") || TEST_SOURCE_SET.containsMatchIn(path)
-
     private fun namesOf(path: String): List<String> {
         val file = File(root, path)
         val base = path.substringAfterLast('/').substringBeforeLast('.')
@@ -251,6 +249,9 @@ internal class AffectedTests(
                     val text = build.readText()
                     Module(dir, path, ANDROID.containsMatchIn(text), text)
                 }.toList()
+
+        /** True for a file in a test source set. */
+        fun isTestPath(path: String): Boolean = path.contains("/src/test") || path.startsWith("src/test") || TEST_SOURCE_SET.containsMatchIn(path)
 
         private const val MAX_WARM_UP_MODULES = 4
         private const val MAX_TEST_CLASSES = 30

@@ -39,6 +39,7 @@ internal class CoreHarness(
             add(BatchLayer())
             if (setup.readOnly) return@buildList
             val contract = TaskContract.extract(setup.task)
+            add(WrapUpLayer(contract, worktreeRoot, toolbox))
             add(ContractLayer(contract, worktreeRoot, toolbox))
             add(VerifyLayer(toolbox, affected, host))
             add(TestsFirstLayer(contract, worktreeRoot, toolbox))

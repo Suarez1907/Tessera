@@ -193,6 +193,25 @@ class CoreLoopTest {
     }
 
     @Test
+    fun theLastEditItsTestAndTheFinishFitIntoOneReply() {
+        repo.gradlew("grep -q three a.txt")
+        val step = { old: String, new: String ->
+            reply(
+                call("edit_file", "path" to "a.txt", "old_string" to old, "new_string" to new),
+                call("run_shell", "command" to "./gradlew :core:test"),
+                call("finish", "summary" to "now it is $new"),
+            )
+        }
+        val session = CoreSession("sys", "do it")
+        val out = run(ScriptedHost(step("one", "1"), step("two", "three")), session)
+        val results = session.messages.filter { it.optString("role") == "tool" }.map { it.getString("content") }
+        assertTrue(results[2], results[2].startsWith("FINISH REJECTED: the check in this reply failed."))
+        assertEquals("OK: Finished.", results[5])
+        assertEquals("now it is three", out.summary)
+        assertEquals("the loop itself sees the failed check, so no layer had to", 0, session.finishRejections)
+    }
+
+    @Test
     fun emptyRepliesAreAnsweredAndNotRepeated() {
         val host =
             ScriptedHost(
