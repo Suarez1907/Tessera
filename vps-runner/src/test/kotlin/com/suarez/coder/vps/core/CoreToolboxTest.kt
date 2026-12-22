@@ -60,7 +60,7 @@ class CoreToolboxTest {
         val hit = repo.call(session, "rg_search", "pattern" to "run(")
         assertTrue(hit, hit.contains("a.kt\n1:fun run(x: Int) = 1"))
         assertTrue(hit, hit.contains("not a valid regex"))
-        assertTrue(repo.call(session, "rg_search", "pattern" to "foo").contains("Ignoring case it matches in: ./a.kt"))
+        assertTrue(repo.call(session, "rg_search", "pattern" to "foo").contains("Ignoring case it matches in: a.kt"))
         assertEquals("NO MATCHES for 'zzz'.", repo.call(session, "rg_search", "pattern" to "zzz"))
     }
 
@@ -69,7 +69,7 @@ class CoreToolboxTest {
         for (n in 1..6) repo.write("f$n.txt", (1..50).joinToString("\n") { "needle $it in file $n " + "x".repeat(60) })
         val hits = repo.call(repo.session(), "rg_search", "pattern" to "needle")
         assertTrue("${hits.length}", hits.length < 9_500)
-        for (n in 1..6) assertTrue("file $n", hits.contains("./f$n.txt\n1:needle 1 in file $n"))
+        for (n in 1..6) assertTrue("file $n", hits.contains("f$n.txt\n1:needle 1 in file $n"))
         assertTrue(hits.contains("more lines in this file]"))
 
         for (n in 1..200) repo.write("many/g$n.txt", (1..4).joinToString("\n") { "needle $it " + "y".repeat(60) })

@@ -20,6 +20,12 @@ internal class TreeState(
     /** Files that differ from [base], new and deleted ones included, sorted. */
     fun changedFiles(): List<String> = (statusPaths() + committedPaths()).distinct().sorted()
 
+    /** Every file of the worktree that git does not ignore, sorted. */
+    fun files(): List<String> {
+        val listed = git(listOf("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"))
+        return if (listed.exitCode == 0) listed.output.split('\u0000').filter { it.isNotEmpty() && File(root, it).isFile }.distinct().sorted() else emptyList()
+    }
+
     private fun committedPaths(): List<String> {
         if (base == HEAD) return emptyList()
         val diff = git(listOf("git", "diff", "--name-only", "-z", "--no-renames", base, HEAD, "--"))

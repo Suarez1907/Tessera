@@ -164,8 +164,8 @@ internal class AffectedTests(
     ): List<String> {
         val dirs = module.dir.resolve("src").listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("test") }.map { it.relativeTo(root).path }
         if (dirs.isEmpty()) return emptyList()
-        val found = run(listOf("rg", "--files-with-matches", "--word-regexp", "--sort", "path") + names.take(60).flatMap { listOf("-e", it) } + listOf("--") + dirs)
-        return found.lineSequence().filter { it.isNotBlank() }.flatMap { testClassesIn(it.trim()) }.distinct().toList()
+        val found = run(listOf("git", "grep", "--untracked", "--files-with-matches", "--word-regexp", "--fixed-strings") + names.take(60).flatMap { listOf("-e", it) } + listOf("--") + dirs)
+        return found.lineSequence().filter { it.isNotBlank() }.sorted().flatMap { testClassesIn(it.trim()) }.distinct().toList()
     }
 
     private fun testClassesIn(path: String): List<String> {
@@ -198,7 +198,12 @@ internal class AffectedTests(
 
     private fun pythonPlan(changed: List<String>): Plan? {
         if (changed.none { it.endsWith(".py") }) return null
-        val tests = run(listOf("rg", "--files", "--sort", "path", "-g", "test_*.py", "-g", "*_test.py")).lines().filter { it.isNotBlank() }
+        val tests =
+            run(listOf("git", "ls-files", "--cached", "--others", "--exclude-standard", "--", ":(glob)**/test_*.py", ":(glob)**/*_test.py"))
+                .lines()
+                .filter { it.isNotBlank() && File(root, it).isFile }
+                .distinct()
+                .sorted()
         if (tests.isEmpty()) return null
         val names = changed.filter { it.endsWith(".py") }.map { it.substringAfterLast('/').removeSuffix(".py") }.filter { it.length > 2 }
         val related = tests.filter { test -> test in changed || File(root, test).readText().let { text -> names.any { text.contains(it) } } }

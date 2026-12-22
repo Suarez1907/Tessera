@@ -29,6 +29,7 @@ internal class CoreToolbox(
     )
 
     private val root = worktreeRoot.canonicalFile
+    private val source = SourceSearch(VpsLocalTools.RIPGREP_AVAILABLE) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } }
 
     val definitions: JSONArray = definitions(readOnly)
 
@@ -180,22 +181,25 @@ internal class CoreToolbox(
         val rawPath = args.optString("path").trim()
         val target = if (rawPath.isEmpty()) root else inside(rawPath) ?: return outside(rawPath)
         if (!target.exists()) return notFound(rawPath)
-        val filter = args.optString("glob").trim().let { if (it.isEmpty()) emptyList() else listOf("--glob", it) }
-        val options = filter + (intArg(args, "context_lines")?.let { listOf("-C", it.coerceAtMost(10).toString()) } ?: emptyList())
-        val where = target.relativeTo(root).path.ifEmpty { "." }
+        val query =
+            SourceSearch.Query(
+                pattern = pattern,
+                path = target.relativeTo(root).path.ifEmpty { "." },
+                glob = if (target.isFile) "" else args.optString("glob").trim(),
+                contextLines = intArg(args, "context_lines")?.coerceAtMost(10) ?: 0,
+            )
 
-        var result = rg(options, pattern, where)
+        var result = source.lines(query)
         var note = ""
         if (result.exitCode > 1) {
             // A regex that does not compile, e.g. `run(`: search for the text itself.
-            result = rg(options + "--fixed-strings", pattern, where)
+            result = source.lines(query.copy(literal = true))
             note = "(not a valid regex; searched for the literal text)\n"
         }
-        val out = result.output.trim()
-        if (result.exitCode > 1) return "ERROR (rg exit=${result.exitCode}): ${out.take(1_500)}"
+        val out = result.output
+        if (result.exitCode > 1) return "ERROR (search exit=${result.exitCode}): ${out.take(1_500)}"
         if (out.isEmpty()) {
-            val loose = rg(filter + listOf("--ignore-case", "--files-with-matches"), pattern, where)
-            val files = if (loose.exitCode == 0) loose.output.trim().lines().take(8) else emptyList()
+            val files = source.filesIgnoringCase(query).take(8)
             return "NO MATCHES for '$pattern'." + if (files.isEmpty()) "" else " Ignoring case it matches in: ${files.joinToString(", ")}"
         }
         return note + if (out.length <= MAX_SEARCH_CHARS) out else shortened(out)
@@ -220,16 +224,6 @@ internal class CoreToolbox(
         val others = rest.take(MAX_LISTED_FILES).joinToString(", ") { (file, count) -> "$file ($count)" } + if (rest.size > MAX_LISTED_FILES) " and ${rest.size - MAX_LISTED_FILES} more files" else ""
         return "$shown\n... [shortened" + (if (rest.isEmpty()) "" else "; it also matches in $others") + "; narrow the pattern, path or glob]"
     }
-
-    private fun rg(
-        options: List<String>,
-        pattern: String,
-        where: String,
-    ): VpsLocalTools.CommandResult =
-        tools.runCommand(
-            listOf("rg", "--line-number", "--heading", "--color=never", "--sort", "path", "--max-columns", "300", "--max-columns-preview", "--max-count", "60") +
-                options + listOf("-e", pattern, "--", where),
-        )
 
     // ---- edit ------------------------------------------------------------------------------------------------------
 
@@ -328,7 +322,7 @@ internal class CoreToolbox(
     /** Weak models often have the right file name in the wrong folder. */
     private fun notFound(rawPath: String): String {
         val name = rawPath.trimEnd('/').substringAfterLast('/')
-        val files = tools.runCommand(listOf("rg", "--files", "--sort", "path")).output.lineSequence().filter { it.isNotBlank() }.toList()
+        val files = tree.files()
         val same = files.filter { it.substringAfterLast('/').equals(name, ignoreCase = true) }
         val stem = name.substringBeforeLast('.')
         val similar = same.ifEmpty { if (stem.length < 4) emptyList() else files.filter { it.substringAfterLast('/').contains(stem, ignoreCase = true) } }
