@@ -7,6 +7,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -103,6 +104,36 @@ class VpsJobRestartRecoveryTest {
             }
             Thread.sleep(100)
             assertEquals(0, runs.get())
+        } finally {
+            server.stop()
+        }
+    }
+
+    /** A deploy restarts the runner once no job is active, and an ended job leaves the pending list last. */
+    @Test
+    fun aJobThatEndedRightBeforeTheRestartStaysEnded() {
+        val dataDir = tmp.newFolder("runner-data")
+        val pendingFile = File(dataDir, "pending-jobs.json")
+        val spec = VpsJobSpec(repo = "owner/repo", baseBranch = "main", newBranch = "feature/done", prompt = "görev")
+        VpsPendingJobStore(pendingFile).save(VpsJobRegistry.Job("job-done", spec))
+        VpsJobStore(File(dataDir, "history")).upsert(
+            VpsJobStore.Record(jobId = "job-done", repo = "owner/repo", baseBranch = "main", newBranch = "feature/done", status = "completed", terminal = true),
+        )
+        val server =
+            VpsHttpServer(
+                requestedPort = 0,
+                host = "127.0.0.1",
+                token = "test-token",
+                engine = object : VpsJobEngine {
+                    override suspend fun run(ctx: VpsJobContext) = Unit
+                },
+                toolWorkspacesRoot = dataDir,
+                jobStoreDir = File(dataDir, "history"),
+            )
+        try {
+            server.start()
+            assertNull(server.registry.jobs["job-done"])
+            assertTrue(VpsPendingJobStore(pendingFile).snapshot().isEmpty())
         } finally {
             server.stop()
         }

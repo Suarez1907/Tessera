@@ -234,6 +234,9 @@ class VpsJobRegistry(
         }
     }
 
+    /** True when the stored record says that the job ended by itself, not by a restart. */
+    internal fun hasEnded(jobId: String): Boolean = store?.get(jobId)?.let { it.terminal && it.status != "interrupted" } == true
+
     /** Summary of [job] with the same values `GET /v2/jobs` shows for it. */
     internal fun summaryOf(job: Job): JobSummary = toSummary(job)
 

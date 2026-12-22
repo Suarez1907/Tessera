@@ -233,6 +233,11 @@ class VpsHttpServer(
             runCatching { checkpointStore.recoverInterrupted() }
                 .onFailure { System.err.println("[job-checkpoint] recovery skipped: ${it.javaClass.simpleName}") }
                 .getOrDefault(emptyList())
+        // An ended job leaves the pending list last, so a restart at that moment still finds it there.
+        pendingJobStore.snapshot().map { it.jobId }.filter(registry::hasEnded).forEach {
+            pendingJobStore.remove(it)
+            resumableRequests.remove(it)
+        }
         val jobsToInterrupt = LinkedHashMap<String, VpsPendingJobStore.Entry>()
         pendingJobStore.snapshot().filterNot { it.status == "interrupted" }.forEach { jobsToInterrupt[it.jobId] = it }
         recoveredCheckpoints.forEach { checkpoint ->
