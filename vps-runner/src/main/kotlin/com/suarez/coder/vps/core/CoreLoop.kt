@@ -387,7 +387,9 @@ internal class CoreLoop(
                 .put("failed", text.startsWith("ERROR") || text.startsWith("BLOCKED"))
                 .put("testsGreen", session.work.green && session.work.lastCheck?.kind == BuildCommands.Kind.TEST)
                 .put("chars", text.length)
-                .put("preview", text.take(400))
+                .put("preview", text.take(PREVIEW_CHARS))
+        // What went wrong stands at the end of a command's output.
+        if (call.name == "run_shell" && text.length > PREVIEW_CHARS) payload.put("tail", text.takeLast(TAIL_CHARS))
         EXIT_CODE.matchAt(text, 0)?.let { payload.put("exitCode", it.groupValues[1].toInt()) }
         if (changes.isNotEmpty()) {
             payload
@@ -423,6 +425,8 @@ internal class CoreLoop(
 
         /** What clients get to show of the edits of one call. */
         private const val MAX_DIFF_CHARS = 8_000
+        private const val PREVIEW_CHARS = 400
+        private const val TAIL_CHARS = 1_200
         private val EXIT_CODE = Regex("""exit=(-?\d{1,5})\b""")
 
         private fun hasReasoning(message: JSONObject): Boolean = REASONING_KEYS.any { message.has(it) && !message.isNull(it) }

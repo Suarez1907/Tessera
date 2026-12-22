@@ -60,6 +60,7 @@ class ChatJobTest : CoreJobTestBase() {
         assertEquals("Merhaba! Ne yapalım?", job.end().getString("answer"))
         assertTrue(job.end().isNull("prUrl"))
         assertEquals("one call is all it takes", 1, requests.size)
+        assertEquals("talk is no run that failed", 0, job.payloads("benchmark_summary").size)
         assertTrue(lastSeen()[0], "running chat" in lastSeen()[0])
         assertTrue("the model reads what the user wrote", "merhaba" in lastSeen()[1] && "As one text" !in lastSeen()[1])
         assertEquals(emptyList<String>(), builds())
@@ -243,6 +244,23 @@ class ChatJobTest : CoreJobTestBase() {
         assertEquals("GREEN", job.end().getString("ciStatus"))
         assertEquals(9, job.end().getInt("prNumber"))
         assertEquals("the question changed nothing", "1", git(origin, "rev-list", "--count", "main..feat/chat-1").trim())
+    }
+
+    @Test
+    fun whatWasSaidDuringAJobIsNotToldAgain() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        reply(text = "Yalnızca bir dosya değişti.")
+        sayWithCi("hello() \"hello world\" döndürsün", "Kaç dosya\n değişti?")
+        said.add(1, ConversationSpec.Turn(true, "Kaç dosya\n değişti?"))
+
+        reply(text = "Rica ederim.")
+        val job = say("teşekkürler")
+
+        assertEquals(job.trace(), "completed", job.status)
+        val last = lastSeen().last()
+        assertTrue(last, "teşekkürler" in last && "Also said in this chat" !in last)
+        assertTrue("the chat goes on where it was", lastSeen().any { "Yalnızca bir dosya" in it })
     }
 
     @Test

@@ -59,7 +59,7 @@ class JobConversationTest {
         pushed: String = "",
         contextTokens: Long = 5_000,
     ) {
-        save(messages, messages.indexOfLast { it.optString("role") == "user" }, contextTokens, "w", "feat/x", pushed, prUrl)
+        save(messages, emptyList(), contextTokens, "w", "feat/x", pushed, prUrl)
         end()
     }
 

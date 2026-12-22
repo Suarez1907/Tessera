@@ -2231,6 +2231,6 @@ class VpsHttpServer(
         const val MAX_CHAT_TEXT_CHARS = 16_000
         const val MAX_CLIENT_MESSAGE_ID_CHARS = 128
         const val MAX_MODEL_PROFILE_CHARS = 64
-        const val MAX_USER_MESSAGE_CHARS = 8_000
+        const val MAX_USER_MESSAGE_CHARS = 32_000
     }
 }

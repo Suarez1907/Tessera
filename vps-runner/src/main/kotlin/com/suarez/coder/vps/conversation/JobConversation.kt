@@ -1,6 +1,5 @@
 package com.suarez.coder.vps.conversation
 
-import com.suarez.coder.vps.core.CoreLoop
 import com.suarez.coder.vps.core.HistoryCompactor
 import com.suarez.coder.vps.core.TreeState
 import org.json.JSONObject
@@ -90,8 +89,8 @@ internal class JobConversation(
      */
     fun save(
         messages: List<JSONObject>,
-        /** Where the message of this job stands in [messages]. */
-        messageAt: Int,
+        /** What the user wrote while the job ran. */
+        heard: List<String>,
         contextTokens: Long,
         worker: String,
         branch: String,
@@ -102,13 +101,6 @@ internal class JobConversation(
         // Commits that never left the worktree, such as merged swarm branches, count as unfinished too.
         val head = if (pushed.isNotBlank() && now == pushed || startHead.isBlank()) now else startHead
         val unfinished = if (now == head && tree.changedFiles().isEmpty()) "" else tree.snapshot().orEmpty()
-        val later =
-            messages
-                .drop(messageAt + 1)
-                .filter { it.optString("role") == "user" }
-                .map { it.optString("content") }
-                .filter { it.startsWith(CoreLoop.USER_MESSAGE_PREFIX) }
-                .map { it.removePrefix(CoreLoop.USER_MESSAGE_PREFIX) }
         val before = stored
         store.save(
             chat.id,
@@ -121,7 +113,7 @@ internal class JobConversation(
                 contextTokens = contextTokens,
                 head = head,
                 unfinished = unfinished,
-                said = (before?.said.orEmpty() + (listOf(chat.message) + later).map(StoredConversation::fingerprint)).takeLast(MAX_SAID),
+                said = (before?.said.orEmpty() + (listOf(chat.message) + heard).map(StoredConversation::fingerprint)).takeLast(MAX_SAID),
                 savedAtMs = clock(),
             ),
         )

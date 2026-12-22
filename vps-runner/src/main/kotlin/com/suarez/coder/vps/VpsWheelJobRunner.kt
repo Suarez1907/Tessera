@@ -2008,13 +2008,22 @@ class VpsWheelJobRunner(
                 }
             }
 
+        /** What the user wrote while the job ran, as the client sent it. The next job of the chat compares it with the client's history. */
+        private val heard = ArrayList<String>()
+
+        private fun hearUser(): List<String> {
+            val texts = ctx.drainUserMessages()
+            heard += texts
+            return texts.map { secretMasker.mask(it) }
+        }
+
         /** The user wrote while CI was running. The conversation goes on, and what it changes joins the same pull request. */
         private fun reopenForUser(workerMessages: AppendOnlyTail) {
-            val texts = ctx.drainUserMessages().map { secretMasker.mask(it) }
+            val texts = hearUser()
             workerMessages +=
                 JSONObject()
                     .put("role", "user")
-                    .put("content", "$DELIVERED_NOTE_START $heldPrUrl. GitHub CI is still checking it. The user writes:\n\n${texts.joinToString("\n\n")}")
+                    .put("content", CoreLoop.USER_MESSAGE_PREFIX + texts.joinToString("\n\n") + "\n\n[harness] Your change is delivered in $heldPrUrl, and GitHub CI is checking it. What you change now is added to it.")
             verified = false
             allowWipCheckpointOnStop = true
             deliveryPass = true
@@ -4958,17 +4967,20 @@ class VpsWheelJobRunner(
                 runCatching { ctx.emit("telemetry", telPayload) }
                 telemetryFlushed = true
             }
-            runCatching {
-                emitBenchmarkSummary(
-                    ctx = ctx,
-                    spec = spec,
-                    roles = roles,
-                    telemetry = telemetry,
-                    elapsedMs = elapsedMs,
-                    terminalType = "completed",
-                    prUrl = benchmarkPrUrl,
-                    rtkShellBytesSaved = tools.rtkShellBytesSaved.get(),
-                )
+            // An answer in a chat is no run to compare: without a pull request it would count as one that failed.
+            if (answer == null) {
+                runCatching {
+                    emitBenchmarkSummary(
+                        ctx = ctx,
+                        spec = spec,
+                        roles = roles,
+                        telemetry = telemetry,
+                        elapsedMs = elapsedMs,
+                        terminalType = "completed",
+                        prUrl = benchmarkPrUrl,
+                        rtkShellBytesSaved = tools.rtkShellBytesSaved.get(),
+                    )
+                }
             }
             runCatching { emitJobSummary(status = "completed", elapsedMs = elapsedMs) }
             ctx.complete(
@@ -5169,7 +5181,7 @@ class VpsWheelJobRunner(
 
             override fun userMessages(): List<String> {
                 if (branch != null) return emptyList()
-                val texts = ctx.drainUserMessages().map { secretMasker.mask(it) }
+                val texts = hearUser()
                 if (texts.isNotEmpty()) {
                     texts.forEach { handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${it.take(160)}") }
                     ctx.emit("status", JSONObject().put("message", "Kullanıcı mesajı işçiye iletildi (${texts.size})"))
@@ -5449,7 +5461,7 @@ class VpsWheelJobRunner(
 
             /** Keeps the chat for its next message. */
             fun keep() {
-                runCatching { chat?.save(session.messages, session.taskAt, session.contextTokens, idOf(host.worker), spec.newBranch, pushed = heldSha, prUrl = heldPrUrl.orEmpty()) }
+                runCatching { chat?.save(session.messages, heard, session.contextTokens, idOf(host.worker), spec.newBranch, pushed = heldSha, prUrl = heldPrUrl.orEmpty()) }
                     .onFailure { ctx.emit("status", JSONObject().put("message", "Sohbet kaydedilemedi (${it.javaClass.simpleName}); sonraki mesaj yazışmanın metninden sürecek")) }
             }
 
@@ -9184,7 +9196,7 @@ class VpsWheelJobRunner(
 
         /** Core passes in a row that may end with a red check and no change before delivery gives up. */
         private const val MAX_IDLE_CORE_PASSES = 2
-        private val CORE_PREVIEW_KEYS = listOf("argsPreview", "preview")
+        private val CORE_PREVIEW_KEYS = listOf("argsPreview", "target", "preview", "tail", "diff")
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
 
         /** Optional JSON object of [HarnessThresholds] overrides, read once per job (engel raporu D9). */
@@ -9784,7 +9796,6 @@ class VpsWheelJobRunner(
 
         /** How often a job that waits for CI looks for a message of the user. */
         private const val INBOX_POLL_MS = 500L
-        private const val DELIVERED_NOTE_START = "[harness] Your change is delivered in"
         private const val MAX_LISTED_FILES = 200
         private val CLEAN_STOP_TERMINAL_TYPES = setOf("completed", "done", "hard_stop", "cancelled", "canceled")
 
