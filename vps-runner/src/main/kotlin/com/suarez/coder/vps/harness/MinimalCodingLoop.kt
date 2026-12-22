@@ -23,6 +23,7 @@ internal class MinimalCodingLoop(
     private val maxBudgetUsd: Double = 0.0,
     private val compactTriggerTokens: Long = DEFAULT_COMPACT_TRIGGER_TOKENS,
     private val keepRecentMessages: Int = DEFAULT_KEEP_RECENT_MESSAGES,
+    private val enablePromptContractCheck: Boolean = isPromptContractCheckEnabledFromEnv(),
 ) {
     data class ToolCall(
         val id: String,
@@ -77,6 +78,13 @@ internal class MinimalCodingLoop(
         var stopReason = "completed"
         var consecutiveEmpty = 0
         var consecutiveToollessText = 0
+        val promptContract =
+            if (!readOnly && enablePromptContractCheck) PromptContractChecker.extract(prompt) else null
+        var hasFileEdits = false
+        val passedShellCommandsAfterLastEdit = mutableListOf<String>()
+        var lastShellFailed = false
+        var lastShellFailureCommand = ""
+        var contractNudges = 0
 
         while (turns < maxTurns) {
             checkpoint()
@@ -189,6 +197,54 @@ internal class MinimalCodingLoop(
                             .put("argsPreview", finishSummary.take(300))
                             .put("message", "[$turns] finish"),
                     )
+                    val contractEval =
+                        if (promptContract != null && contractNudges < MAX_CONTRACT_NUDGES) {
+                            PromptContractChecker.evaluate(
+                                contract = promptContract,
+                                worktreeRoot = worktreeRoot,
+                                hasFileEdits = hasFileEdits,
+                                passedShellCommandsAfterLastEdit = passedShellCommandsAfterLastEdit,
+                                lastShellFailed = lastShellFailed,
+                                lastShellFailureCommand = lastShellFailureCommand,
+                            )
+                        } else {
+                            null
+                        }
+                    if (contractEval != null && !contractEval.passed) {
+                        contractNudges++
+                        val rejectionText =
+                            buildString {
+                                append("FINISH REJECTED (contract check $contractNudges/$MAX_CONTRACT_NUDGES): ")
+                                append("Fix these gaps before calling finish again:\n")
+                                contractEval.gaps.forEach { append("- ").append(it).append("\n") }
+                            }.trim()
+                        emit(
+                            "contract_check",
+                            JSONObject()
+                                .put("turn", turns)
+                                .put("nudge", contractNudges)
+                                .put("maxNudges", MAX_CONTRACT_NUDGES)
+                                .put("gapCount", contractEval.gaps.size)
+                                .put("message", rejectionText.take(300)),
+                        )
+                        emit(
+                            "tool_result",
+                            JSONObject()
+                                .put("turn", turns)
+                                .put("step", totalToolCalls)
+                                .put("tool", "finish")
+                                .put("chars", rejectionText.length)
+                                .put("preview", rejectionText.take(400)),
+                        )
+                        messages.add(
+                            JSONObject()
+                                .put("role", "tool")
+                                .put("tool_call_id", call.id)
+                                .put("name", "finish")
+                                .put("content", rejectionText),
+                        )
+                        continue
+                    }
                     emit(
                         "tool_result",
                         JSONObject()
@@ -221,6 +277,24 @@ internal class MinimalCodingLoop(
                         .put("message", "[$turns] ${call.name}"),
                 )
                 val output = executeTool(call.name, call.args)
+                if (call.name in WRITE_TOOLS && !output.startsWith("ERROR:")) {
+                    hasFileEdits = true
+                    passedShellCommandsAfterLastEdit.clear()
+                    lastShellFailed = false
+                    lastShellFailureCommand = ""
+                } else if (call.name == "run_shell") {
+                    val shellCmd = call.args.optString("command").trim()
+                    if (output.startsWith("exit=0")) {
+                        lastShellFailed = false
+                        lastShellFailureCommand = ""
+                        if (shellCmd.isNotBlank()) {
+                            passedShellCommandsAfterLastEdit.add(shellCmd)
+                        }
+                    } else if (output.startsWith("exit=")) {
+                        lastShellFailed = true
+                        lastShellFailureCommand = shellCmd
+                    }
+                }
                 emit(
                     "tool_result",
                     JSONObject()
@@ -454,6 +528,10 @@ internal class MinimalCodingLoop(
         const val ENV_MODE = "TESSERA_HARNESS_MODE"
         const val DEFAULT_MAX_TURNS = 120
         const val MAX_CONSECUTIVE_EMPTY_RETRIES = 6
+        internal const val MAX_CONTRACT_NUDGES = 2
+
+        internal fun isPromptContractCheckEnabledFromEnv(): Boolean =
+            System.getenv("TESSERA_MINIMAL_CONTRACT_CHECK")?.trim()?.lowercase() != "false"
         const val MAX_TOOLLESS_TEXT_NUDGES = 1
         const val DEFAULT_COMPACT_TRIGGER_TOKENS = 120_000L
         const val DEFAULT_KEEP_RECENT_MESSAGES = 24
