@@ -358,7 +358,8 @@ class VpsWheelJobRunnerTest {
             val workerBody = JSONObject(requests[1].body.readUtf8())
             assertTrue(workerBody.has("reasoning_effort"))
             assertFalse(workerBody.has("thinking_level"))
-            assertTrue(workerBody.has("temperature"))
+            // Qwen: sunucusunun kendi örnekleme ayarı geçerli; 0.2'de aynı çağrıyı tekrarlıyor.
+            assertFalse(workerBody.has("temperature"))
 
             // 7) finally: tüm token'lar bellekten silindi
             assertEquals("", spec.githubToken)
