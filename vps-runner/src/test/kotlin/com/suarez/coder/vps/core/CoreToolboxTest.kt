@@ -121,6 +121,21 @@ class CoreToolboxTest {
         assertEquals("ERROR: path is missing.", repo.call(session, "edit_file", "old_string" to "class Card", "new_string" to "class Tile"))
     }
 
+    @Test
+    fun anEditWithoutAPathGoesToTheOnlyFileWithItsText() {
+        val line = "    val limit = readLimit(\"cards\")"
+        repo.write("ui/Card.kt", "class Card {\n$line\n}\n")
+        repo.write("ui/Other.kt", "class Other\n")
+        val session = repo.session()
+        val answer = repo.call(session, "edit_file", "old_string" to line, "new_string" to "    val limit = 3")
+        assertEquals("OK: edited ui/Card.kt at line 2 (path was missing; only this file has the text).", answer)
+        assertEquals("class Card {\n    val limit = 3\n}\n", repo.read("ui/Card.kt"))
+
+        repo.write("ui/Card.kt", "class Card {\n$line\n}\n")
+        repo.write("ui/Other.kt", "class Other {\n$line\n}\n")
+        assertEquals("two files have it", "ERROR: path is missing.", repo.call(session, "edit_file", "old_string" to line, "new_string" to "    val limit = 3"))
+    }
+
     private fun edit(
         old: String,
         new: String,

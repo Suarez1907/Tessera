@@ -234,14 +234,16 @@ internal class CoreToolbox(
         args: JSONObject,
         session: CoreSession,
     ): ToolResult {
-        val rawPath = args.optString("path").trim()
+        val edits = editsOf(args)
+        val named = args.optString("path").trim()
+        val rawPath = named.ifEmpty { onlyFileWith(edits.map { it.optString("old_string") }).orEmpty() }
         val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
         if (!file.isFile) return ToolResult(if (rawPath.isEmpty()) "ERROR: path is missing." else notFound(rawPath), rawPath.ifEmpty { "a file" })
         writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
         val before = file.readText()
-        val edits = editsOf(args)
         var content = before
         val notes = ArrayList<String>()
+        if (named.isEmpty()) notes += "path was missing; only this file has the text"
         val open = ArrayList<String>()
         for ((n, edit) in edits.withIndex()) {
             val everywhere = edit.optBoolean("replace_all", args.optBoolean("replace_all", false))
@@ -272,6 +274,13 @@ internal class CoreToolbox(
                 (warning?.let { "\nWARNING: $it" } ?: ""),
             failedEditPath = rawPath.takeIf { open.isNotEmpty() },
         )
+    }
+
+    /** The one file that has all [texts], for an edit that names no file. Short texts are no proof. */
+    private fun onlyFileWith(texts: List<String>): String? {
+        if (texts.isEmpty() || texts.any { it.isBlank() } || texts.maxOf { it.trim().length } < MIN_TELLING_CHARS) return null
+        val matches = tree.files().asSequence().filter { path -> File(root, path).let { it.length() <= MAX_FILE_BYTES && runCatching { it.readText() }.getOrDefault("").let { text -> texts.all(text::contains) } } }
+        return matches.take(2).toList().singleOrNull()
     }
 
     /** The edits of one call: `edits`, the plain pair of strings, or both. Some models send the list as a string. */
@@ -363,6 +372,7 @@ internal class CoreToolbox(
 
     companion object {
         private const val LINE_PREFIX = 6
+        private const val MIN_TELLING_CHARS = 24
         private const val WHOLE_FILE_LINES = 600
         private const val HEAD_LINES = 40
         private const val DEFAULT_READ_LINES = 400
