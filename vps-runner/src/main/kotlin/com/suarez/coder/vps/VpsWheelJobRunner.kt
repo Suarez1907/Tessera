@@ -65,6 +65,7 @@ import com.suarez.coder.vps.context.L2RecalledPage
 import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.isStaleFilePage
 import com.suarez.coder.vps.context.TurnEntry
+import com.suarez.coder.vps.core.AffectedTests
 import com.suarez.coder.vps.core.CoreHarness
 import com.suarez.coder.vps.core.CoreHost
 import com.suarez.coder.vps.core.CoreLimits
@@ -1160,14 +1161,19 @@ class VpsWheelJobRunner(
                             },
                         ),
                 )
-                // E10: warm the Gradle caches in the background while the planner runs. Eval-only jobs skip it.
-                if (!spec.evalOnly) tools.startGradlePrewarm()
+                // E10: warm the Gradle caches in the background while the model still reads. A replay job of the core does it
+                // too, because it measures what a real job gets.
+                val coreChosen = CoreHarness.isEnabled(spec, envProvider)
+                if (coreChosen) {
+                    tools.startGradlePrewarm(runCatching { AffectedTests.warmUpTasks(workdir) }.getOrDefault(""))
+                } else if (!spec.evalOnly) {
+                    tools.startGradlePrewarm()
+                }
                 // CodeGraph index, in the background. Inert without the binary; eval jobs score a fixed snapshot, so skip them.
                 if (!spec.evalOnly) tools.codeGraph.startIndexInBackground()
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
 
-                val coreChosen = CoreHarness.isEnabled(spec, envProvider)
                 if (coreChosen && executeCore()) return
                 if (coreChosen || com.suarez.coder.vps.harness.MinimalCodingLoop.isEnabled(spec, envProvider)) {
                     executeMinimalHarness()

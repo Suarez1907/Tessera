@@ -136,19 +136,6 @@ internal class AffectedTests(
         return Plan(gradle.command, steps)
     }
 
-    private fun gradleModules(gradleRoot: File): List<Module> =
-        gradleRoot
-            .walkTopDown()
-            .maxDepth(MAX_MODULE_DEPTH)
-            .onEnter { it.name !in SKIPPED_DIRS && !(it.name.startsWith(".") && it != gradleRoot) }
-            .filter { it.name == "build.gradle.kts" || it.name == "build.gradle" }
-            .map { build ->
-                val dir = build.parentFile
-                val path = if (dir == gradleRoot) "" else ":" + dir.relativeTo(gradleRoot).path.replace(File.separatorChar, ':')
-                val text = build.readText()
-                Module(dir, path, ANDROID.containsMatchIn(text), text)
-            }.toList()
-
     private fun isTestPath(path: String): Boolean = path.contains("/src/test") || path.startsWith("src/test") || TEST_SOURCE_SET.containsMatchIn(path)
 
     private fun namesOf(path: String): List<String> {
@@ -237,6 +224,30 @@ internal class AffectedTests(
     }
 
     companion object {
+        /**
+         * Gradle tasks that compile code and tests of the modules a job can test quickly, so that the first real build
+         * starts warm. An Android module takes minutes and would only be in the way. Blank when there is nothing to do.
+         */
+        fun warmUpTasks(root: File): String {
+            val gradleRoot = BuildRootDetector.gradleRoot(root) ?: return ""
+            val modules = gradleModules(gradleRoot).filter { !it.android && File(it.dir, "src").isDirectory }.sortedBy { it.path }
+            return modules.take(MAX_WARM_UP_MODULES).joinToString(" ") { it.compileTask }
+        }
+
+        private fun gradleModules(gradleRoot: File): List<Module> =
+            gradleRoot
+                .walkTopDown()
+                .maxDepth(MAX_MODULE_DEPTH)
+                .onEnter { it.name !in SKIPPED_DIRS && !(it.name.startsWith(".") && it != gradleRoot) }
+                .filter { it.name == "build.gradle.kts" || it.name == "build.gradle" }
+                .map { build ->
+                    val dir = build.parentFile
+                    val path = if (dir == gradleRoot) "" else ":" + dir.relativeTo(gradleRoot).path.replace(File.separatorChar, ':')
+                    val text = build.readText()
+                    Module(dir, path, ANDROID.containsMatchIn(text), text)
+                }.toList()
+
+        private const val MAX_WARM_UP_MODULES = 4
         private const val MAX_TEST_CLASSES = 30
         private const val MAX_MODULE_DEPTH = 4
         private val TEXT_ONLY = setOf("md", "txt", "png", "jpg", "svg", "webp", "pdf", "yml", "yaml", "lock")

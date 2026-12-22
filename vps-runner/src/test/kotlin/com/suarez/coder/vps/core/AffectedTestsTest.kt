@@ -37,6 +37,14 @@ class AffectedTestsTest {
     }
 
     @Test
+    fun theWarmUpCompilesEveryModuleThatIsQuickToTest() {
+        repo.write("server/src/main/kotlin/a/Invoice.kt", "class Invoice\n")
+        repo.write("docs/build.gradle.kts", "// no sources\n")
+        assertEquals(":core:testClasses :server:testClasses", AffectedTests.warmUpTasks(repo.root))
+        assertEquals("", AffectedTests.warmUpTasks(tmp.newFolder("empty")))
+    }
+
+    @Test
     fun picksTheTestsThatMentionTheChange() {
         repo.write("core/src/main/kotlin/a/Price.kt", "package a\n\nclass Price(val cents: Int) {\n    fun euros(): Int = cents / 100\n    fun more() = 1\n}\n")
         val plan = affected.plan(repo.toolbox.changedPaths())!!

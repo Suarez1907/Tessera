@@ -107,6 +107,28 @@ class GradlePrewarmTest {
     }
 
     @Test(timeout = 15_000)
+    fun aBuildInTheShellWaitsForThePrewarmAndOtherCommandsDoNot() {
+        val proc = FakePrewarmProcess()
+        val tools = VpsLocalTools(root = tmp.root)
+        tools.gradlePrewarm = GradlePrewarm(listOf("./gradlew"), tmp.root, startProcess = { _, _ -> proc })
+
+        assertEquals("hi", tools.runRawShell("echo hi", 10).output.trim())
+
+        val buildDone = AtomicBoolean(false)
+        val build =
+            Thread {
+                tools.runRawShell("echo ./gradlew test", 10)
+                buildDone.set(true)
+            }
+        build.start()
+        Thread.sleep(300)
+        assertFalse(buildDone.get())
+        proc.finish()
+        build.join(5_000)
+        assertTrue(buildDone.get())
+    }
+
+    @Test(timeout = 15_000)
     fun prewarmNeverFailsTheJob() {
         val prewarm =
             GradlePrewarm(listOf("./gradlew"), tmp.root, startProcess = { _, _ -> throw java.io.IOException("no gradlew") })

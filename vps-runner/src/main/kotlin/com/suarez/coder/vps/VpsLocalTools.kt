@@ -1109,14 +1109,15 @@ class VpsLocalTools(
     internal var gradlePrewarm: GradlePrewarm? = null
 
     /**
-     * E10: starts the best-effort prewarm compile. Skipped when the repo has no `gradlew`. Never throws.
+     * E10: starts the best-effort prewarm compile of [tasks]. Skipped when the repo has no `gradlew`. Never throws.
      * Returns true when a prewarm was started.
      */
-    fun startGradlePrewarm(): Boolean =
+    fun startGradlePrewarm(tasks: String = PREWARM_GRADLE_TASKS): Boolean =
         runCatching {
+            if (tasks.isBlank()) return@runCatching false
             val buildRoot = BuildRootDetector.gradleRoot(root) ?: return@runCatching false
             if (!File(buildRoot, "gradlew").isFile) return@runCatching false
-            val cmd = buildGradleCommand(PREWARM_GRADLE_TASKS, GradleCacheConfig.buildArgs(enableConfigurationCache = null))
+            val cmd = buildGradleCommand(tasks, GradleCacheConfig.buildArgs(enableConfigurationCache = null))
             gradlePrewarm = GradlePrewarm(cmd, buildRoot)
             true
         }.getOrDefault(false)
@@ -1277,6 +1278,8 @@ class VpsLocalTools(
         timeoutSec: Int = 300,
     ): CommandResult {
         val timeout = timeoutSec.coerceIn(5, 900)
+        // Two Gradle builds at once would compile everything twice.
+        if (command.contains("gradle")) gradlePrewarm?.awaitFinished()
         val raw = shellRunner.run(command, root, timeout, shellEnvironment + shellTmpEnvironment())
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         return CommandResult(raw.exitCode, redacted)
