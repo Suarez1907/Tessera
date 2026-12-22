@@ -238,6 +238,18 @@ class ModelRateBudgetSchedulerTest {
     }
 
     @Test
+    fun cacheReadsDoNotUseUpTheTokensPerMinuteOfBedrock() {
+        val ergo = binding("us.amazon.ergo-1.0").copy(provider = "bedrock")
+        // Twenty calls a minute on a 120K prompt that is almost all cached: 2.4M tokens sent, 40K counted.
+        repeat(20) { scheduler.recordUsage(ergo.provider, ergo.model, inputTokens = 120_000, outputTokens = 500, cachedTokens = 118_500) }
+        assertEquals(0L, scheduler.waitMsBeforeCall(ergo, estimatedTokens = 120_000))
+
+        val other = binding("gpt-5.4")
+        repeat(20) { scheduler.recordUsage(other.provider, other.model, inputTokens = 120_000, outputTokens = 500, cachedTokens = 118_500) }
+        assertTrue("others count the whole prompt", scheduler.waitMsBeforeCall(other, estimatedTokens = 120_000) > 0L)
+    }
+
+    @Test
     fun pacingHonorsCooldownAfter429AndIsCapped() {
         val kimi = binding("Kimi-K3.1-Pro")
         scheduler.recordFailure(kimi.provider, kimi.model, httpStatus = 429, retryAfterSec = 30)

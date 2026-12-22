@@ -1279,7 +1279,7 @@ class VpsLocalTools(
     ): CommandResult {
         val timeout = timeoutSec.coerceIn(5, 900)
         // Two Gradle builds at once would compile everything twice.
-        if (command.contains("gradle")) gradlePrewarm?.awaitFinished()
+        if (GRADLE_CALL.containsMatchIn(command)) gradlePrewarm?.awaitFinished()
         val raw = shellRunner.run(command, root, timeout, shellEnvironment + shellTmpEnvironment())
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         return CommandResult(raw.exitCode, redacted)
@@ -4639,6 +4639,9 @@ class VpsLocalTools(
             val targets = pythonVerifyTargets(changedPaths)?.takeIf { python3Available } ?: return null
             return "python3 -m pytest -q " + targets.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
         }
+
+        /** Gradle started from a shell line, not a file such as `settings.gradle`. */
+        private val GRADLE_CALL = Regex("""(?:^|[\s;&|(])(?:\S*/)?gradlew?\s+(?:-|:|[a-z])""")
 
         /** E10: the Gradle tasks the background prewarm compiles so the first real run finds warm caches. */
         const val PREWARM_GRADLE_TASKS = ":core:compileKotlin :vps-runner:compileKotlin"

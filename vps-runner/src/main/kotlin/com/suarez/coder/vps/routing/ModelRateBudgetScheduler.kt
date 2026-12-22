@@ -225,13 +225,16 @@ class ModelRateBudgetScheduler(
             primary
         }
 
+    /** [inputTokens] is the whole prompt and [cachedTokens] the part of it the provider read from its cache. */
     fun recordUsage(
         provider: String,
         model: String,
         inputTokens: Long,
         outputTokens: Long,
+        cachedTokens: Long = 0L,
     ) {
-        val total = inputTokens.coerceAtLeast(0L).saturatingAdd(outputTokens.coerceAtLeast(0L))
+        val counted = if (countsCacheReads(provider)) inputTokens else inputTokens - cachedTokens.coerceAtLeast(0L)
+        val total = counted.coerceAtLeast(0L).saturatingAdd(outputTokens.coerceAtLeast(0L))
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
@@ -241,6 +244,13 @@ class ModelRateBudgetScheduler(
             state.tokens = state.tokens.saturatingAdd(total)
         }
     }
+
+    /**
+     * Bedrock leaves cache reads out of its tokens-per-minute quota
+     * (https://docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html). Counted in full, a fast agent
+     * loop on a long cached prompt would be slowed down by a limit that does not exist.
+     */
+    private fun countsCacheReads(provider: String): Boolean = provider.trim().lowercase(Locale.ROOT) !in setOf("bedrock", "aws_bedrock")
 
     /**
      * Learns the provider's live budget from one response. The remaining counts and reset time apply to later calls

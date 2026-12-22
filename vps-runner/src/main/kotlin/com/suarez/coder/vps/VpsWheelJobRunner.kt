@@ -7522,6 +7522,7 @@ class VpsWheelJobRunner(
                             activeBinding.model,
                             parsed.response.usage.input,
                             parsed.response.usage.output,
+                            parsed.response.usage.cached,
                         )
                         rateBudgetScheduler.recordCacheObservation(
                             activeBinding.provider,
@@ -7544,7 +7545,7 @@ class VpsWheelJobRunner(
                     if (billed != null) {
                         emptyAttemptUsage += billed
                         recordFreeResponse(res.code, res.rateLimitHeaders, tokensUsed = billed.input + billed.output)
-                        rateBudgetScheduler.recordUsage(activeBinding.provider, activeBinding.model, billed.input, billed.output)
+                        rateBudgetScheduler.recordUsage(activeBinding.provider, activeBinding.model, billed.input, billed.output, billed.cached)
                     } else {
                         recordFreeResponse(res.code, res.rateLimitHeaders)
                     }

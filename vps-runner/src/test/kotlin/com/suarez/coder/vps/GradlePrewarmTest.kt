@@ -112,7 +112,7 @@ class GradlePrewarmTest {
         val tools = VpsLocalTools(root = tmp.root)
         tools.gradlePrewarm = GradlePrewarm(listOf("./gradlew"), tmp.root, startProcess = { _, _ -> proc })
 
-        assertEquals("hi", tools.runRawShell("echo hi", 10).output.trim())
+        for (harmless in listOf("echo hi", "ls; cat settings.gradle* build.gradle.kts gradle/libs.versions.toml", "cat gradlew | head -3")) tools.runRawShell(harmless, 10)
 
         val buildDone = AtomicBoolean(false)
         val build =
