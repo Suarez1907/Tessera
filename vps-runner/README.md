@@ -29,6 +29,37 @@ Permit bekleyen çağrılar watchdog'a ilerleme veya heartbeat olarak sayılmaz;
 export TESSERA_MAX_CONCURRENT_PER_MODEL=4
 ```
 
+# Çalışma döngüsü ve katmanlar
+
+Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve işi `finish` ile bitirir. Konuşma geçmişine yalnızca ekleme yapılır; böylece sağlayıcının önbelleği işler. Geçmiş ancak 150 bin token'da kısaltılır (önbellekten okuması çok ucuz modellerde 240 bin) ve son 20 mesaj olduğu gibi kalır. Geri kalan her şey bu döngünün üstünde bir katmandır. Hata veren katman o iş için kapanır, iş sürer.
+
+| Katman | Ne yapar | Ek maliyet |
+|---|---|---|
+| `map` | Görevde geçen adların koddaki yerini ilk mesajda gösterir. | yok |
+| `start` | 8–12 yanıt boyunca hiç düzenleme yapılmazsa görevde yazıp kodda henüz olmayanları sayar. | yok |
+| `batch` | Tek çağrılı yanıtlar art arda gelirse birkaç çağrıyı bir arada ister. | yok |
+| `loop` | Aynı çağrı ya da aynı hata yinelenince uyarır. | yok |
+| `stuck` | Aynı hata üç farklı düzenlemeden sağ çıkarsa başka bir neden aramasını ister. | yok |
+| `wrapup` | İlk yeşil testte görevi ve açık kalanları yeniden gösterir. | yok |
+| `landing` | Bütçenin ya da turların %65'i ve %88'i dolunca haber verir. | yok |
+| `contract` | `finish` sırasında görevde açıkça yazan dosya, bildirim ve beklentileri kodla karşılaştırır. | yok |
+| `verify` | `finish` sırasında değişen türleri anan testleri koşar. | derleme süresi |
+| `suite` | Modelin istediği bütün Android test takımını önce aynı testlere indirir. | yok |
+| `checkpoint` | Sınıra takılan işin kodu derlenmiyorsa testten geçen son hâle döner. | yok |
+| `tests_first` | Görev bir hatayı anlatıyorsa önce başarısız bir test ister. | birkaç çağrı; yalnız ucuz modellerde |
+| `think` | Modeli yüksek düşünme düzeyiyle çalıştırır. | daha uzun yanıtlar; yalnız ucuz modellerde |
+| `think_cap` | 20 bin karakteri aşan düşünmeyi keser ve modeli işe döndürür. | yok |
+| `review` | Bitmeden önce değişikliği bir kez inceletir. | bir çağrı; ölçülen 20 işte hiçbir şey bulmadığı için kapalı |
+| `swarm` | Büyük görevi kendiliğinden kollara böler. | kol başına bir konuşma; kapalı. Uygulamadaki paralel sürü ayarı bundan bağımsız çalışır. |
+
+Bir katmanı runner'ın tümünde açıp kapatmak için `TESSERA_CORE_<KATMAN>` değişkeni (`0` ya da `1`), tek bir işte `harnessFlags` alanı kullanılır: `{"TESSERA_CORE_MAP": false}`. Evrim `map`, `start`, `batch`, `wrapup`, `tests_first` ve `review` katmanlarını tekrar koşularında açıp kapatarak ölçer.
+
+| Değişken | Anlamı |
+|---|---|
+| `TESSERA_CORE_HARNESS` | `1`: döngü adı vermeyen işler bu döngüde koşar. `0`: eski çark döngüsünde koşar. Tek bir iş kendi döngüsünü `harness` alanıyla seçer (`core`, `wheel`, `minimal`). |
+| `TESSERA_EVAL_NETWORK` | `1`: değerlendirme işlerinde (`evalOnly`) ajanın komutları tüm ağa çıkabilir. Varsayılanda yalnızca paket depolarına çıkarlar, çünkü herkese açık bir depoda yanıt GitHub'dan indirilebilir. |
+| `VPS_RUNNER_DATA_DIR`, `VPS_RUNNER_WORKTREES_DIR` | İş geçmişi ve çalışma kopyalarının klasörleri. Aynı makinedeki ikinci bir runner ikisini de ayrı almalıdır. |
+
 # Godot projeleri
 
 Repoda Gradle sarmalayıcısı yoksa ve bir `project.godot` varsa (kökte ya da iki klasör derinliğe kadar), runner Godot kontrollerini yerelde çalıştırır:
