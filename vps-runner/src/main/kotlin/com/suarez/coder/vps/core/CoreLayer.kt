@@ -16,6 +16,9 @@ internal interface CoreLayer {
     val id: String
     val cost: LayerCost
 
+    /** False for a layer that has yet to show in measurements that it is worth its cost. Its switch still turns it on. */
+    val onByDefault: Boolean get() = true
+
     /** Text for the fixed system message. Read once, before the first call; it must not depend on time or on the job id. */
     fun systemNote(): String = ""
 

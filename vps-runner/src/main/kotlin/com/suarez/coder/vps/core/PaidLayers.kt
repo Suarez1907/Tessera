@@ -62,6 +62,9 @@ internal class ReviewLayer(
 ) : CoreLayer {
     override val id = "review"
     override val cost = LayerCost.PAID
+
+    /** Eight reviews with three models cost 6 to 15% of a job each and found nothing, also in a job that failed its hidden tests. */
+    override val onByDefault = false
     private var done = false
 
     override suspend fun onFinish(

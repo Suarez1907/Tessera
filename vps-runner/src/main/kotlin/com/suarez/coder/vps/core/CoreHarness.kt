@@ -45,7 +45,7 @@ internal class CoreHarness(
             if (!setup.reviewedLater) add(ReviewLayer(toolbox, host, ::diffOf))
             add(StuckLayer())
             add(CheckpointLayer(toolbox, affected, host))
-        }.filter { setup.switches.isOn(it.id, it.cost) }
+        }.filter { setup.switches.isOn(it.id, it.cost, it.onByDefault) }
 
     private val loop = CoreLoop(toolbox, layers, setup.limits, host)
 

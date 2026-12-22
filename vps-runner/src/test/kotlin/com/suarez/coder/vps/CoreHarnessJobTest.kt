@@ -198,6 +198,7 @@ class CoreHarnessJobTest {
         readOnly: Boolean = false,
         swarm: Boolean = false,
         prompt: String = "hello() must return \"hello world\".",
+        flags: Map<String, Boolean> = emptyMap(),
     ) = VpsJobSpec(
         repo = "Suarez1907/Tessera",
         baseBranch = "main",
@@ -216,6 +217,7 @@ class CoreHarnessJobTest {
         parallelSwarmEnabled = swarm,
         evalVerifyCommand = if (evalOnly) "./gradlew test" else "",
         harness = "core",
+        harnessFlags = flags,
     )
 
     private fun run(
@@ -257,7 +259,6 @@ class CoreHarnessJobTest {
         )
         reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "./gradlew test 2>&1 | tail -5"))
         reply(call("finish", "summary" to "hello() now greets the world."))
-        reply(text = NOTHING_MISSING)
 
         val job = run(spec(evalOnly = true))
 
@@ -274,7 +275,7 @@ class CoreHarnessJobTest {
         // The failing run was behind a pipe. The model still saw that it failed.
         assertTrue(messages(requests[1]).last().contains("exit=1"))
         // Every request of the conversation repeats the one before it word for word, so the provider's cache holds.
-        assertEquals(4, requests.size)
+        assertEquals(3, requests.size)
         for (i in 1 until 3) {
             val before = messages(requests[i - 1])
             assertEquals(before, messages(requests[i]).take(before.size))
@@ -296,7 +297,6 @@ class CoreHarnessJobTest {
         val endless = JSONObject().put(STREAM, "data: $chunk\n\n".repeat(100))
         repeat(3) { replies += { endless } }
         reply(edit("\"hello\"", "\"hello world\""), call("finish", "summary" to "hello() now greets the world."))
-        reply(text = NOTHING_MISSING)
 
         val job = run(spec(evalOnly = true))
 
@@ -314,16 +314,15 @@ class CoreHarnessJobTest {
     fun anOrdinaryJobEndsInADraftPrAndAWrongFinishIsSentBackFirst() {
         reply(edit("\"hello\"", "\"hello moon\""), call("finish", "summary" to "done"))
         reply(edit("\"hello moon\"", "\"hello world\""), call("finish", "summary" to "hello() now greets the world."))
-        reply(text = NOTHING_MISSING)
 
         val job = run(spec())
 
         assertEquals(job.trace(), "completed", job.status)
-        assertEquals(3, requests.size)
+        assertEquals(2, requests.size)
         assertTrue(messages(requests[1]).last(), messages(requests[1]).last().contains("greets() FAILED"))
         assertTrue(pushed("src/main/kotlin/demo/Hello.kt").orEmpty().contains("hello world"))
         assertEquals("https://github.com/Suarez1907/Tessera/pull/9", JSONObject(job.events.last().data).getString("prUrl"))
-        assertEquals(listOf("landing", "loop", "batch", "contract", "verify", "tests_first", "review", "stuck", "checkpoint"), layersOf(job))
+        assertEquals(listOf("landing", "loop", "batch", "contract", "verify", "tests_first", "stuck", "checkpoint"), layersOf(job))
         val builds = File(workspaces, "gradle.log").readLines()
         assertTrue("the finish ran only the test that covers the change: $builds", ":test --tests *.HelloTest" in builds)
     }
@@ -351,7 +350,7 @@ class CoreHarnessJobTest {
         reply(edit("\"hello\"", "\"hello world\""), call("finish", "summary" to "done"))
         // The review gets an error from the server: no reply is left for it.
 
-        val job = run(spec(evalOnly = true))
+        val job = run(spec(evalOnly = true, flags = mapOf("TESSERA_CORE_REVIEW" to true)))
 
         assertEquals(job.trace(), "completed", job.status)
         assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
@@ -371,7 +370,6 @@ class CoreHarnessJobTest {
                 "PARALEL SWARM DAG" in messages[0] -> response(text = split)
                 "[PARALEL SWARM ALT GÖREVİ a]" in task && messages.size == 2 -> response(edit("\"hello\"", "\"hello world\""), edit("\"bye\"", "\"mine now\"", "Bye"))
                 "[PARALEL SWARM ALT GÖREVİ b]" in task && messages.size == 2 -> response(edit("\"bye\"", "\"goodbye\"", "Bye"))
-                "TASK\\n" in task && "DIFF\\n" in task -> response(text = NOTHING_MISSING)
                 else -> response(call("finish", "summary" to "done"))
             }
         }
@@ -419,9 +417,6 @@ class CoreHarnessJobTest {
         job.payloads("harness_mode").first().getJSONArray("layers").let { l -> (0 until l.length()).map { l.getString(it) } }
 
     private companion object {
-        /** What the reviewing model says when the change meets every requirement. */
-        const val NOTHING_MISSING = "[]"
-
         /** A scripted reply with this key is sent as an event stream, exactly as it stands. */
         const val STREAM = "stream"
     }
