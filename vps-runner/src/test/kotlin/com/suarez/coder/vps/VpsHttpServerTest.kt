@@ -231,6 +231,43 @@ class VpsHttpServerTest {
     }
 
     @Test
+    fun theReplyIsShownWhileItGrowsToClientsThatAskForIt() {
+        val watched = CountDownLatch(1)
+        val engine = object : VpsJobEngine {
+            override suspend fun run(ctx: VpsJobContext) {
+                ctx.emit("progress", JSONObject().put("message", "adım-1"))
+                watched.await(5, TimeUnit.SECONDS)
+                val reply = com.suarez.coder.vps.llm.OpenAiStreamAccumulator()
+                ctx.live.begin()
+                for (word in listOf("Mer", "haba")) {
+                    delay(150)
+                    reply.add(JSONObject("""{"choices":[{"delta":{"content":"$word"}}]}"""))
+                    ctx.live.update(reply)
+                }
+                delay(150)
+                ctx.complete("completed", JSONObject().put("summary", "bitti"))
+            }
+        }
+        val s = start(engine)
+        val jobId = JSONObject(post(s, "/v2/jobs", jobBody()).second).getString("jobId")
+        val answers =
+            listOf("?live=1", "").map {
+                client.newCall(Request.Builder().url(url(s, "/v2/jobs/$jobId/events$it")).header("Authorization", "Bearer sekret").build()).execute()
+            }
+        watched.countDown()
+        val (live, plain) = answers.map { answer -> answer.use { it.body!!.string() } }
+
+        val pieces = Regex("event: live\ndata: (.*)\n").findAll(live).map { JSONObject(it.groupValues[1]) }.toList()
+        val text = pieces.fold("") { shown, piece -> shown.take(piece.getInt("offset")) + piece.getString("text") }
+        assertEquals(live, "Merhaba", text)
+        assertEquals(listOf(0, 0, 3), pieces.map { it.getInt("offset") })
+        assertTrue(live, live.trimEnd().lines().last().contains("bitti"))
+        assertFalse(plain, plain.contains("event: live"))
+        assertTrue(plain, plain.contains("event: completed"))
+        assertFalse("a live piece is no stored event", get(s, "/v2/jobs/$jobId/events").second.contains("Merhaba"))
+    }
+
+    @Test
     fun pause_resume_cancel_kontrolu() {
         val ticks = AtomicInteger(0)
         val engine = object : VpsJobEngine {

@@ -198,6 +198,26 @@ class ChatJobTest : CoreJobTestBase() {
     }
 
     @Test
+    fun theAnswerCanBeWatchedWhileItIsWritten() {
+        val stream =
+            listOf(
+                """data: {"choices":[{"delta":{"role":"assistant","content":"Mer"}}]}""",
+                """data: {"choices":[{"delta":{"content":"haba!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":5}}""",
+                "data: [DONE]",
+            ).joinToString("\n\n", postfix = "\n\n")
+        replies += { JSONObject().put(STREAM, stream) }
+
+        lateinit var running: VpsJobRegistry.Job
+        val job = say("merhaba") { running = it }
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals("Merhaba!", job.end().getString("answer"))
+        val shown = running.live.newsFor(LiveReply.Seen())!!
+        assertEquals(1, shown.getInt("call"))
+        assertTrue(shown.toString(), "Merhaba!".startsWith(shown.getString("text")))
+    }
+
+    @Test
     fun aSecretInTheChatIsNotStored() {
         val secret = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
         reply(text = "Bunu bir yere yazma.")

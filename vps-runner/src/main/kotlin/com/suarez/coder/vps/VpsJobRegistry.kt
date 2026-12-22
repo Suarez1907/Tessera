@@ -89,6 +89,9 @@ class VpsJobRegistry(
         internal var pauseStartedNanos = 0L
         internal var scheduler: VpsJobScheduler? = null
 
+        /** What the model is writing right now. */
+        val live = LiveReply(monitor, { VpsOutputRedactor.text(it, secrets()) })
+
         /** Messages the user sent while the job runs; the worker reads them at the start of its next turn. */
         val inbox = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
@@ -732,6 +735,7 @@ class VpsJobContext(
     val jobId: String get() = job.id
     val spec: VpsJobSpec get() = job.spec
     val isCancelled: Boolean get() = job.cancelled.get()
+    internal val live: LiveReply get() = job.live
 
     fun emit(type: String, payload: JSONObject = JSONObject()) {
         job.emit(type, payload)

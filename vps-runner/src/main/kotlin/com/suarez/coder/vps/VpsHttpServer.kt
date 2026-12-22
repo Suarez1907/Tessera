@@ -1762,6 +1762,8 @@ class VpsHttpServer(
             return
         }
         var lastId = lastIdHeader
+        // The reply as it is being written is for clients that ask for it; older ones show every event they do not know.
+        val seen = if (query["live"] == "1") LiveReply.Seen() else null
         exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
         exchange.responseHeaders.add("Cache-Control", "no-cache")
         exchange.responseHeaders.add("Connection", "keep-alive")
@@ -1771,16 +1773,19 @@ class VpsHttpServer(
         try {
             while (true) {
                 val batch: List<VpsJobRegistry.StoredEvent>
+                val live: JSONObject?
                 synchronized(job.monitor) {
                     // Tek bekleme: keepalive periyodunda uyanıp boş tura düşer (yorum satırı gönderilir).
-                    if (job.events.none { it.id > lastId } && !job.terminal) {
+                    if (job.events.none { it.id > lastId } && !job.terminal && seen?.let(job.live::hasNewsFor) != true) {
                         job.monitor.wait(keepAliveMs)
                     }
                     batch = job.events.filter { it.id > lastId }
+                    live = seen?.let(job.live::newsFor)
                 }
                 if (batch.isEmpty()) {
                     if (job.terminal) break
-                    out.write(": keepalive\n\n")
+                    // Without an id: a client that comes back asks for the events after the last real one.
+                    out.write(if (live == null) ": keepalive\n\n" else "event: live\ndata: $live\n\n")
                     out.flush()
                     continue
                 }
@@ -1788,6 +1793,7 @@ class VpsHttpServer(
                     out.write("id: ${evt.id}\nevent: ${evt.type}\ndata: ${evt.data}\n\n")
                     lastId = evt.id
                 }
+                if (batch.none { it.terminal } && live != null) out.write("event: live\ndata: $live\n\n")
                 out.flush()
                 if (batch.any { it.terminal }) break
             }

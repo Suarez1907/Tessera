@@ -5000,6 +5000,7 @@ class VpsWheelJobRunner(
                             repairToolArgs = true,
                             maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
                             streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
+                            live = ctx.live.takeIf { branch == null && toolDefinitions != null },
                         )
                     }
                 cutThoughts = if (resp.truncated && resp.text.isBlank() && resp.toolCalls.isEmpty()) cutThoughts + 1 else 0
@@ -6971,6 +6972,8 @@ class VpsWheelJobRunner(
         /** Output cap of this call; null means the cap of the binding's role. */
         maxOutputTokens: Int? = null,
         streamLimits: OpenAiSseReader.Limits = OpenAiSseReader.Limits(),
+        /** Shows the reply while it is being written. */
+        live: LiveReply? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
@@ -7393,8 +7396,9 @@ class VpsWheelJobRunner(
                                 maxRetries = 0,
                             ) { _, freshSocket, heartbeat ->
                                 val client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient)
+                                live?.begin()
                                 if (body.optBoolean("stream")) {
-                                    OpenAiSseReader.read(currentRequest, client, streamLimits, heartbeat)
+                                    OpenAiSseReader.read(currentRequest, client, streamLimits, { live?.update(it) }, heartbeat)
                                 } else {
                                     Http.executeWithRetry(
                                         request = currentRequest,

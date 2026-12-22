@@ -39,12 +39,14 @@ object OpenAiSseReader {
         request: Request,
         client: OkHttpClient,
         limits: Limits = Limits(),
+        /** Sees the reply after each piece of it. */
+        onPiece: (OpenAiStreamAccumulator) -> Unit = {},
         onActivity: () -> Unit = {},
     ): Http.Result =
         coroutineScope {
             val call = client.newCall(request)
             // Reading blocks its thread, so only closing the connection ends it. The error that causes is nobody's failure.
-            val answer = async(Dispatchers.IO) { runCatching { call.execute().use { result(it, limits, onActivity) } } }
+            val answer = async(Dispatchers.IO) { runCatching { call.execute().use { result(it, limits, onPiece, onActivity) } } }
             try {
                 answer.await().getOrThrow()
             } catch (e: CancellationException) {
@@ -56,11 +58,12 @@ object OpenAiSseReader {
     private fun result(
         resp: Response,
         limits: Limits,
+        onPiece: (OpenAiStreamAccumulator) -> Unit,
         onActivity: () -> Unit,
     ): Http.Result {
         val contentType = resp.header("Content-Type")
         val isSse = contentType?.contains("text/event-stream", ignoreCase = true) == true
-        val (code, body) = if (resp.code in 200..299 && isSse) readSse(resp.code, resp.body?.source(), limits, onActivity) else resp.code to readWhole(resp.body?.source())
+        val (code, body) = if (resp.code in 200..299 && isSse) readSse(resp.code, resp.body?.source(), limits, onPiece, onActivity) else resp.code to readWhole(resp.body?.source())
         return Http.Result(
             code = code,
             body = body,
@@ -78,6 +81,7 @@ object OpenAiSseReader {
         code: Int,
         source: BufferedSource?,
         limits: Limits,
+        onPiece: (OpenAiStreamAccumulator) -> Unit,
         onActivity: () -> Unit,
     ): Pair<Int, String> {
         val acc = OpenAiStreamAccumulator()
@@ -98,6 +102,7 @@ object OpenAiSseReader {
             val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
             chunk.opt("error")?.takeIf { it is JSONObject || it is String }?.let { return statusOf(it) to payload }
             acc.add(chunk)
+            onPiece(acc)
             if (acc.thinkingChars > limits.maxThinkingChars) {
                 acc.cutOff()
                 break
