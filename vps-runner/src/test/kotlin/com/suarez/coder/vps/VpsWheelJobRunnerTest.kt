@@ -1656,7 +1656,7 @@ class VpsWheelJobRunnerTest {
         )
         // Biçimden bağımsız regresyon koruması: reasoning_effort normalizer'dan geçer, thinking_level gönderilmez.
         assertTrue(
-            src.contains("GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue)") &&
+            src.contains("GeminiClient.normalizeGemini4ThinkingLevel(binding.model, effort)") &&
                 src.contains("\"reasoning_effort\""),
         )
         assertFalse(src.contains("body.put(\"thinking_level\""))
