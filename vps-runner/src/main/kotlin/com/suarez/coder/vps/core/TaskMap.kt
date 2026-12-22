@@ -5,7 +5,8 @@ import java.io.File
 /**
  * Where the names of a task stand in the code. One pass over the repository's files finds the lines that declare them
  * and the files that use them, so the model opens the right lines at once instead of spending its first replies on a
- * search per name. It only repeats what the code says, and it costs no model call.
+ * search per name. Texts in quotes, such as the label of a button, are looked up too. It only repeats what the code
+ * says, and it costs no model call.
  */
 internal class TaskMap(
     private val root: File,
@@ -27,8 +28,9 @@ internal class TaskMap(
         val contract = TaskContract.extract(task)
         val asked = contract.declarations.mapTo(LinkedHashSet()) { it.name }
         val names = namesIn(task, asked)
-        val listed = if (names.isEmpty()) emptyList() else files()
-        if (listed.size <= MAX_SCANNED_FILES) Scan(names).let { scan -> listed.forEach { path -> runCatching { scan.read(path) } } }
+        val texts = textsIn(task).filter { it !in names }.associateWith { LinkedHashMap<String, MutableList<Int>>() }
+        val listed = if (names.isEmpty() && texts.isEmpty()) emptyList() else files()
+        if (listed.size <= MAX_SCANNED_FILES) Scan(names, texts).let { scan -> listed.forEach { path -> runCatching { scan.read(path) } } }
 
         val places = LinkedHashMap<String, MutableList<Pair<Name, Int>>>()
         contract.files.filter { File(root, it).isFile }.forEach { places[it] = ArrayList() }
@@ -47,10 +49,13 @@ internal class TaskMap(
             names.values
                 .filter { it.spelledOut && it.declared.isEmpty() && it.used.isEmpty() && it.text !in byFileName && (it.text in asked || it.text[0].isUpperCase()) && !it.text.endsWith("Test") }
                 .map { it.text }
-        if (blocks.isEmpty() && newFiles.isEmpty()) return ""
+        // A text that stands everywhere points nowhere.
+        val quoted = texts.filterValues { it.size in 1..MAX_USERS }.map { (text, places) -> "\"$text\" ${usedIn(places).replaceFirst("used in", "stands in")}" }
+        if (blocks.isEmpty() && newFiles.isEmpty() && quoted.isEmpty()) return ""
         return buildString {
             append(HEADER)
             for (block in blocks) if (length + block.length <= MAX_CHARS) append("\n\n").append(block)
+            if (quoted.isNotEmpty()) append("\n\n").append(quoted.joinToString("\n"))
             append('\n')
             if (newFiles.isNotEmpty()) append("\nFiles the task names that do not exist yet: ${newFiles.joinToString(", ")}")
             if (unknown.isNotEmpty() && listed.size <= MAX_SCANNED_FILES) append("\nNames of the task that are nowhere in the code yet: ${unknown.take(MAX_UNKNOWN).joinToString(", ")}")
@@ -69,18 +74,50 @@ internal class TaskMap(
         return (spelled.map { Name(it, true) } + parts.map { Name(it, false) }).distinctBy { it.text }.take(MAX_NAMES).associateBy { it.text }
     }
 
-    /** Finds the lines with one of [names]. */
+    /** What the prose of [task] puts into quotes. */
+    private fun textsIn(task: String): List<String> =
+        QUOTED_TEXT.findAll(task.replace(CODE_BLOCK, "")).map { it.groupValues[1].trim() }.filter { it.length in TEXT_LENGTH }.distinct().take(MAX_TEXTS).toList()
+
+    /** Finds the lines with one of [names] or [texts]. */
     private inner class Scan(
         private val names: Map<String, Name>,
+        /** The places of each text, line numbers by file. */
+        private val texts: Map<String, MutableMap<String, MutableList<Int>>>,
     ) {
         /** For a first letter the lengths of the names that start with it, one bit each. Most words are ruled out by that. */
         private val lengths = LongArray(ASCII).also { bits -> names.keys.forEach { bits[it[0].code] = bits[it[0].code] or (1L shl it.length) } }
 
         fun read(path: String) {
-            if (!SourceOutline.isCode(path)) return
+            val isCode = SourceOutline.isCode(path)
+            if (!isCode && (texts.isEmpty() || path.substringAfterLast('.') !in TEXT_FILES)) return
             val file = File(root, path)
             if (file.length() > MAX_FILE_BYTES) return
             val text = file.readText()
+            texts.forEach { (quoted, places) -> linesWith(quoted, text).takeIf { it.isNotEmpty() }?.let { places[path] = it } }
+            if (isCode) readNames(path, text)
+        }
+
+        private fun linesWith(
+            quoted: String,
+            text: String,
+        ): MutableList<Int> {
+            val lines = ArrayList<Int>()
+            var line = 1
+            var counted = 0
+            var at = text.indexOf(quoted)
+            while (at >= 0 && lines.size < MAX_LINES_PER_FILE) {
+                for (i in counted until at) if (text[i] == '\n') line++
+                counted = at
+                if (lines.lastOrNull() != line) lines += line
+                at = text.indexOf(quoted, at + quoted.length)
+            }
+            return lines
+        }
+
+        private fun readNames(
+            path: String,
+            text: String,
+        ) {
             var line = 1
             var i = 0
             while (i < text.length) {
@@ -178,6 +215,11 @@ internal class TaskMap(
         private const val MAX_SCANNED_FILES = 20_000
         private const val MAX_FILE_BYTES = 2_000_000L
         private const val ASCII = 128
+        private const val MAX_TEXTS = 12
+        private val TEXT_LENGTH = 4..80
+        private val TEXT_FILES = setOf("xml", "json", "yml", "yaml", "md", "html", "properties", "toml", "txt")
+        private val CODE_BLOCK = Regex("""(?s)```.*?```""")
+        private val QUOTED_TEXT = Regex("""["“„«]([^"“”„«»\n]+)["”“»]""")
         private val NAME_LENGTH = 4..60
         private val WORD = Regex("""[A-Za-z_]\w*""")
         private val QUOTED = Regex("""`([^`\n]+)`""")

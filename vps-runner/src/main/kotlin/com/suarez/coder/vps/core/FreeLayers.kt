@@ -267,10 +267,13 @@ internal class LandingLayer(
 
 /**
  * Speaks up when reply after reply only reads. On a task with many parts a model likes to read for all of them before it
- * changes anything, and then the money runs out, or the long history is shortened, before the first edit. It never stops
- * the job and never forbids a read.
+ * changes anything, and then the money runs out, or the long history is shortened, before the first edit. It names what
+ * the task spells out as the place to start. It never stops the job and never forbids a read.
  */
-internal class StartLayer : CoreLayer {
+internal class StartLayer(
+    private val contract: TaskContract,
+    private val root: File,
+) : CoreLayer {
     override val id = "start"
     override val cost = LayerCost.FREE
     private var editSeq = 0
@@ -290,11 +293,18 @@ internal class StartLayer : CoreLayer {
         noteAt = reading + NEXT_NOTE
         notes++
         session.advisedAtTurn = session.turns
-        return "You have looked around for $reading replies without changing a file. Take the part you know enough about, first of all the one the task's tests check: " +
-            "make its edits in your next reply and test them. Read for the other parts when you get to them."
+        val open = contract.notYetThere(root)
+        val start =
+            if (open.isEmpty()) {
+                "Take the part you know enough about, first of all the one the task's tests check: make its edits in your next reply and test them."
+            } else {
+                "The task spells out ${open.take(MAX_NAMED).joinToString(", ")}, and that is not in the code yet. Write it in your next reply, together with the code that uses it, and test it."
+            }
+        return "You have looked around for $reading replies without changing a file. $start Read for the other parts when you get to them."
     }
 
     companion object {
+        private const val MAX_NAMED = 3
         private const val FIRST_NOTE = 12
         private const val NEXT_NOTE = 8
         private const val MAX_NOTES = 5

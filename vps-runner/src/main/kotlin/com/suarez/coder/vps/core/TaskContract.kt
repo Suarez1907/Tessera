@@ -75,6 +75,14 @@ internal data class TaskContract(
         fun squeeze(code: String): String = code.replace(Regex("""\s+"""), "").replace(",)", ")")
     }
 
+    /** Files and declarations the task spells out that are not in [root] yet. */
+    fun notYetThere(root: File): List<String> {
+        val missing = files.filterNot { File(root, it).exists() }
+        val absent =
+            declarations.filter { d -> d.file !in missing && File(root, d.file.orEmpty()).let { it.isFile && SourceOutline.find(it.path, it.readLines(), d.name).isEmpty() } }
+        return missing + absent.map { "${it.name} in ${it.file}" }
+    }
+
     /** What is still missing in [root]. [changed] are the files the job touched. */
     fun gaps(
         root: File,

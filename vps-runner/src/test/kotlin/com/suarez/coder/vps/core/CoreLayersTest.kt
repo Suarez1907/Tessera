@@ -275,7 +275,7 @@ class CoreLayersTest {
     @Test
     fun startSpeaksWhenTheModelOnlyReads() =
         runBlocking {
-            val layer = StartLayer()
+            val layer = StartLayer(TaskContract.extract("Fix it."), repo.root)
             val session = repo.session()
 
             suspend fun read(turns: Int): List<Int> =
@@ -288,6 +288,17 @@ class CoreLayersTest {
             assertEquals("the count starts again after an edit", listOf(26 + 12), read(14))
             session.work.recordCheck(CheckRun("./gradlew test", BuildCommands.Kind.TEST, true, session.work.editSeq, emptyList()))
             assertEquals("tested work is not a reason to start", emptyList<Int>(), read(20))
+        }
+
+    @Test
+    fun startNamesWhatTheTaskSpellsOut() =
+        runBlocking {
+            val task = "Do it.\n```kotlin\n// core/src/main/kotlin/a/Price.kt\nfun discounted(price: Int): Int\n// core/src/main/kotlin/a/Tax.kt\nclass Tax\n```"
+            val layer = StartLayer(TaskContract.extract(task), repo.root)
+            val session = repo.session()
+            session.turns = 12
+            val note = layer.afterTurn(session)
+            assertTrue(note, note.contains("The task spells out core/src/main/kotlin/a/Tax.kt, discounted in core/src/main/kotlin/a/Price.kt, and that is not in the code yet."))
         }
 
     @Test

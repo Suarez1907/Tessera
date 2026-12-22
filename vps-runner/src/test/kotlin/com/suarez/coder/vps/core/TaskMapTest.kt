@@ -112,6 +112,18 @@ class TaskMapTest {
     }
 
     @Test
+    fun textsInQuotesAreFoundAnywhereInTheRepository() {
+        repo.write("app/src/main/res/values/strings.xml", "<resources>\n    <string name=\"up\">Yükseltme modeli</string>\n</resources>\n")
+        repo.write("app/src/main/kotlin/a/Settings.kt", "package a\n\n// Yükseltme modeli\nval label = \"Yükseltme modeli\"\n")
+        for (n in 1..13) repo.write("docs/$n.md", "Read the manual.\n")
+        val task = "\"Yükseltme modeli\" ayarı virgülle birden çok model alıyor. “Read the manual” kalır, \"yeni metin\" eklenir."
+        assertEquals(
+            TaskMap.HEADER + "\n\n\"Yükseltme modeli\" stands in app/src/main/kotlin/a/Settings.kt:3,4, app/src/main/res/values/strings.xml:2",
+            map(task),
+        )
+    }
+
+    @Test
     fun aTaskWithoutNamesFromTheCodeGetsNoMap() {
         assertEquals("", map("Make the total show two decimals."))
         assertEquals("", map("Use the BigDecimal type and `toString`."))

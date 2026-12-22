@@ -38,11 +38,11 @@ internal class CoreHarness(
         buildList {
             add(LandingLayer(setup.limits) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host))
-            if (!setup.readOnly) add(StartLayer())
+            val contract = TaskContract.extract(setup.task)
+            if (!setup.readOnly) add(StartLayer(contract, worktreeRoot))
             add(BatchLayer())
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
-            val contract = TaskContract.extract(setup.task)
             add(SuiteLayer(setup.task, toolbox, affected, host))
             add(WrapUpLayer(contract, worktreeRoot, toolbox))
             add(ContractLayer(contract, worktreeRoot, toolbox))
