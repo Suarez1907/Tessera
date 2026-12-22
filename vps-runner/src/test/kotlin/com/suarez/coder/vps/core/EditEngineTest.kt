@@ -31,8 +31,10 @@ class EditEngineTest {
 
     @Test
     fun ignoresCopiedLineNumbers() {
-        val out = applied("    4 |     fun two(): Int {\n    5 |         return 2", "    4 |     fun two(): Int {\n    5 |         return 22")
+        val out = applied("4|    fun two(): Int {\n5|        return 2", "4|    fun two(): Int {\n5|        return 22")
         assertTrue(out.content, out.content.contains("    fun two(): Int {\n        return 22\n    }"))
+        val padded = applied("    4 |     fun two(): Int {\n    5 |         return 2", "    4 |     fun two(): Int {\n    5 |         return 22")
+        assertEquals(out.content, padded.content)
     }
 
     @Test
@@ -52,8 +54,8 @@ class EditEngineTest {
     @Test
     fun aMissShowsTheClosestLines() {
         val reason = rejected("    fun two(): Int {\n        return 5\n    }", "x")
-        assertTrue(reason, reason.contains("4 |     fun two(): Int {"))
-        assertTrue(reason, reason.contains("5 |         return 2"))
+        assertTrue(reason, reason.contains("4|    fun two(): Int {"))
+        assertTrue(reason, reason.contains("5|        return 2"))
     }
 
     @Test

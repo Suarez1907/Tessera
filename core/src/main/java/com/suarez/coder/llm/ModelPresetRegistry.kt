@@ -3,7 +3,7 @@ package com.suarez.coder.llm
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Eleven major LLM families supported across Gemini, DeepSeek and OpenRouter. */
+/** Twelve major LLM families supported across Gemini, DeepSeek, Bedrock and OpenRouter. */
 enum class ModelFamily(val label: String) {
     ANTHROPIC("Anthropic Claude"),
     OPENAI("OpenAI GPT / o-Serisi"),
@@ -16,6 +16,7 @@ enum class ModelFamily(val label: String) {
     MOONSHOT_KIMI("Moonshot Kimi"),
     MISTRAL("Mistral Devstral / Codestral"),
     META_LLAMA_NEMOTRON("Meta Llama & NVIDIA Nemotron"),
+    AMAZON("Amazon Ergo"),
 }
 
 /** Provider-specific reasoning control contract. */
@@ -1337,6 +1338,32 @@ object ModelPresetRegistry {
             supportsStrictJson = true,
             editFormat = EditFormatPreference.SEARCH_REPLACE,
             watchdogProseLimit = 1_100,
+        ),
+        // AWS model card, read on 2026-12-22. Ergo always reasons at one fixed effort and part of the output limit goes to
+        // that, so AWS asks for a limit of at least 8,192 tokens; below it answers come back empty.
+        ModelPreset(
+            id = "amazon.ergo-1.0",
+            displayName = "Amazon Ergo 1.0",
+            family = ModelFamily.AMAZON,
+            aliases = listOf("ergo-1.0"),
+            contextWindow = 1_048_568,
+            maxOutputTokens = 131_072,
+            defaultArchitectMaxOut = 16_384,
+            defaultEditorMaxOut = 16_384,
+            editorTemperature = null,
+            architectTemperature = null,
+            topP = null,
+            supportsTemperature = false,
+            supportsTopP = false,
+            thinkingMode = ThinkingMode.NONE,
+            defaultArchitectThinking = null,
+            defaultEditorThinking = null,
+            reasoningMaxTokens = null,
+            cacheStrategy = CacheStrategy.IMPLICIT,
+            supportsParallelToolCalls = true,
+            supportsStrictJson = true,
+            editFormat = EditFormatPreference.SEARCH_REPLACE,
+            watchdogProseLimit = 1_200,
         ),
     )
 

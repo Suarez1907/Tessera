@@ -152,7 +152,7 @@ internal class CoreToolbox(
     ): String {
         val sb = StringBuilder("FILE $path (lines $from-$to of ${lines.size})\n")
         for (i in from..to) {
-            val text = "%5d | %s\n".format(i, lines[i - 1])
+            val text = "$i|${lines[i - 1]}\n"
             if (sb.length + text.length > MAX_READ_CHARS) {
                 sb.append("... [stopped here; pass start_line=$i to go on]")
                 return sb.toString()
@@ -198,11 +198,27 @@ internal class CoreToolbox(
             val files = if (loose.exitCode == 0) loose.output.trim().lines().take(8) else emptyList()
             return "NO MATCHES for '$pattern'." + if (files.isEmpty()) "" else " Ignoring case it matches in: ${files.joinToString(", ")}"
         }
-        if (out.length <= MAX_SEARCH_CHARS) return note + out
+        return note + if (out.length <= MAX_SEARCH_CHARS) out else shortened(out)
+    }
+
+    /**
+     * A search result that is too long, cut so that as many files as possible still show their first matches. The cut is
+     * named per file, because "somewhere there is more" makes a model search again blindly.
+     */
+    private fun shortened(out: String): String {
+        val files = out.split("\n\n").map { it.lines() }
+        for (perFile in listOf(20, 10, 5, 3)) {
+            val text =
+                files.joinToString("\n\n") { lines ->
+                    val left = lines.size - 1 - perFile
+                    if (left <= 0) lines.joinToString("\n") else lines.take(perFile + 1).joinToString("\n") + "\n... [$left more lines in this file]"
+                }
+            if (files.size > 1 && text.length <= MAX_SEARCH_CHARS) return "$text\n\n[shortened; narrow the pattern, path or glob to see everything]"
+        }
         val shown = out.take(MAX_SEARCH_CHARS).substringBeforeLast('\n')
-        val rest = out.substring(shown.length).lines().mapNotNull { MATCH_FILE.find(it)?.groupValues?.get(1) }.groupingBy { it }.eachCount()
-        val summary = rest.entries.sortedByDescending { it.value }.take(15).joinToString(", ") { "${it.key} (${it.value})" }
-        return "$note$shown\n... [more matches, not shown: $summary; narrow the pattern, path or glob]"
+        val rest = if (files.size > 1) out.substring(shown.length).split("\n\n").drop(1).map { it.trim().lineSequence().first() to it.trim().lines().size - 1 } else emptyList()
+        val others = rest.take(MAX_LISTED_FILES).joinToString(", ") { (file, count) -> "$file ($count)" } + if (rest.size > MAX_LISTED_FILES) " and ${rest.size - MAX_LISTED_FILES} more files" else ""
+        return "$shown\n... [shortened" + (if (rest.isEmpty()) "" else "; it also matches in $others") + "; narrow the pattern, path or glob]"
     }
 
     private fun rg(
@@ -211,7 +227,7 @@ internal class CoreToolbox(
         where: String,
     ): VpsLocalTools.CommandResult =
         tools.runCommand(
-            listOf("rg", "--line-number", "--no-heading", "--color=never", "--sort", "path", "--max-columns", "300", "--max-columns-preview", "--max-count", "60") +
+            listOf("rg", "--line-number", "--heading", "--color=never", "--sort", "path", "--max-columns", "300", "--max-columns-preview", "--max-count", "60") +
                 options + listOf("-e", pattern, "--", where),
         )
 
@@ -327,18 +343,18 @@ internal class CoreToolbox(
     private fun toolNames(): String = (0 until definitions.length()).joinToString(", ") { definitions.getJSONObject(it).getJSONObject("function").getString("name") }
 
     companion object {
-        private const val LINE_PREFIX = 9
+        private const val LINE_PREFIX = 6
         private const val WHOLE_FILE_LINES = 600
         private const val HEAD_LINES = 40
         private const val DEFAULT_READ_LINES = 400
         private const val MAX_READ_LINES = 800
         private const val MAX_READ_CHARS = 32_000
         private const val MAX_OUTLINE_CHARS = 12_000
-        private const val MAX_SEARCH_CHARS = 12_000
+        private const val MAX_SEARCH_CHARS = 9_000
+        private const val MAX_LISTED_FILES = 15
         private const val MAX_FILE_BYTES = 8_000_000L
         private const val MAX_DIR_ENTRIES = 200
         private val HIDDEN_ENTRIES = setOf(".git", ".gradle", ".tessera", ".kotlin")
-        private val MATCH_FILE = Regex("""^(.+?):\d+:""")
 
         fun definitions(readOnly: Boolean): JSONArray {
             val out = JSONArray()
@@ -357,7 +373,7 @@ internal class CoreToolbox(
             out.put(
                 tool(
                     "rg_search",
-                    "Search file contents with ripgrep. Returns file:line:text.",
+                    "Search file contents with ripgrep. Returns each file with its matching lines as line:text.",
                     listOf("pattern"),
                     "pattern" to text("Regular expression"),
                     "path" to text("File or directory to search; default is the whole worktree"),

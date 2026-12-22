@@ -5012,6 +5012,11 @@ class VpsWheelJobRunner(
             ) {
                 for (key in CORE_PREVIEW_KEYS) if (payload.has(key)) payload.put(key, secretMasker.mask(payload.optString(key)))
                 if (type == "tool_call") noteRecentToolCall(payload.optString("tool"), payload.optString("argsPreview"), null)
+                if (type == "tool_result") {
+                    telemetry.recordStep()
+                    telemetry.toolLatency.recordToolCall(payload.optString("tool"), payload.optLong("durationMs"), payload.optBoolean("failed"), payload.optLong("chars"))
+                    if (payload.optBoolean("testsGreen")) telemetry.recordGreenTest(payload.optInt("turn"))
+                }
                 if (branch != null) payload.put("subtaskId", branch.subtask.id)
                 ctx.emit(type, payload)
             }

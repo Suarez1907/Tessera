@@ -86,6 +86,45 @@ class CoreShellTest {
     }
 
     @Test
+    fun namesTheProjectLinesOfAFailure() {
+        repo.gradlew(
+            """
+            mkdir -p core/build/test-results/test
+            cat > core/build/test-results/test/TEST-a.FooTest.xml <<'XML'
+            <testsuite name="a.FooTest" tests="2"><testcase name="adds" classname="a.FooTest"><failure message="java.lang.NullPointerException">java.lang.NullPointerException
+            	at java.base/java.util.Objects.requireNonNull(Objects.java:209)
+            	at a.Foo.sum(Foo.kt:33)
+            	at a.FooTest.adds(FooTest.kt:12)
+            	at org.junit.runners.ParentRunner.run(ParentRunner.java:413)</failure></testcase></testsuite>
+            XML
+            echo "BUILD FAILED in 1s"; exit 1
+            """.trimIndent(),
+        )
+        val run = shell.run("./gradlew :core:test", null)
+        assertTrue(run.text, run.text.contains("- a.FooTest.adds: java.lang.NullPointerException (at Foo.kt:33, FooTest.kt:12)"))
+        assertEquals("line numbers shift with every edit, so they are not part of the failure", listOf("a.FooTest.adds: java.lang.NullPointerException"), run.check!!.failures)
+    }
+
+    @Test
+    fun aPassedTestRunSaysWhatRanAndNothingElse() {
+        repo.gradlew(
+            """
+            mkdir -p core/build/test-results/test
+            echo '<?xml version="1.0"?><testsuite name="a.FooTest" tests="3" skipped="0" failures="0"/>' > core/build/test-results/test/TEST-a.FooTest.xml
+            echo "Reusing configuration cache."
+            echo "> Task :core:compileKotlin UP-TO-DATE"
+            echo "w: file:///x/Foo.kt:3:1 Parameter 'a' is never used"
+            echo "> Task :core:test"
+            echo
+            echo "BUILD SUCCESSFUL in 3s"
+            echo "4 actionable tasks: 1 executed, 3 up-to-date"
+            """.trimIndent(),
+        )
+        val run = shell.run("./gradlew :core:test 2>&1 | tail -20", null)
+        assertEquals("> Task :core:test\n\nBUILD SUCCESSFUL in 3s\n[harness] 3 tests ran and passed: FooTest", run.text.substringAfter('\n'))
+    }
+
+    @Test
     fun plainCommandsKeepTheirExitCode() {
         val run = shell.run("echo hi; exit 3", null)
         assertEquals(3, run.exitCode)

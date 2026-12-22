@@ -195,7 +195,10 @@ data class VpsJobSpec(
      * Empty (default) keeps every flag on its env/default resolution; old payloads never send the key.
      */
     val harnessFlags: Map<String, Boolean> = emptyMap(),
-    /** Optional harness selector (`"minimal"` for MinimalCodingLoop, blank/`"wheel"` for default wheel). */
+    /**
+     * Which worker loop runs the job: `"core"` (the plain loop with switchable layers), `"minimal"` (the plain loop
+     * alone) or `"wheel"`. Blank leaves the choice to the runner.
+     */
     val harness: String = "",
 ) {
     /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */

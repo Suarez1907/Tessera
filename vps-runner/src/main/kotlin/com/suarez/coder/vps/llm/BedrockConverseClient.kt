@@ -18,14 +18,17 @@ import java.util.Locale
  */
 object BedrockConverseClient {
     const val ERGO_MODEL: String = "us.amazon.ergo-1.0"
+
+    /** The same model without a fixed region. AWS charges 10% less for it than for [ERGO_MODEL]. */
+    const val ERGO_GLOBAL_MODEL: String = "global.amazon.ergo-1.0"
     const val NOVA_2_LITE_MODEL: String = "us.amazon.nova-2-lite-v1:0"
     const val BEDROCK_PROVIDER: String = "aws_bedrock"
 
     /** Models served through Converse, exact match on the trimmed, lowercased id. */
-    val CONVERSE_MODELS: List<String> = listOf(ERGO_MODEL, NOVA_2_LITE_MODEL)
+    val CONVERSE_MODELS: List<String> = listOf(ERGO_MODEL, ERGO_GLOBAL_MODEL, NOVA_2_LITE_MODEL)
 
     /** Models that reject the `temperature` field. It is never sent to them. */
-    private val NO_TEMPERATURE_MODELS: Set<String> = setOf(ERGO_MODEL)
+    private val NO_TEMPERATURE_MODELS: Set<String> = setOf(ERGO_MODEL, ERGO_GLOBAL_MODEL)
 
     private const val SUFFIX_OPENAI_V1 = "/openai/v1"
 

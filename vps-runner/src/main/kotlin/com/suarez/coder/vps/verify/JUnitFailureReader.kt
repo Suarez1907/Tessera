@@ -18,6 +18,8 @@ object JUnitFailureReader {
         val testClass: String,
         val test: String,
         val message: String,
+        /** The project's own stack frames, innermost first, as `File.kt:12`. */
+        val frames: List<String> = emptyList(),
     ) {
         fun toJson(): JSONObject = JSONObject().put("class", testClass).put("test", test).put("message", message)
     }
@@ -25,6 +27,14 @@ object JUnitFailureReader {
     const val MAX_FAILURES = 10
     const val MAX_MESSAGE_CHARS = 300
     private const val MAX_REPORT_BYTES = 5L * 1024 * 1024
+    private const val MAX_FRAMES = 4
+    private const val HEADER_CHARS = 2_000
+    private val FRAME = Regex("""^\s*at\s+(?:[\w.@-]+/+)*([\w.$<>-]+)\(([\w$-]+\.(?:kt|java)):(\d+)\)""")
+    private val LIBRARY =
+        Regex("""^(?:java|javax|jdk|sun|com\.sun|kotlin|kotlinx|org\.junit|junit|org\.gradle|org\.hamcrest|org\.mockito|io\.mockk|org\.robolectric|android|androidx|com\.google\.common)\.""")
+    private val SUITE = Regex("""<testsuite\s[^>]*>""")
+    private val SUITE_NAME = Regex("""\sname="([^"]*)"""")
+    private val SUITE_TESTS = Regex("""\stests="(\d+)"""")
     private val SKIPPED_DIRS = setOf(".git", ".gradle", "node_modules", ".idea")
 
     fun read(
@@ -38,6 +48,18 @@ object JUnitFailureReader {
         }
         return out.take(MAX_FAILURES)
     }
+
+    /** Test classes that ran since [sinceMs], with the number of their tests. */
+    fun ran(
+        root: File,
+        sinceMs: Long,
+    ): Map<String, Int> =
+        reports(root, sinceMs).mapNotNull { report ->
+            val header = runCatching { report.bufferedReader().use { r -> CharArray(HEADER_CHARS).let { String(it, 0, r.read(it).coerceAtLeast(0)) } } }.getOrDefault("")
+            val suite = SUITE.find(header)?.value ?: return@mapNotNull null
+            val count = SUITE_TESTS.find(suite)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
+            (SUITE_NAME.find(suite)?.groupValues?.get(1) ?: report.name.removePrefix("TEST-").removeSuffix(".xml")) to count
+        }.toMap()
 
     fun toJson(failures: List<Failure>): JSONArray = JSONArray().apply { failures.forEach { put(it.toJson()) } }
 
@@ -86,8 +108,19 @@ object JUnitFailureReader {
                     testClass = case.getAttribute("classname"),
                     test = case.getAttribute("name"),
                     message = firstLine.take(MAX_MESSAGE_CHARS),
+                    frames = framesOf(problem.textContent.orEmpty()),
                 )
             if (out.size >= MAX_FAILURES) return
         }
     }
+
+    private fun framesOf(trace: String): List<String> =
+        trace
+            .lineSequence()
+            .mapNotNull { FRAME.find(it) }
+            .filterNot { LIBRARY.containsMatchIn(it.groupValues[1]) }
+            .map { "${it.groupValues[2]}:${it.groupValues[3]}" }
+            .distinct()
+            .take(MAX_FRAMES)
+            .toList()
 }

@@ -200,11 +200,13 @@ class VpsLocalTools(
 
     /**
      * `TMPDIR`, `TEMP` and `TMP` for `run_shell`: the worktree's `.tessera/tmp` directory, created on first use.
-     * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks.
+     * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks. `git status` does not show
+     * the directory: a worker that saw it spent several turns on finding out what it was and deleting it.
      */
     private fun shellTmpEnvironment(): Map<String, String> {
         val dir = File(root.canonicalFile, SHELL_TMP_RELATIVE_DIR)
         dir.mkdirs()
+        GitExclude.add(root, "/$SHELL_TMP_RELATIVE_DIR/")
         val path = dir.path
         return mapOf("TMPDIR" to path, "TEMP" to path, "TMP" to path)
     }

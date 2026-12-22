@@ -28,18 +28,26 @@ class LlmRequestParamsTest {
     }
 
     @Test
-    fun workerGets8192AndReviewRolesGet4096() {
+    fun rolesThatWriteCodeGet8192AndReviewRolesGet4096() {
         // A preset this large never clamps the role cap.
         val model = "anthropic/claude-opus-4.6"
         assertTrue(ModelPresetRegistry.resolve(model).maxOutputTokens >= 8_192)
-        for (role in listOf("worker", "implementer")) {
+        for (role in listOf("worker", "implementer", "agent", "default")) {
             val p = JSONObject().also { LlmRequestParams.putOutputCap(it, model, role) }
-            assertEquals(role, if (role == "worker") 8_192 else 4_096, p.getInt("max_tokens"))
+            assertEquals(role, 8_192, p.getInt("max_tokens"))
         }
         for (role in listOf("planner", "architect", "critic", "verifier")) {
             val p = JSONObject().also { LlmRequestParams.putOutputCap(it, model, role) }
             assertEquals(role, 4_096, p.getInt("max_tokens"))
         }
+    }
+
+    @Test
+    fun aRequestedCapReplacesTheRoleCapUpToThePresetMaximum() {
+        val model = "anthropic/claude-opus-4.6"
+        val limit = ModelPresetRegistry.resolve(model).maxOutputTokens
+        assertEquals(minOf(16_384, limit), LlmRequestParams.outputCapFor(model, "critic", requested = 16_384))
+        assertEquals(limit, LlmRequestParams.outputCapFor(model, "worker", requested = Int.MAX_VALUE))
     }
 
     @Test

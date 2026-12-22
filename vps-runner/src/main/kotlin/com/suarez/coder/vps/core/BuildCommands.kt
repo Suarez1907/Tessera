@@ -71,6 +71,26 @@ internal object BuildCommands {
         return tasks
     }
 
+    private val NOISE =
+        Regex(
+            """^(?:> Task (\S+)(?: (?:UP-TO-DATE|NO-SOURCE|SKIPPED|FROM-CACHE))?|> Configure project .*|Calculating task graph as .*|Reusing configuration cache\.|Configuration cache entry .*|""" +
+                """Starting a Gradle Daemon.*|Consider enabling configuration cache.*|\[Incubating] Problems report is available at.*|Deprecated Gradle features were used.*|""" +
+                """You can use '--warning-mode all'.*|For more on this, please refer to https://docs\.gradle\.org.*|\d+ actionable tasks?: .*|Picked up JAVA_TOOL_OPTIONS.*|w: .*|""" +
+                """\s+(?:Compiling|Checking|Fresh|Downloading|Downloaded|Locking) \S+ v\d.*)$""",
+        )
+
+    /** [output] without the lines of a build that say nothing about the code. The state of a test task stays. */
+    fun withoutNoise(output: String): String {
+        val out = ArrayList<String>()
+        for (line in output.lineSequence()) {
+            val noise = NOISE.find(line)
+            if (noise != null && !(GRADLE_TEST_TASK.matches(noise.groupValues[1]))) continue
+            if (line.isBlank() && (out.isEmpty() || out.last().isBlank())) continue
+            out += line
+        }
+        return out.joinToString("\n").trimEnd()
+    }
+
     /** The builds and tests in a whole shell line, in order. */
     fun checksIn(command: String): List<Part> = parts(command).filter { kindOf(it.text) != null }
 

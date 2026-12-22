@@ -234,6 +234,7 @@ class BedrockConverseClientTest {
     @Test
     fun converseRoutingOnlyForBedrockProviderAndTheTwoModels() {
         assertTrue(BedrockConverseClient.isConverseBinding("aws_bedrock", ergo))
+        assertTrue(BedrockConverseClient.isConverseBinding("aws_bedrock", "global.amazon.ergo-1.0"))
         assertTrue(BedrockConverseClient.isConverseBinding("aws_bedrock", nova))
         assertFalse(BedrockConverseClient.isConverseBinding("aws_bedrock", "qwen.qwen3-coder-next"))
         assertFalse(BedrockConverseClient.isConverseBinding("azure_ai", ergo))

@@ -35,6 +35,8 @@ class CheapTierGateTest {
             "claude-3-5-haiku-latest",
             "gpt-5-mini",
             "gemini-2.5-flash",
+            "us.amazon.ergo-1.0",
+            "us.amazon.nova-lite-v2:0",
         )
         for (model in cheap) {
             assertTrue("$model must be cheap", CheapTierGate.isCheapTier(model, zeroMarginalCost = false))

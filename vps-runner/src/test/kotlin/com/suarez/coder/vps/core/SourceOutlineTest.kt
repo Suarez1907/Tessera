@@ -58,7 +58,7 @@ class SourceOutlineTest {
     @Test
     fun outlinesWithLineNumbersAndDropsNestedOnesFirst() {
         val full = SourceOutline.render("Foo.kt", kotlin, 10_000)
-        assertTrue(full, full.contains("    5| internal class Foo("))
+        assertTrue(full, full.contains("5|internal class Foo("))
         assertTrue(full, full.contains("fun short() = 1"))
         assertFalse("a local value named like a keyword is no declaration", full.contains("fun1"))
         val small = SourceOutline.render("Foo.kt", kotlin, 120)

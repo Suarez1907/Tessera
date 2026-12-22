@@ -109,6 +109,14 @@ class MinimalCodingLoopTest {
     }
 
     @Test
+    fun runShell_blocksWhatTheOtherLoopsBlock() {
+        val loop = newLoop(tmp.newFolder("wt-shell-block"))
+        val push = loop.executeTool("run_shell", JSONObject().put("command", "git push origin HEAD:main"))
+        assertTrue(push, push.startsWith("exit=126\nBLOCKED:"))
+        assertTrue(loop.executeTool("run_shell", JSONObject().put("command", "echo ok")).startsWith("exit=0"))
+    }
+
+    @Test
     fun capShellOutputPreservingTail_keepsFinalCompilerErrorLines() {
         val head = "HEADER_LINE\n" + "x".repeat(5_000)
         val tail = "\n" + "y".repeat(20_000) + "\nERROR_TAIL: Unresolved reference: foo"

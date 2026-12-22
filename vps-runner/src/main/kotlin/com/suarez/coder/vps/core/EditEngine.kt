@@ -21,7 +21,7 @@ internal object EditEngine {
     }
 
     private val LINE_NUMBER = Regex("""^\s*\d+\s?[|:]\s?""")
-    private val NUMBERED = Regex("""^\s*\d+ \| ?""")
+    private val NUMBERED = Regex("""^\s*\d+(?: \| ?|\|)""")
     private const val NEAREST_CONTEXT = 3
     private const val MAX_NEAREST_LINES = 40
     private const val MIN_SIMILARITY = 0.35
@@ -128,14 +128,14 @@ internal object EditEngine {
         if (bestStart < 0 || bestScore < MIN_SIMILARITY) return null
         val from = (bestStart - NEAREST_CONTEXT).coerceAtLeast(0)
         val to = minOf(bestStart + size + NEAREST_CONTEXT, fileLines.size, from + MAX_NEAREST_LINES)
-        return (from until to).joinToString("\n") { "%5d | %s".format(it + 1, fileLines[it].take(300)) }
+        return (from until to).joinToString("\n") { "${it + 1}|${fileLines[it].take(300)}" }
     }
 
     private fun tokens(line: String): List<String> = TOKEN.findAll(line).map { it.value }.toList()
 
     private val TOKEN = Regex("""\w{2,}""")
 
-    /** [text] without the `  12 | ` prefix read_file prints, or null unless every non-blank line has one. */
+    /** [text] without the `12|` that read_file puts before each line, or null unless every non-blank line has one. */
     private fun withoutLineNumbers(text: String): String? {
         val lines = text.split("\n")
         val filled = lines.filter { it.isNotBlank() }

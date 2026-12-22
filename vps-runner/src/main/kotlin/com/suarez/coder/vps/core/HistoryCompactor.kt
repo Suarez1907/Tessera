@@ -19,7 +19,7 @@ internal class HistoryCompactor(
         session: CoreSession,
         emit: (String, JSONObject) -> Unit,
     ): Boolean {
-        val before = maxOf(session.contextTokens, estimateTokens(session.messages))
+        val before = sizeOf(session)
         if (before < nextTrigger) return false
         val cutoff = session.messages.size - keepRecentMessages
         if (cutoff <= FIRST_COMPACTABLE) return false
@@ -27,7 +27,7 @@ internal class HistoryCompactor(
         for (i in FIRST_COMPACTABLE until cutoff) {
             val message = session.messages[i]
             val shorter = shorten(message) ?: continue
-            savedChars += (message.toString().length - shorter.toString().length).toLong()
+            savedChars += visibleChars(message) - visibleChars(shorter)
             session.messages[i] = shorter
         }
         val savedTokens = (savedChars / CHARS_PER_TOKEN).toLong()
@@ -36,6 +36,7 @@ internal class HistoryCompactor(
         nextTrigger = maxOf(triggerTokens, after + triggerTokens / 3)
         if (savedChars <= 0L) return false
         session.contextTokens = after
+        session.countedMessages = session.messages.size
         session.addUserMessage(stateNote(session))
         emit(
             "context_compacted",
@@ -102,7 +103,18 @@ internal class HistoryCompactor(
         private const val CHARS_PER_TOKEN = 3.5
         private val BULKY_ARGS = listOf("content", "old_string", "new_string", "command")
 
-        /** Size of the conversation when the provider has not counted it yet. */
-        fun estimateTokens(messages: List<JSONObject>): Long = (messages.sumOf { it.toString().length.toLong() } / CHARS_PER_TOKEN).toLong()
+        /** Size of the conversation in tokens: what the provider counted, plus an estimate for the messages added since. */
+        fun sizeOf(session: CoreSession): Long {
+            val counted = if (session.contextTokens > 0L) session.countedMessages.coerceIn(0, session.messages.size) else 0
+            val added = session.messages.subList(counted, session.messages.size).sumOf(::visibleChars)
+            return session.contextTokens + (added / CHARS_PER_TOKEN).toLong()
+        }
+
+        /**
+         * Length of a message without the model's private reasoning. Some providers return that as an encrypted block many
+         * times longer than the tokens they count for it, which made a 44K-token history look like 94K.
+         */
+        private fun visibleChars(message: JSONObject): Long =
+            message.toString().length.toLong() - CoreLoop.REASONING_KEYS.sumOf { message.opt(it)?.toString()?.length?.toLong() ?: 0L }
     }
 }

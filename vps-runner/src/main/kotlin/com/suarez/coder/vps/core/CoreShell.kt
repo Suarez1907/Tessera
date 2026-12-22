@@ -80,6 +80,7 @@ internal class CoreShell(
         val passed = buildCode == 0 && !BUILD_FAILED.containsMatchIn(full)
         val shownCode = if (passed || buildCode != 0) buildCode else 1
         val failures = if (passed) emptyList() else failuresOf(full, startedMs)
+        val shown = BuildCommands.withoutNoise(raw.output)
 
         val text =
             buildString {
@@ -87,25 +88,50 @@ internal class CoreShell(
                 if (shownCode == TIMED_OUT) append(" (stopped after ${timeoutSec}s; pass a larger timeout_sec, max $MAX_TIMEOUT_SEC, or run a narrower task)")
                 if (!passed && raw.exitCode == 0) append(" (the build failed; the last command of the line returned 0)")
                 if (passed && raw.exitCode != 0) append(" (the build passed; a later command of the line returned ${raw.exitCode})")
-                append('\n').append(clip(raw.output))
-                append(failureDetails(raw.output, failures, full, log))
+                append('\n').append(clip(shown))
+                append(if (passed) testsRan(kind, startedMs) else failureDetails(shown, failures, full, log))
             }
         statusFile.delete()
         if (log.isFile && log.length() == 0L) log.delete()
-        return Run(shownCode, text, Check(kind, passed, failures))
+        return Run(shownCode, text, Check(kind, passed, failures.map { it.line }))
+    }
+
+    /** One thing that failed. [line] names it; [at] is where in the project it happened and shifts with every edit. */
+    private data class Failure(
+        val line: String,
+        val at: List<String> = emptyList(),
+    )
+
+    /** Says which tests ran, because a build that passed prints nothing about them and models go looking for proof. */
+    private fun testsRan(
+        kind: BuildCommands.Kind,
+        startedMs: Long,
+    ): String {
+        if (kind != BuildCommands.Kind.TEST) return ""
+        val ran = runCatching { JUnitFailureReader.ran(worktreeRoot, startedMs - 1_000L) }.getOrDefault(emptyMap())
+        if (ran.isEmpty()) return ""
+        val names = ran.keys.map { it.substringAfterLast('.') }
+        val more = if (names.size > MAX_NAMED_CLASSES) " and ${names.size - MAX_NAMED_CLASSES} more classes" else ""
+        return "\n[harness] ${ran.values.sum()} tests ran and passed: ${names.take(MAX_NAMED_CLASSES).joinToString(", ")}$more"
     }
 
     /** What failed, without repeating lines the model already sees. */
     private fun failureDetails(
         shown: String,
-        failures: List<String>,
+        failures: List<Failure>,
         full: String,
         log: File,
     ): String {
         if (failures.isEmpty() && !log.isFile) return ""
-        val missing = failures.filterNot { failure -> shown.contains(failure.substringBefore(": ").substringAfterLast('.')) && shown.contains(failure.substringAfter(": ").take(60)) }
+        val missing =
+            failures.filterNot { (line, at) ->
+                shown.contains(line.substringBefore(": ").substringAfterLast('.')) && shown.contains(line.substringAfter(": ").take(60)) && at.all { it in shown }
+            }
         return buildString {
-            if (missing.isNotEmpty()) append("\n[harness] What failed:\n").append(missing.joinToString("\n") { "- $it" })
+            if (missing.isNotEmpty()) {
+                append("\n[harness] What failed:\n")
+                append(missing.joinToString("\n") { "- ${it.line}" + if (it.at.isEmpty()) "" else " (at ${it.at.joinToString(", ")})" })
+            }
             if (failures.isNotEmpty()) {
                 SurgicalCompileErrorCard.build(full, worktreeRoot, CARD_ON)?.let { append("\n[harness] ").append(it.trim()) }
                 if (log.isFile) append("\n[harness] Full output: ").append(TreeState.LOG_DIR).append('/').append(log.name)
@@ -117,27 +143,27 @@ internal class CoreShell(
     private fun failuresOf(
         output: String,
         startedMs: Long,
-    ): List<String> {
+    ): List<Failure> {
         val rootPrefix = worktreeRoot.canonicalFile.path + "/"
         val tests =
             runCatching { JUnitFailureReader.read(worktreeRoot, startedMs - 1_000L) }
                 .getOrDefault(emptyList())
-                .map { "${it.testClass}.${it.test}: ${it.message.lineSequence().firstOrNull().orEmpty().take(300)}" }
+                .map { Failure("${it.testClass}.${it.test}: ${it.message}", it.frames) }
         val compile =
             output.lineSequence()
                 .map { it.trim() }
                 .filter { line -> COMPILE_ERROR.containsMatchIn(line) }
-                .map { it.replace("file://", "").replace(rootPrefix, "").removePrefix("e: ").take(300) }
+                .map { Failure(it.replace("file://", "").replace(rootPrefix, "").removePrefix("e: ").take(300)) }
                 .distinct()
                 .take(MAX_COMPILE_ERRORS)
                 .toList()
         if (tests.isNotEmpty() || compile.isNotEmpty()) return compile + tests
-        val generic = output.lineSequence().map { it.trim() }.filter { GENERIC_FAILURE.containsMatchIn(it) }.distinct().take(6).map { it.take(300) }.toList()
+        val generic = output.lineSequence().map { it.trim() }.filter { GENERIC_FAILURE.containsMatchIn(it) }.distinct().take(6).map { Failure(it.take(300)) }.toList()
         if (generic.isNotEmpty()) return generic
         // Gradle's own reason, e.g. a wrong task name or no matching test.
         val lines = output.lines()
         val why = lines.indexOfFirst { it.startsWith("* What went wrong:") }
-        return if (why < 0) emptyList() else lines.drop(why + 1).takeWhile { it.isNotBlank() }.take(3).map { it.trim().take(300) }
+        return if (why < 0) emptyList() else lines.drop(why + 1).takeWhile { it.isNotBlank() }.take(3).map { Failure(it.trim().take(300)) }
     }
 
     /** The text of a build whose output went to a file (`./gradlew test > out.log 2>&1`). */
@@ -167,6 +193,7 @@ internal class CoreShell(
         private const val TAIL_CHARS = 11_000
         private const val MAX_LOG_CHARS = 2_000_000
         private const val MAX_COMPILE_ERRORS = 8
+        private const val MAX_NAMED_CLASSES = 8
         private val CARD_ON = mapOf(SurgicalCompileErrorCard.ENV_FLAG to "on")
 
         private val BUILD_FAILED = Regex("""(?m)^(?:BUILD FAILED\b|FAILURE: Build (?:failed|completed with))""")

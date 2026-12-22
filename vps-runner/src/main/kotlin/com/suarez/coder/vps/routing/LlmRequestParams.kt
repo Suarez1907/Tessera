@@ -36,11 +36,14 @@ object LlmRequestParams {
 
     private val PARAMS_TO_CHECK = listOf("reasoning_effort", "temperature")
 
+    /** Roles that write code. A job with a single model gives it the role `default`. */
+    private val WORKER_ROLES = setOf("worker", "implementer", "agent", "default")
+
     private fun bareModel(model: String): String =
         model.trim().lowercase(Locale.ROOT).substringAfterLast('/')
 
     fun maxOutputTokensForRole(role: String): Int =
-        if (role.trim().equals("worker", ignoreCase = true)) WORKER_MAX_OUTPUT_TOKENS else REVIEW_MAX_OUTPUT_TOKENS
+        if (role.trim().lowercase(Locale.ROOT) in WORKER_ROLES) WORKER_MAX_OUTPUT_TOKENS else REVIEW_MAX_OUTPUT_TOKENS
 
     /**
      * Writes the output cap under the key the model accepts (`max_tokens` or `max_completion_tokens`).

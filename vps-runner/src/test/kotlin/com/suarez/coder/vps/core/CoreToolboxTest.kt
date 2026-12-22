@@ -30,10 +30,10 @@ class CoreToolboxTest {
         assertTrue(map.contains("declarations with their line numbers"))
         assertTrue(map.length < 20_000)
         assertEquals(
-            "FILE src/Big.kt (lines 1000-1002 of 1204)\n 1000 |     fun f333(): Int {\n 1001 |         return 333\n 1002 |     }",
+            "FILE src/Big.kt (lines 1000-1002 of 1204)\n1000|    fun f333(): Int {\n1001|        return 333\n1002|    }",
             repo.call(session, "read_file", "path" to "src/Big.kt", "symbol" to "f333"),
         )
-        assertTrue(repo.call(session, "read_file", "path" to "src/Big.kt", "start_line" to 500, "end_line" to 502).contains("  502 | "))
+        assertTrue(repo.call(session, "read_file", "path" to "src/Big.kt", "start_line" to 500, "end_line" to 502).contains("\n502|"))
         assertTrue(repo.call(session, "read_file", "path" to "src/Big.kt", "symbol" to "nope").startsWith("ERROR: no declaration named 'nope'"))
     }
 
@@ -41,7 +41,7 @@ class CoreToolboxTest {
     fun aShortFileComesWhole() {
         repo.write("a.txt", "one\ntwo\n")
         val session = repo.session()
-        assertEquals("FILE a.txt (lines 1-2 of 2)\n    1 | one\n    2 | two", repo.call(session, "read_file", "path" to "a.txt"))
+        assertEquals("FILE a.txt (lines 1-2 of 2)\n1|one\n2|two", repo.call(session, "read_file", "path" to "a.txt"))
         assertEquals("reading twice is fine", repo.call(session, "read_file", "path" to "a.txt"), repo.call(session, "read_file", "path" to "a.txt"))
     }
 
@@ -58,10 +58,32 @@ class CoreToolboxTest {
         repo.write("a.kt", "fun run(x: Int) = 1\nval Foo = 2\n")
         val session = repo.session()
         val hit = repo.call(session, "rg_search", "pattern" to "run(")
-        assertTrue(hit, hit.contains("a.kt:1:fun run(x: Int) = 1"))
+        assertTrue(hit, hit.contains("a.kt\n1:fun run(x: Int) = 1"))
         assertTrue(hit, hit.contains("not a valid regex"))
         assertTrue(repo.call(session, "rg_search", "pattern" to "foo").contains("Ignoring case it matches in: ./a.kt"))
         assertEquals("NO MATCHES for 'zzz'.", repo.call(session, "rg_search", "pattern" to "zzz"))
+    }
+
+    @Test
+    fun aBroadSearchShowsEveryFileBeforeItShowsEveryLine() {
+        for (n in 1..6) repo.write("f$n.txt", (1..50).joinToString("\n") { "needle $it in file $n " + "x".repeat(60) })
+        val hits = repo.call(repo.session(), "rg_search", "pattern" to "needle")
+        assertTrue("${hits.length}", hits.length < 9_500)
+        for (n in 1..6) assertTrue("file $n", hits.contains("./f$n.txt\n1:needle 1 in file $n"))
+        assertTrue(hits.contains("more lines in this file]"))
+
+        for (n in 1..200) repo.write("many/g$n.txt", (1..4).joinToString("\n") { "needle $it " + "y".repeat(60) })
+        val many = repo.call(repo.session(), "rg_search", "pattern" to "needle", "path" to "many")
+        assertTrue("${many.length}", many.length < 11_000)
+        assertTrue(many.takeLast(300), many.contains("it also matches in many/g") && many.contains("more files"))
+    }
+
+    @Test
+    fun aLineLimitIsNotALineNumber() {
+        repo.write("long.txt", (1..900).joinToString("\n") { "line $it" })
+        val session = repo.session()
+        val call = ToolCallNormalizer.normalize(CoreToolCall("c", "read_file", JSONObject().put("path", "long.txt").put("offset", 500).put("limit", 3)))
+        assertEquals("FILE long.txt (lines 500-502 of 900)\n500|line 500\n501|line 501\n502|line 502\n... [398 more lines; pass start_line=503 to go on]", repo.toolbox.execute(call, session).text)
     }
 
     @Test
@@ -119,6 +141,46 @@ class CoreToolboxTest {
         val names = (0 until toolbox.definitions.length()).map { toolbox.definitions.getJSONObject(it).getJSONObject("function").getString("name") }
         assertEquals(listOf("read_file", "rg_search", "finish"), names)
         assertTrue(toolbox.execute(CoreToolCall("1", "run_shell", JSONObject().put("command", "touch x")), session).text.contains("only reads"))
+    }
+
+    @Test
+    fun aJobCanForbidFilesAndCommands() {
+        repo.write("mine.txt", "one\n")
+        repo.write("theirs.txt", "one\n")
+        repo.commit()
+        val toolbox =
+            CoreToolbox(
+                repo.root,
+                repo.tools,
+                writeBlock = { path -> if (path == "mine.txt") null else "$path belongs to another branch" },
+                commandBlock = { command -> if ("theirs" in command) "it names a file of another branch" else null },
+            )
+        val session = repo.session()
+
+        fun call(
+            name: String,
+            vararg args: Pair<String, Any>,
+        ) = toolbox.execute(CoreToolCall("c", name, JSONObject().apply { args.forEach { put(it.first, it.second) } }), session).text
+
+        assertTrue(call("edit_file", "path" to "mine.txt", "old_string" to "one", "new_string" to "two").startsWith("OK"))
+        assertTrue(call("edit_file", "path" to "theirs.txt", "old_string" to "one", "new_string" to "two").contains("BLOCKED: theirs.txt belongs"))
+        assertTrue(call("write_file", "path" to "new.txt", "content" to "x").contains("BLOCKED: new.txt belongs"))
+        assertTrue(call("run_shell", "command" to "echo x > theirs.txt").contains("BLOCKED: it names a file"))
+        assertTrue("reading is open", call("read_file", "path" to "theirs.txt").contains("one"))
+        assertEquals("one\n", repo.read("theirs.txt"))
+        assertFalse(repo.root.resolve("new.txt").exists())
+    }
+
+    @Test
+    fun commitsAfterTheBaseCountAsChanges() {
+        repo.write("a.txt", "one\n")
+        repo.commit()
+        val base = repo.git("rev-parse", "HEAD").trim()
+        repo.write("merged.txt", "from a branch\n")
+        repo.commit()
+        repo.write("open.txt", "not committed\n")
+        assertEquals(listOf("open.txt"), repo.toolbox.changedPaths())
+        assertEquals(setOf("merged.txt", "open.txt"), CoreToolbox(repo.root, repo.tools, base = base).changedPaths().toSet())
     }
 
     @Test

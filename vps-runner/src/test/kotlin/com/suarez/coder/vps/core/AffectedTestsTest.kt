@@ -1,7 +1,9 @@
 package com.suarez.coder.vps.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -65,6 +67,14 @@ class AffectedTestsTest {
     fun documentsNeedNoTests() {
         assertNull(affected.plan(listOf("README.md", "docs/a.md")))
         assertNull(affected.plan(listOf("bench/run.sh")))
+    }
+
+    @Test
+    fun describesTheBuildInOneLine() {
+        val line = affected.describe()
+        assertEquals("the same text on every call keeps the prompt cache", line, affected.describe())
+        listOf(":core", ":server", ":app", "./gradlew").forEach { assertTrue("$it in: $line", it in line) }
+        assertFalse(line.contains("\n"))
     }
 
     @Test

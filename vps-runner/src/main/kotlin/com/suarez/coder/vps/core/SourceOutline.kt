@@ -63,7 +63,7 @@ internal object SourceOutline {
     }
 
     /**
-     * Declarations as `line| text`, one per line. When the list passes [maxChars], the most deeply nested declarations are
+     * Declarations as `line|text`, one per line. When the list passes [maxChars], the most deeply nested declarations are
      * left out first. Empty when the file type is unknown or nothing is declared.
      */
     fun render(
@@ -77,7 +77,7 @@ internal object SourceOutline {
         val entries =
             lines.mapIndexedNotNull { i, line ->
                 declaredName(line, patterns)?.let {
-                    Entry(i + 1, indentOf(line), "%5d| %s".format(i + 1, line.trimEnd().removeSuffix("{").trimEnd().take(150)))
+                    Entry(i + 1, indentOf(line), "${i + 1}|${line.trimEnd().removeSuffix("{").trimEnd().take(150)}")
                 }
             }
         if (entries.isEmpty()) return ""

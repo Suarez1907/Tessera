@@ -272,6 +272,9 @@ class CoreHarnessJobTest {
             assertEquals(requests[0].getJSONArray("tools").toString(), requests[i].getJSONArray("tools").toString())
         }
         assertEquals(16_384, requests[0].optInt("max_tokens", requests[0].optInt("max_completion_tokens")))
+
+        assertEquals("the job statistics count the core's tools too", 5, job.payloads("benchmark_summary").single().getInt("totalSteps"))
+        assertTrue(job.payloads("job_summary").single().toString().contains("\"tool\":\"edit_file\""))
     }
 
     @Test
@@ -287,7 +290,7 @@ class CoreHarnessJobTest {
         assertTrue(messages(requests[1]).last(), messages(requests[1]).last().contains("greets() FAILED"))
         assertTrue(pushed("src/main/kotlin/demo/Hello.kt").orEmpty().contains("hello world"))
         assertEquals("https://github.com/Suarez1907/Tessera/pull/9", JSONObject(job.events.last().data).getString("prUrl"))
-        assertEquals(listOf("landing", "contract", "verify", "tests_first", "review", "stuck", "checkpoint"), layersOf(job))
+        assertEquals(listOf("landing", "batch", "contract", "verify", "tests_first", "review", "stuck", "checkpoint"), layersOf(job))
         val builds = File(workspaces, "gradle.log").readLines()
         assertTrue("the finish ran only the test that covers the change: $builds", ":test --tests *.HelloTest" in builds)
     }

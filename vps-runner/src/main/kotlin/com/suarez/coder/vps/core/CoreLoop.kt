@@ -89,6 +89,7 @@ internal class CoreLoop(
             host.checkpoint()
             session.toolCalls++
             emitToolCall(session, call)
+            val startedNs = System.nanoTime()
             val editBefore = failedEdit
             val text =
                 when {
@@ -110,7 +111,7 @@ internal class CoreLoop(
                         outcome.text
                     }
                 }
-            emitToolResult(session, call, text)
+            emitToolResult(session, call, text, startedNs)
             results +=
                 JSONObject()
                     .put("role", "tool")
@@ -228,7 +229,10 @@ internal class CoreLoop(
         startedNs: Long,
     ) {
         session.costUsd += reply.costUsd
-        if (reply.promptTokens > 0L) session.contextTokens = reply.promptTokens + reply.completionTokens
+        if (reply.promptTokens > 0L) {
+            session.contextTokens = reply.promptTokens + reply.completionTokens
+            session.countedMessages = session.messages.size + 1 // this reply is added next
+        }
         val cachePct = if (reply.promptTokens > 0L) reply.cachedTokens * 100L / reply.promptTokens else 0L
         host.emit(
             "cache",
@@ -285,12 +289,16 @@ internal class CoreLoop(
         session: CoreSession,
         call: CoreToolCall,
         text: String,
+        startedNs: Long,
     ) = host.emit(
         "tool_result",
         JSONObject()
             .put("turn", session.turns)
             .put("step", session.toolCalls)
             .put("tool", call.name)
+            .put("durationMs", (System.nanoTime() - startedNs) / 1_000_000L)
+            .put("failed", text.startsWith("ERROR") || text.startsWith("BLOCKED"))
+            .put("testsGreen", session.work.green && session.work.lastCheck?.kind == BuildCommands.Kind.TEST)
             .put("chars", text.length)
             .put("preview", text.take(400)),
     )

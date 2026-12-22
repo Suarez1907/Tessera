@@ -1,6 +1,8 @@
 package com.suarez.coder.llm
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OutputCapBoundsTest {
@@ -22,5 +24,16 @@ class OutputCapBoundsTest {
     fun tinyOrNegativeCapIsRaisedToTheFloor() {
         assertEquals(64, preset.effectiveMaxOut("editor", 0))
         assertEquals(64, preset.effectiveMaxOut("editor", -5))
+    }
+
+    @Test
+    fun ergoHasItsOwnLimitsUnderEveryBedrockId() {
+        for (id in listOf("us.amazon.ergo-1.0", "global.amazon.ergo-1.0", "bedrock/us.amazon.ergo-1.0", "amazon.ergo-1.0")) {
+            val ergo = ModelPresetRegistry.resolve(id)
+            assertEquals(id, ModelFamily.AMAZON, ergo.family)
+            assertTrue(id, ergo.contextWindow > 1_000_000)
+            assertTrue("$id: reasoning uses part of the limit", ergo.effectiveMaxOut("editor", null) >= 8_192)
+            assertNull("$id rejects a temperature", ergo.effectiveTemperature("editor", 0.2))
+        }
     }
 }

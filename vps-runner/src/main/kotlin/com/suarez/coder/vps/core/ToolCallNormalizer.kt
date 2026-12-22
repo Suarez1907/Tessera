@@ -52,6 +52,10 @@ internal object ToolCallNormalizer {
             if (args === call.args) args = JSONObject(call.args.toString())
             args.put(key, args.get(alias))
         }
+        // Agents that read with `offset` and `limit` mean a number of lines, not the last one.
+        if (name == "read_file" && !args.has("end_line") && args.optInt("limit") > 0) {
+            args = JSONObject(args.toString()).put("end_line", args.optInt("start_line", 1).coerceAtLeast(1) + args.optInt("limit") - 1)
+        }
         // `run_gradle(task = ":core:test")` from the older Tessera tool set.
         if (rawName == "run_gradle" && !args.has("command") && args.has("task")) {
             args = JSONObject(args.toString()).put("command", "./gradlew " + args.optString("task"))

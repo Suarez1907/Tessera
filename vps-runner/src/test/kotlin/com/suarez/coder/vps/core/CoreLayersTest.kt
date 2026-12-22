@@ -2,6 +2,7 @@ package com.suarez.coder.vps.core
 
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -142,6 +143,22 @@ class CoreLayersTest {
                 }
             assertEquals(listOf(false, false, true, false), notes.map { it.isNotEmpty() })
             assertTrue(notes[2], notes[2].contains("survived 3 different edits"))
+        }
+
+    @Test
+    fun batchSpeaksAfterFourLookupsInARow() =
+        runBlocking {
+            val layer = BatchLayer()
+            val session = repo.session()
+
+            suspend fun turn(vararg tools: String): Boolean {
+                val calls = JSONArray(tools.map { JSONObject().put("function", JSONObject().put("name", it)) })
+                session.messages += JSONObject().put("role", "assistant").put("tool_calls", calls)
+                return layer.afterTurn(session).isNotEmpty()
+            }
+            assertEquals(listOf(false, false, false, true, false), (1..5).map { turn("read_file") })
+            assertEquals("two calls in one reply are what it asks for", listOf(false, false, false, false), listOf(turn("rg_search"), turn("rg_search", "read_file"), turn("read_file"), turn("edit_file")))
+            assertEquals("it does not nag", 2, (1..20).count { turn("rg_search") })
         }
 
     @Test

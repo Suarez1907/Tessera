@@ -128,8 +128,9 @@ internal class CoreSession(
     var toolCalls = 0
     var costUsd = 0.0
 
-    /** Prompt size of the newest call as the provider counted it; 0 before the first call. */
+    /** Size of the first [countedMessages] messages as the provider counted them; 0 before the first call. */
     var contextTokens = 0L
+    var countedMessages = 0
     var lastSummary = ""
     var finishRejections = 0
 
