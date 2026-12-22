@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class CoreToolboxTest {
     @get:Rule
@@ -98,6 +99,21 @@ class CoreToolboxTest {
         assertEquals(2, session.work.editSeq)
         assertEquals(setOf("a.kt", "x/b.kt"), session.work.editedFiles)
         assertEquals(listOf("a.kt", "x/b.kt"), repo.toolbox.changedPaths())
+    }
+
+    @Test
+    fun aFileThatIsNoTextIsLeftAlone() {
+        val picture = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0, 0, 1)
+        val latin = "naam = \"caf\u00e9\"\n".toByteArray(Charsets.ISO_8859_1)
+        File(repo.root, "logo.png").writeBytes(picture)
+        File(repo.root, "old.properties").writeBytes(latin)
+        val session = repo.session()
+
+        val shown = repo.call(session, "read_file", "path" to "logo.png")
+        assertTrue(shown, shown.contains("logo.png is a binary file (7 bytes)"))
+        val edited = repo.call(session, "edit_file", "path" to "old.properties", "old_string" to "naam", "new_string" to "name")
+        assertTrue(edited, edited.startsWith("ERROR: old.properties not changed: it is no UTF-8 text"))
+        assertTrue(File(repo.root, "old.properties").readBytes().contentEquals(latin))
     }
 
     @Test

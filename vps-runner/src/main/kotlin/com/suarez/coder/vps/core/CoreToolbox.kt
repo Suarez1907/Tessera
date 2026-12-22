@@ -55,7 +55,9 @@ internal class CoreToolbox(
     ): ToolResult {
         val isEdit = call.name == "edit_file" || call.name == "write_file"
         if (readOnly && (isEdit || call.name == "run_shell")) return ToolResult("ERROR: ${call.name} is off: this job only reads.")
-        ToolArgsRepair.unrepairableHint(call.args)?.let { return ToolResult("ERROR: $it", failedEditPath = if (isEdit) "a file" else null) }
+        ToolArgsRepair.unrepairableHint(call.args)?.let { hint ->
+            return ToolResult("ERROR: ${if (hint == ToolArgsRepair.SPLIT_HINT) CUT_ARGS else hint}", failedEditPath = if (isEdit) "a file" else null)
+        }
         return try {
             when (call.name) {
                 "read_file" -> ToolResult(readFile(call.args))
@@ -106,6 +108,7 @@ internal class CoreToolbox(
         if (!file.exists()) return notFound(rawPath)
         if (file.isDirectory) return listDirectory(rawPath, file)
         if (file.length() > MAX_FILE_BYTES) return "ERROR: $rawPath is ${file.length() / 1_000_000} MB. Use rg_search or run_shell to look at parts of it."
+        if (VpsLocalTools.isBinaryFile(file)) return "ERROR: $rawPath is a binary file (${file.length()} bytes), so there is no text to show."
         val lines = file.readLines()
         if (lines.isEmpty()) return "FILE $rawPath (empty)"
 
@@ -262,6 +265,7 @@ internal class CoreToolbox(
         val file = inside(rawPath) ?: return ToolResult(outside(rawPath), rawPath)
         if (!file.isFile) return ToolResult(if (rawPath.isEmpty()) "ERROR: path is missing." else notFound(rawPath), rawPath.ifEmpty { "a file" })
         writeBlock(file.relativeTo(root).path)?.let { return ToolResult("BLOCKED: $it", rawPath) }
+        if (VpsLocalTools.isBinaryOrNonUtf8(file)) return ToolResult("ERROR: $rawPath not changed: it is no UTF-8 text, so an edit would damage the rest of it. Change it with a command.", rawPath)
         val before = file.readText()
         var content = before
         val notes = ArrayList<String>()
@@ -414,6 +418,9 @@ internal class CoreToolbox(
 
     companion object {
         private const val LINE_PREFIX = 6
+        private const val CUT_ARGS =
+            "the arguments of this call were cut off before their end, so nothing was run. Make the change in smaller steps: several edit_file calls with a " +
+                "short, complete old_string and new_string each, or write_file with the first part of a long file and edit_file for the rest."
         private const val MIN_TELLING_CHARS = 24
         private const val WHOLE_FILE_LINES = 600
         private const val HEAD_LINES = 40
