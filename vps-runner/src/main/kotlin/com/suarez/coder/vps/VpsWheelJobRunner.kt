@@ -68,6 +68,7 @@ import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.conversation.ConversationStore
 import com.suarez.coder.vps.conversation.JobConversation
 import com.suarez.coder.vps.core.AffectedTests
+import com.suarez.coder.vps.core.CheckRun
 import com.suarez.coder.vps.core.CoreHarness
 import com.suarez.coder.vps.core.CoreHost
 import com.suarez.coder.vps.core.CoreLimits
@@ -4712,6 +4713,8 @@ class VpsWheelJobRunner(
                     .put("branch", spec.newBranch)
                     .put("headSha", heldSha)
                     .put("diffStat", diffStat)
+                    .put("files", changedFilesJson())
+                    .put("checks", checksJson())
                     .put("localTest", gradleSummary)
                     .put("securityGate", heldSecurity)
                     .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000))
@@ -5464,9 +5467,26 @@ class VpsWheelJobRunner(
                 throw t
             }
             keep()
+            finalChecks = session.work.let { it.passedNow + listOfNotNull(it.lastCheck?.takeIf { last -> !last.passed && last.editSeq == it.editSeq }) }
             completeJob()
             return true
         }
+
+        /** Builds and tests that ran on exactly the delivered files. */
+        private var finalChecks: List<CheckRun> = emptyList()
+
+        private fun checksJson(): JSONArray =
+            JSONArray(
+                finalChecks.distinctBy { it.command }.takeLast(MAX_LISTED_CHECKS).map {
+                    JSONObject()
+                        .put("command", tools.redactSensitiveText(it.command, sensitiveValues).take(200))
+                        .put("kind", it.kind.name.lowercase())
+                        .put("passed", it.passed)
+                },
+            )
+
+        private fun changedFilesJson(): JSONArray =
+            JSONArray(tools.lastChange.take(MAX_LISTED_FILES).map { JSONObject().put("path", it.path).put("added", it.added).put("removed", it.removed) })
 
         /** Ends a chat message that needed an answer and no change. */
         private fun answerInChat(outcome: CoreOutcome) {
@@ -9699,6 +9719,8 @@ class VpsWheelJobRunner(
             return if (cleanStop) BenchmarkOutcome.HARD_STOP else BenchmarkOutcome.FAILED
         }
 
+        private const val MAX_LISTED_CHECKS = 6
+        private const val MAX_LISTED_FILES = 200
         private val CLEAN_STOP_TERMINAL_TYPES = setOf("completed", "done", "hard_stop", "cancelled", "canceled")
 
         /** Kısa `(süre · token · $maliyet)` altbilgisi: HARD_STOP/hata ve telemetri olaylarında gösterilir. */

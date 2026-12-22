@@ -141,6 +141,17 @@ class VpsLocalTools(
     var lastDiffStat: String = ""
         private set
 
+    /** What a delivered change did to one file. A binary file counts no lines. */
+    data class FileCount(
+        val path: String,
+        val added: Int,
+        val removed: Int,
+    )
+
+    /** The files behind [lastDiffStat], for clients that list them. */
+    var lastChange: List<FileCount> = emptyList()
+        private set
+
     /** `git rev-parse HEAD` after a successful push. Blank when the push did not happen. */
     var lastHeadSha: String = ""
         private set
@@ -2371,6 +2382,7 @@ class VpsLocalTools(
                     // The staged change has everything the unstaged one had, and the new files too.
                     val computed = stagedStat.trim().ifBlank { unstagedStat.trim() }.ifBlank { "(git diff --stat boş)" }
                     lastDiffStat = computed
+                    lastChange = countedFiles("--cached")
                     checked(
                         listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
                         root,
@@ -2385,6 +2397,7 @@ class VpsLocalTools(
                             if (r.exitCode == 0) r.output.trim() else ""
                         }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
                     lastDiffStat = committedStat
+                    lastChange = countedFiles("$baseBranch...HEAD")
                     committedStat
                 }
             } else {
@@ -2394,6 +2407,7 @@ class VpsLocalTools(
                         if (r.exitCode == 0) r.output.trim() else ""
                     }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
                 lastDiffStat = committedStat
+                lastChange = countedFiles("$baseBranch...HEAD")
                 committedStat
             }
         runCatching {
@@ -2889,6 +2903,19 @@ class VpsLocalTools(
         val title: String = "",
         val body: String = "",
     )
+
+    /** Counts the changed lines of every file in [range], which is what `git diff` takes. */
+    private fun countedFiles(range: String): List<FileCount> =
+        runCatching { commandRunner.run(listOf("git", "diff", "--numstat", "--no-renames", "-z", range, "--"), root) }
+            .getOrNull()
+            ?.takeIf { it.exitCode == 0 }
+            ?.output
+            .orEmpty()
+            .split('\u0000')
+            .mapNotNull { row ->
+                val cells = row.trim('\n').split('\t', limit = 3)
+                if (cells.size < 3) null else FileCount(cells[2], cells[0].toIntOrNull() ?: 0, cells[1].toIntOrNull() ?: 0)
+            }
 
     /** The text of a pull request that got more work: the newest first, what it said before folded below. */
     private fun withEarlierWork(
