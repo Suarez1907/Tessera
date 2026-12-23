@@ -416,7 +416,7 @@ class SystemIntegrationAuditTest {
         assertTrue(commitGuardsKt.contains("CrossModelDiffVerifier"))
         assertTrue(agentKt.contains("RunwayCostCircuitBreaker") && botPoolKt.contains("RunwayCostCircuitBreaker"))
         assertTrue(agentKt.contains("PostMortemLessonExtractor"))
-        assertTrue(agentKt.contains("DeterministicTrajectoryRecorder") && cockpitKt.contains("harnessTelemetry"))
+        assertTrue(agentKt.contains("DeterministicTrajectoryRecorder"))
 
         // Proactive Bots v2 + ResearcherBot zero-orphan live wiring
         val botSupervisorKt = File(root, "bots/BotSupervisorEngine.kt").readText()
@@ -471,7 +471,6 @@ class SystemIntegrationAuditTest {
         val handoffKt = File(coreSrc, "mesh/TypedHandoffProtocol.kt").readText()
         val multimodalKt = File(root, "memory/MultimodalSemanticMemory.kt").readText()
         val goldenSuiteKt = File(root, "evolution/GoldenEvalSuite.kt").readText()
-        val velocityCardKt = (File(root, "ui/EvolutionVelocityCard.kt").readText() + uiStrings(root))
 
         assertTrue(agentKt.contains("semanticDecisionCache") && agentKt.contains("injectIntoHandoff"))
         assertTrue(confidenceRouterKt.contains("cachedDecision") && handoffKt.contains("recommendedSkills"))
@@ -482,8 +481,6 @@ class SystemIntegrationAuditTest {
         assertTrue(evoEngineKt.contains("AdversarialEvalGenerator") && goldenSuiteKt.contains("DifficultyLevel"))
         assertTrue(visualQaKt.contains("evaluateWithRegressionMemory") && toolRegistryKt.contains("visualRegressionMemory"))
         assertTrue(briefingKt.contains("consolidationSummary") && briefingKt.contains("mapElitesSummary"))
-        assertTrue(cockpitKt.contains("EvolutionVelocityCard") && chatVmKt.contains("loadEvolutionVelocity"))
-        assertTrue(velocityCardKt.contains("FontFamily.Monospace") && velocityCardKt.contains("\"tnum\""))
 
         // HyperAgent RSI V3 zero-orphan live wiring & red-line checks
         val evoGuardKt = File(root, "evolution/EvolutionGuard.kt").readText()
@@ -502,7 +499,6 @@ class SystemIntegrationAuditTest {
         assertTrue(vpsPy.contains("/v1/alpha_evolve/benchmark") && backendKtFull.contains("runAlphaEvolveBenchmark"))
         assertTrue(briefingKt.contains("selectionVsHeldOutSummary") && briefingKt.contains("metaEvolutionCandidates") && briefingKt.contains("alphaEvolveRecords"))
         assertTrue(botsDataTabsKt2.contains("selectionVsHeldOutSummary") && ongoingDotKt.contains("lineageArchive") && chatVmKt.contains("evoMetaCandidates"))
-        assertTrue(velocityCardKt.contains("lineageNodesCount") && velocityCardKt.contains("alphaEvolveRecordsCount"))
 
         // First-class NVIDIA NIM + Per-Role & Per-Bot API/Model Lock Matrix zero-orphan live wiring
         val settingsKt = File(root, "data/Settings.kt").readText()
@@ -556,10 +552,9 @@ class SystemIntegrationAuditTest {
         assertTrue(onnxEngineKt.contains("AutoCloseable") && onnxEngineKt.contains("meanPool"))
         assertTrue(onnxTokenizerKt.contains("fromVocabTxt") && onnxTokenizerKt.contains("fromTokenizerJson"))
         assertTrue(embMgrKt.contains("OnnxEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
-        assertTrue(chatVmKt.contains("benchmarkEmbeddings") && cockpitKt.contains("benchmarkEmbeddings"))
+        assertTrue(chatVmKt.contains("benchmarkEmbeddings"))
         assertTrue(settingsScreenKt.contains("Canlı Test (ms)") && settingsScreenKt.contains("Telefondan Dosya Seç"))
         assertTrue(settingsScreenKt.contains("Motor Teşhisi:"))
-        assertTrue(velocityCardKt.contains("Canlı Test / Benchmark (ms)"))
     }
 
     @Test

@@ -5,6 +5,8 @@ import com.suarez.coder.llm.Http
 import com.suarez.coder.prompt.RtkOutputCompressor
 import com.suarez.coder.security.SecretDetector
 import com.suarez.coder.vps.conversation.PullRequestState
+import com.suarez.coder.vps.core.Downloads
+import com.suarez.coder.vps.core.TreeState
 import com.suarez.coder.vps.edit.TolerantBlockMatcher
 import com.suarez.coder.vps.sandbox.OsSandboxConfig
 import com.suarez.coder.vps.sandbox.OsWorktreeSandbox
@@ -216,6 +218,32 @@ class VpsLocalTools(
      */
     @Volatile
     var networkClosed: Boolean = false
+
+    /** Everything the user wrote to this job. A large new file goes into a commit only when it is named here. */
+    @Volatile
+    internal var userWords: String = ""
+
+    internal fun isAskedFor(path: String): Boolean = Downloads.isNamedIn(userWords, path)
+
+    /** [newPaths] without what the job only downloaded. */
+    internal fun withoutDownloads(newPaths: List<String>): List<String> =
+        Downloads.among(root, newPaths, ::isAskedFor).let { found -> newPaths.filterNot { path -> found.any { it.holds(path) } } }
+
+    private fun downloadsIn(worktree: File): List<Downloads.Found> {
+        val runner = if (commandRunner === DefaultCommandRunner) FullOutputCommandRunner else commandRunner
+        val tree = TreeState(worktree) { args -> runner.run(args, worktree).let { TreeState.Result(it.exitCode, it.output) } }
+        return runCatching { tree.apply { wanted = ::isAskedFor }.downloads() }.getOrDefault(emptyList())
+    }
+
+    /** `git add -A` without what the job only downloaded. */
+    private fun stageAllBut(
+        downloads: List<Downloads.Found>,
+        worktree: File,
+        label: String,
+    ) {
+        checked(if (downloads.isEmpty()) GIT_ADD_ALL_ARGS else Downloads.addAllBut(downloads), worktree, label)
+        if (downloads.isNotEmpty()) runCatching { commandRunner.run(Downloads.unstage(downloads), worktree) }
+    }
 
     private fun commandEnvironment(): Map<String, String> =
         shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + toolchains()
@@ -695,7 +723,7 @@ class VpsLocalTools(
                 ?.sorted()
                 ?.toList()
                 .orEmpty()
-        checked(listOf("git", "add", "-A"), worktreeDir, "git add (swarm sub)")
+        stageAllBut(downloadsIn(worktreeDir), worktreeDir, "git add (swarm sub)")
         runCatching { commandRunner.run(GIT_UNSTAGE_EXCLUDED_ARGS, worktreeDir) }
         val quiet = commandRunner.run(listOf("git", "diff", "--cached", "--quiet"), worktreeDir)
         if (quiet.exitCode == 0) {
@@ -1980,7 +2008,7 @@ class VpsLocalTools(
         if (base.isBlank() || base.equals("master", ignoreCase = true)) {
             return RebaseResult(RebaseResult.Kind.ERROR, summary = "KIRMIZI ÇİZGİ: boş/master taban dalı geçersiz")
         }
-        val merge = BaseMerge(root, ::runCommandInFull)
+        val merge = BaseMerge(root, ::runCommandInFull, ::isAskedFor)
         if (merge.isUnderWay()) {
             val open = merge.open()
             if (open.isNotEmpty()) {
@@ -2238,8 +2266,9 @@ class VpsLocalTools(
                             if (normalized.isBlank() || normalized.endsWith("/")) return@mapNotNull null
                             normalized to (statusCode != "??")
                         }.filter { (path, allowMissing) -> isReviewableChangedPath(path, allowMissingOnDisk = allowMissing) }
-                        .map { it.first }
                         .toList()
+                        .partition { (_, tracked) -> tracked }
+                        .let { (tracked, new) -> tracked.map { it.first } + withoutDownloads(new.map { it.first }) }
                 }
             }.getOrDefault(emptyList())
         return (staged.paths() + fromGit)
@@ -2443,7 +2472,7 @@ class VpsLocalTools(
         if (seenOnGitHub == null || onGitHub.isBlank() || onGitHub == seenOnGitHub) return
         if (commandRunner.run(listOf("git", "merge-base", "--is-ancestor", onGitHub, "HEAD"), root).exitCode == 0) return
         val fetch = commandRunner.run(listOf("git", "fetch", pushTarget, "refs/heads/$branch"), root, gitEnvironment)
-        val merge = BaseMerge(root, ::runCommandInFull)
+        val merge = BaseMerge(root, ::runCommandInFull, ::isAskedFor)
         val started = if (fetch.exitCode == 0) merge.start(FETCH_HEAD, branch) else null
         if (started != null && !started.refused && started.conflicts.isEmpty()) return
         val files = started?.conflicts.orEmpty()
@@ -2741,7 +2770,7 @@ class VpsLocalTools(
             return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok", committed = false)
         }
         // A commit now would end the merge, with the conflicts still in the files. The work itself is committed already.
-        if (BaseMerge(root, ::runCommandInFull).isUnderWay()) {
+        if (BaseMerge(root, ::runCommandInFull, ::isAskedFor).isUnderWay()) {
             return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "birleştirme sürüyor", committed = false)
         }
         val files = changedPaths()
@@ -2844,7 +2873,7 @@ class VpsLocalTools(
      * or `build`, then unstages excluded tool/cache paths non-fatally so caches are never committed.
      */
     private fun stageAllExcludingCaches() {
-        checked(GIT_ADD_ALL_ARGS, root, "git add")
+        stageAllBut(downloadsIn(root), root, "git add")
         runCatching { commandRunner.run(GIT_UNSTAGE_EXCLUDED_ARGS, root) }
         val extra = PrHygiene.extraUnstageArgs(changedPaths())
         if (extra.isNotEmpty()) {

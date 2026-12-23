@@ -250,7 +250,10 @@ private data class TurnImpact(
     val npuBadge: String? = null,
     val deliveryReport: VpsDeliveryReport? = null,
     val changedFiles: List<String> = emptyList(),
-)
+) {
+    /** A greeting or an answer has nothing to report on. */
+    val changedSomething: Boolean get() = hasDiff || changedFiles.isNotEmpty() || deliveryReport != null
+}
 
 private sealed class DItem {
     abstract val key: String
@@ -755,7 +758,7 @@ fun ChatScreen(
                                     })
                                 }
                             }
-                            vm.crashBanner?.let { item(key = "crash-banner") { CrashRecoveryBanner { vm.fixLastCrash() } } }
+                            vm.crashBanner?.let { item(key = "crash-banner") { CrashRecoveryBanner(it, onFix = { vm.fixLastCrash() }, onDismiss = vm::dismissCrash) } }
                             vm.runError?.let { err ->
                                 item(key = "run-error-banner") {
                                     RunErrorBanner(err, onRetry = vm::compressAndRetry, onDismiss = vm::dismissRunError)
@@ -1554,7 +1557,8 @@ private fun TraceCapsuleRow(
             if (active) {
                 append("✦ ${item.steps.size} adımda çözülüyor…")
             } else {
-                append("✦ ${item.steps.size} adımda çözüldü")
+                val worked = item.steps.any { it is TraceStep.Tool }
+                append(if (worked) "✦ ${item.steps.size} adımda çözüldü" else "✦ Ayrıntılar")
             }
             item.durationLabel?.let { append(" · ").append(it) }
             if (item.costUsd > 0.0) {
@@ -1819,7 +1823,7 @@ private fun AnswerView(
                 onSay = if (vm.running) null else vm::sendForTap,
             )
         }
-        item.impact?.let { AutonomousImpactReportBlock(it) }
+        item.impact?.takeIf { it.changedSomething }?.let { AutonomousImpactReportBlock(it) }
         if (words.isNotBlank()) AnswerFoot(words, item.meta)
     }
 }
@@ -2614,30 +2618,85 @@ private fun ModelSelect(
 
 // ---- Message items ----
 
+/** Tells of a crash. Reading or closing it costs nothing; only the repair starts a job. */
 @Composable
-private fun CrashRecoveryBanner(onFix: () -> Unit) {
+internal fun CrashRecoveryBanner(
+    crash: com.suarez.coder.qa.CrashLoopRecorder.Record,
+    onFix: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var open by remember(crash.at) { mutableStateOf(false) }
+    val since = remember(crash.at) { crashLine(crash) }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = coder.warn.copy(alpha = 0.10f),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Outlined.Report, null, tint = coder.warn, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(
-                com.suarez.coder.qa.CrashLoopRecorder.BANNER,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onFix, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
-                Text(com.suarez.coder.qa.CrashLoopRecorder.FIX, style = MaterialTheme.typography.labelMedium, color = coder.warn)
+        Column(Modifier.padding(start = 14.dp, top = 10.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Report, null, tint = coder.warn, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        com.suarez.coder.qa.CrashLoopRecorder.BANNER,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (since.isNotBlank()) Text(since, style = MaterialTheme.typography.labelSmall, color = coder.muted)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, "Uyarıyı kapat", tint = coder.muted, modifier = Modifier.size(18.dp))
+                }
+            }
+            Row {
+                TextButton(onClick = { open = true }) {
+                    Text("Ayrıntı", style = MaterialTheme.typography.labelMedium, color = coder.muted)
+                }
+                TextButton(onClick = onFix) {
+                    Text(com.suarez.coder.qa.CrashLoopRecorder.FIX, style = MaterialTheme.typography.labelMedium, color = coder.warn)
+                }
             }
         }
     }
+    if (open) CrashDetails(crash, since, onClose = { open = false })
+}
+
+@Composable
+private fun CrashDetails(
+    crash: com.suarez.coder.qa.CrashLoopRecorder.Record,
+    since: String,
+    onClose: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Çökme ayrıntısı") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                if (since.isNotBlank()) Text(since, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                Text(crash.trace.take(CRASH_SHOWN_CHARS), style = Mono.tiny)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                clipboard.setText(AnnotatedString("$since\n${crash.trace}"))
+                onClose()
+            }) { Text("Kopyala") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.ui_kapat)) } },
+    )
+}
+
+private const val CRASH_SHOWN_CHARS = 6_000
+
+/** When it happened and in which version, so that an old crash is not taken for one of the new version. */
+internal fun crashLine(crash: com.suarez.coder.qa.CrashLoopRecorder.Record): String {
+    val time = java.text.SimpleDateFormat("d MMMM HH:mm", java.util.Locale.forLanguageTag("tr"))
+    return listOf(
+        crash.version.takeIf { it.isNotBlank() }?.let { "Sürüm $it" },
+        crash.at.takeIf { it > 0 }?.let { time.format(java.util.Date(it)) },
+    ).filterNotNull().joinToString(" · ")
 }
 
 @Composable

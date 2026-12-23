@@ -94,32 +94,6 @@ data class SwarmUiStatus(
     val summary: String = "",
 )
 
-/** Mutation Kill Score canlı fazı (Kokpit `MutationGateCard` bunu okur). */
-enum class MutationPhase {
-    IDLE,
-    RUNNING,
-    DONE,
-    UNAVAILABLE,
-}
-
-/**
- * Mutation Kill Score canlı durumu (Kokpit kartı bunu okur).
- * Kırmızı çizgi: bu modelde anahtar/token alanı YOKTUR; SSE olayından yalnızca
- * killScorePercent / killed / survived / compileErrors / timeouts / survived konumları alınır.
- */
-data class MutationUiStatus(
-    val enabled: Boolean = false,
-    val maxMutants: Int = 6,
-    val phase: MutationPhase = MutationPhase.IDLE,
-    val killScorePercent: Int = 100,
-    val killed: Int = 0,
-    val survived: Int = 0,
-    val compileErrors: Int = 0,
-    val timeouts: Int = 0,
-    val survivedLocations: List<String> = emptyList(),
-    val summary: String = "",
-)
-
 /** State of an in-app APK download, keyed by the link it came from. */
 sealed class DownloadState {
     data class Running(

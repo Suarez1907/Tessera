@@ -79,9 +79,9 @@ class AgslSapphireUiTest {
         compose.onNode(hasText("0 FPS · IDLE", substring = true)).assertIsDisplayed()
         compose.onNodeWithText("Canlı VPS & LSP Kokpiti").assertIsDisplayed()
         compose.onNodeWithText("Canlı API Bakiyeleri & Anahtar Havuzu").assertIsDisplayed()
-        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
+        compose.onNodeWithText("Otomasyon").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("AGSL Sapphire Studio Motoru").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Paralel çalışma (swarm)").performScrollTo().assertIsDisplayed()
     }
 
     @Test

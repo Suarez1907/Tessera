@@ -278,7 +278,7 @@ class ReadmeScreenshotsCaptureTest {
 
     private fun settleCockpit(vm: ChatViewModel) {
         val deadline = System.currentTimeMillis() + 10_000L
-        while ((vm.harnessTelemetry == null || vm.providerBalances.isEmpty()) &&
+        while (vm.providerBalances.isEmpty() &&
             System.currentTimeMillis() < deadline
         ) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()

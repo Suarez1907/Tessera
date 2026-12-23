@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.core.ConflictMarks
+import com.suarez.coder.vps.core.Downloads
 import com.suarez.coder.vps.core.TreeState
 import java.io.File
 
@@ -11,6 +12,8 @@ import java.io.File
 internal class BaseMerge(
     private val root: File,
     private val git: (List<String>) -> VpsLocalTools.CommandResult,
+    /** See [TreeState.wanted]. */
+    private val wanted: (String) -> Boolean = { false },
 ) {
     /** Without [conflicts] the merge is done, unless git [refused] it. */
     class Start(
@@ -49,7 +52,7 @@ internal class BaseMerge(
         val added =
             run("ls-files", "--others", "--exclude-standard", "-z").output.split('\u0000').filter {
                 it.isNotEmpty() && !VpsLocalTools.isExcludedToolOrCachePath(it) && !PrHygiene.shouldExcludeFromStaging(it)
-            }
+            }.let { new -> Downloads.among(root, new, wanted).let { found -> new.filterNot { path -> found.any { it.holds(path) } } } }
         if (added.isNotEmpty()) git(listOf("git", "add", "--") + added)
         return asTessera("commit", "-q", "--no-verify", "--no-edit").exitCode == 0
     }

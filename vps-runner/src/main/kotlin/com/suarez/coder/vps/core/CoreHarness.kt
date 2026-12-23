@@ -59,6 +59,7 @@ internal class CoreHarness(
             if (setup.readOnly) return@buildList
             add(SuiteLayer(setup.task, toolbox, affected, host))
             add(MergeLayer(toolbox.tree))
+            add(DownloadsLayer(toolbox.tree))
             add(WrapUpLayer(setup.contract, worktreeRoot, toolbox))
             add(ContractLayer(setup.contract, worktreeRoot, toolbox))
             add(VerifyLayer(toolbox, affected, host))

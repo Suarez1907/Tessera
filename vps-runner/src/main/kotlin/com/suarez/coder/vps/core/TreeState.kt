@@ -4,7 +4,7 @@ import java.io.File
 
 /**
  * Reads and restores the worktree through git without touching the repository's own index. Runner and build leftovers
- * (`.tessera/`, `.gradle/`, `.kotlin/`, build output) never count as a change.
+ * (`.tessera/`, `.gradle/`, `.kotlin/`, build output) never count as a change, and neither do [Downloads].
  */
 internal class TreeState(
     private val root: File,
@@ -17,15 +17,44 @@ internal class TreeState(
         val output: String,
     )
 
+    /** True for a large new file that the user asked for. */
+    var wanted: (String) -> Boolean = { false }
+
     /** Files that differ from [base], new and deleted ones included, sorted. */
     fun changedFiles(): List<String> = changedSince(base())
 
     /** Files that differ from those of [commit], new and deleted ones included, sorted. */
-    fun changedSince(commit: String): List<String> =
-        (listed("git", "diff", "--name-only", "-z", "--no-renames", commit, "--") + listed("git", "ls-files", "--others", "--exclude-standard", "-z"))
-            .filterNot(::isLeftover)
-            .distinct()
-            .sorted()
+    fun changedSince(commit: String): List<String> {
+        val changed = differing(commit)
+        val untracked = untracked()
+        val downloads = downloads(commit, changed, untracked)
+        return (changed + untracked).filterNot { path -> isLeftover(path) || downloads.any { it.holds(path) } }.distinct().sorted()
+    }
+
+    /** What the job fetched for its own use since [base]. It goes into no commit and no snapshot. */
+    fun downloads(): List<Downloads.Found> = base().let { downloads(it, differing(it), untracked()) }
+
+    /** The [downloads] that somebody may miss. Nobody expects installed packages in a repository. */
+    fun leftOut(): List<Downloads.Found> = downloads().filter { it.kind != Downloads.Kind.PACKAGES }
+
+    private fun downloads(
+        commit: String,
+        changed: List<String>,
+        untracked: List<String>,
+    ): List<Downloads.Found> {
+        // A worker may have staged or committed a file itself. What the project had before stays part of it, whatever its size.
+        val staged = Downloads.among(root, changed, wanted).filterNot { isIn(commit, it.path) || isIn(MERGE_HEAD, it.path) }
+        return (Downloads.among(root, untracked, wanted) + staged).distinct()
+    }
+
+    private fun isIn(
+        commit: String,
+        path: String,
+    ): Boolean = git(listOf("git", "ls-tree", "--name-only", commit, "--", path)).let { it.exitCode == 0 && it.output.isNotBlank() }
+
+    private fun differing(commit: String): List<String> = listed("git", "diff", "--name-only", "-z", "--no-renames", commit, "--")
+
+    private fun untracked(): List<String> = listed("git", "ls-files", "--others", "--exclude-standard", "-z")
 
     /** Files that got git's marks of a conflict since [base] and still have them. */
     fun conflicted(): List<String> = ConflictMarks.filesIn(root, listOf(base()), git)
@@ -57,8 +86,10 @@ internal class TreeState(
     fun snapshot(): String? {
         val index = temporaryIndex() ?: return null
         val env = listOf("env", "GIT_INDEX_FILE=${index.path}")
-        val add = git(env + listOf("git", "add", "-A", "--", ".") + LEFTOVERS.map { ":(exclude,glob)**/$it/**" })
+        val downloads = downloads()
+        val add = git(env + Downloads.addAllBut(downloads) + LEFTOVERS.map { ":(exclude,glob)**/$it/**" })
         if (add.exitCode != 0) return null
+        if (downloads.isNotEmpty()) git(env + Downloads.unstage(downloads))
         val tree = git(env + listOf("git", "write-tree"))
         return tree.output.trim().takeIf { tree.exitCode == 0 && TREE_ID.matches(it) }
     }
@@ -100,6 +131,7 @@ internal class TreeState(
 
         /** Per-worktree scratch directory of the runner; never committed. */
         const val LOG_DIR = ".tessera/tmp"
+        private const val MERGE_HEAD = "MERGE_HEAD"
         private val TREE_ID = Regex("""[0-9a-f]{40,64}""")
         private val LEFTOVERS = listOf(".tessera", ".gradle", ".kotlin")
         private val OUTPUT_DIRS = setOf("build", "node_modules", "target")

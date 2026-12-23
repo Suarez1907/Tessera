@@ -6,14 +6,14 @@
     <string name="ui_kapat">Kapat</string>
     <string name="ui_markdown_kopyala">Markdown Kopyala</string>
     <string name="ui_secimi_temizle">Seçimi temizle</string>
-    <string name="ui_olculen_evrim_logaritmik">Ölçülen evrim (logaritmik)</string>
-    <string name="ui_her_gercek_gorev_tekrar_kosturulabilir_b">Her gerçek görev, tekrar koşturulabilir bir senaryoya dönüşür. Bir tur, şampiyon yapılandırmayı açık eksende değiştirir; </string>
+    <string name="ui_olculen_evrim_logaritmik">Ölçülen öz-gelişim</string>
+    <string name="ui_her_gercek_gorev_tekrar_kosturulabilir_b">CI\'ı yeşil biten her PR bir sınav görevi olur. Yeterince görev birikince Tessera kendi ayarlarını bu görevlerde dener ve yalnızca ölçülen bir kazanç varsa değiştirir. Denemeler sunucuda yürür, PR açmaz.</string>
     <string name="ui_yukleniyor">Yükleniyor…</string>
-    <string name="ui_ilk_egri_havuzda_tekrar_kosturulabilir_s">İlk eğri, havuzda tekrar koşturulabilir senaryolar birikince çıkar (tur için en az 8 seçim + 4 taze senaryo).</string>
+    <string name="ui_ilk_egri_havuzda_tekrar_kosturulabilir_s">İlk ölçüm için en az 12 görev gerekir; dördü daha önce hiç denenmemiş olmalı.</string>
     <string name="ui_bilesik_buyume">Bileşik büyüme</string>
     <string name="ui_eksen_basarisi">Eksen başarısı: </string>
     <string name="ui_sampiyonun_degistirdikleri">Şampiyonun değiştirdikleri:</string>
-    <string name="ui_olculen_evrim_gunluk_butcesi_usd_0_kapal">Ölçülen evrim günlük bütçesi (USD, 0 = kapalı)</string>
+    <string name="ui_olculen_evrim_gunluk_butcesi_usd_0_kapal">Öz-gelişim günlük bütçesi (USD, 0 = kapalı)</string>
     <string name="ui_csv_yi_kopyala">CSV\'yi kopyala</string>
     <string name="ui_gorev_basina_maliyet_turlar_boyunca_dusm">Görev başına maliyet (turlar boyunca, düşmesi beklenir)</string>
     <string name="ui_sohbetler">Sohbetler</string>
@@ -127,7 +127,6 @@
     <string name="ui_kv_cache" formatted="false">KV-Cache (%)</string>
     <string name="ui_harcama_dagilimi">Harcama Dağılımı</string>
     <string name="ui_henuz_kaydedilmis_maliyet_yok">Henüz kaydedilmiş maliyet yok.</string>
-    <string name="ui_agsl_sapphire_studio_motoru">AGSL Sapphire Studio Motoru</string>
     <string name="ui_test_telemetri">Test &amp; Telemetri</string>
     <string name="ui_repoyu_isit">Repoyu Isıt</string>
     <string name="ui_otonom_teshis">Otonom Teşhis</string>
@@ -339,7 +338,7 @@
     <string name="ui_gorevi_surdur">Görevi Sürdür</string>
     <string name="ui_calismayi_durdur">Çalışmayı Durdur</string>
     <string name="ui_plani_iptal_et">Planı İptal Et</string>
-    <string name="uif_senaryo_taze_tur_kabul_acik_eksenler">Senaryo: %1$s (taze %2$s) · Tur: %3$s · Kabul: %4$s · Açık eksenler: %5$s</string>
+    <string name="uif_senaryo_taze_tur_kabul_acik_eksenler">Biriken görev: %1$s (denenmemiş: %2$s) · Tur: %3$s · Kabul edilen değişiklik: %4$s</string>
     <string name="uif_ve_ekran_goruntuleri_silinir_harcamasi_m">\"%1$s\" ve ekran görüntüleri silinir. Harcaması maliyet panosunda kalır.</string>
     <string name="uif_dal">Dal · %1$s</string>
     <string name="uif_tutarlar_kayit_anindaki_fiyatlarla_hesap">Tutarlar kayıt anındaki fiyatlarla hesaplanır; TL karşılığı Ayarlar\'daki kurdan (1 USD = ₺%1$s).</string>

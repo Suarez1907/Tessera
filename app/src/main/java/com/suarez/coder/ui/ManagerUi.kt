@@ -103,10 +103,9 @@ fun ManagerSection(vm: ChatViewModel) {
     }
 
     Card {
-        Heading("Taslak Hakemi (DRAFT Kural & Antikor)")
+        Heading("Öğrenilen kural taslakları")
         Text(
-            "Model: " + com.suarez.coder.evolution.DraftJudge.resolveJudgeModel(s.draftJudgeModel, s.currentModel).ifBlank { "varsayılan" } +
-                " · Mimar modeli kilitli",
+            "Geçmiş hatalardan çıkan kural taslaklarını bir modele denetletir; onaylananlar telefonda yürüyen işlerde kullanılır. Model: " + com.suarez.coder.evolution.DraftJudge.resolveJudgeModel(s.draftJudgeModel, s.currentModel).ifBlank { "varsayılan" },
             style = MaterialTheme.typography.bodySmall,
             color = dim,
         )
@@ -115,15 +114,15 @@ fun ManagerSection(vm: ChatViewModel) {
             enabled = !vm.draftJudgeBusy && !vm.evoBusy,
             border = BorderStroke(1.dp, rule),
         ) {
-            Text(if (vm.draftJudgeBusy) "Hakem inceliyor…" else "Taslakları Hakeme İncelet", color = ink)
+            Text(if (vm.draftJudgeBusy) "Denetleniyor…" else "Taslakları denetlet", color = ink)
         }
         vm.draftJudgeReport?.let { rep ->
             Text(rep.summary, style = MaterialTheme.typography.bodySmall, color = ink)
             rep.decisions.take(8).forEach { d ->
                 val badge = when (d.verdict) {
-                    com.suarez.coder.evolution.DraftVerdict.PROMOTE -> "PROMOTE"
-                    com.suarez.coder.evolution.DraftVerdict.KEEP_FREE_ONLY -> "FREE_ONLY"
-                    com.suarez.coder.evolution.DraftVerdict.REJECT -> "REJECT"
+                    com.suarez.coder.evolution.DraftVerdict.PROMOTE -> "Onaylandı"
+                    com.suarez.coder.evolution.DraftVerdict.KEEP_FREE_ONLY -> "Yalnız ücretsiz denetimlerde"
+                    com.suarez.coder.evolution.DraftVerdict.REJECT -> "Reddedildi"
                 }
                 Text("[$badge] ${d.item.text.take(90)}", style = Mono.tiny, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(d.reason, style = MaterialTheme.typography.bodySmall, color = dim)

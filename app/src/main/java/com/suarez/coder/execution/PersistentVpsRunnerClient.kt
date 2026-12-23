@@ -155,10 +155,6 @@ class PersistentVpsRunnerClient(
         val parallelSwarmEnabled: Boolean = false,
         /** Swarm sub-branch ceiling, clamped to 2..3 on the wire. */
         val swarmMaxBranches: Int = 3,
-        /** Mutation Kill Score gate (default off → payload unchanged). */
-        val mutationGateEnabled: Boolean = false,
-        /** Mutant ceiling forwarded to :vps-runner, clamped to 1..12 on the wire. */
-        val mutationMaxMutants: Int = 6,
         val voiceTranscript: String = "",
         val visualProofEnabled: Boolean = false,
         /**
@@ -501,10 +497,6 @@ class PersistentVpsRunnerClient(
         if (req.parallelSwarmEnabled) {
             payload.put("parallelSwarmEnabled", true)
             payload.put("swarmMaxBranches", req.swarmMaxBranches.coerceIn(2, 3))
-        }
-        if (req.mutationGateEnabled) {
-            payload.put("mutationGateEnabled", true)
-            payload.put("mutationMaxMutants", req.mutationMaxMutants.coerceIn(1, 12))
         }
         req.voiceTranscript
             .trim()

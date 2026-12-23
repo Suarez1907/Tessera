@@ -48,6 +48,7 @@ import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.swarm.SwarmDagPlan
 import com.suarez.coder.memory.CoreEmbeddingBackend
+import com.suarez.coder.vps.core.Downloads
 import com.suarez.coder.wheel.NpuVirtualMemoryMmu
 import com.suarez.coder.wheel.SemanticWheelBus
 import com.suarez.coder.wheel.WheelGear
@@ -821,7 +822,7 @@ class VpsWheelJobRunner(
         private val chat =
             spec.conversation?.takeIf { coreChosen && !spec.evalOnly && !spec.readOnly }?.let { conversation ->
                 val git = gitOf(tools)
-                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = git), git, OnGitHub(), ::withoutSecrets, watchdogClock, resumed = spec.resumeHeadSha.isNotBlank(), change::fork)
+                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = git).apply { wanted = tools::isAskedFor }, git, OnGitHub(), ::withoutSecrets, watchdogClock, resumed = spec.resumeHeadSha.isNotBlank(), change::fork)
             }
 
         private inner class OnGitHub : ChatPullRequests {
@@ -881,7 +882,7 @@ class VpsWheelJobRunner(
         private fun changeIn(
             root: File,
             tools: VpsLocalTools,
-        ) = JobChange(root, spec.baseBranch.trim(), tools::fetchedBase, gitOf(tools))
+        ) = JobChange(root, spec.baseBranch.trim(), tools::fetchedBase, gitOf(tools)).apply { wanted = tools::isAskedFor }
 
         private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
@@ -1298,6 +1299,7 @@ class VpsWheelJobRunner(
                 setUpGodotIfNeeded()
                 setUpCargoIfNeeded()
                 tools.networkClosed = spec.evalOnly && envProvider(EVAL_NETWORK_FLAG) != "1"
+                tools.userWords = (spec.conversation?.history.orEmpty().filter { it.fromUser }.map { it.text } + task).joinToString("\n")
 
                 if (coreChosen && executeCore()) return
                 spec.conversation?.pictures?.size?.takeIf { it > 0 }?.let {
@@ -1864,7 +1866,9 @@ class VpsWheelJobRunner(
                 // ---- Mutation Kill Score kapısı (Killer-2, opt-in): yalnızca mutationGateEnabled == true ----
                 // Varsayılan (false) iken bu blok hiç çalışmaz → teslimat akışı %100 değişmez.
                 // Kapı yalnızca raporlar; survived mutant push'u engellemez (Draft PR gövdesine yazılır).
-                if (spec.effectiveMutationGateEnabled()) {
+                // The core leaves it out, whatever an older app asks for: it held a delivery up for 11 to 14 minutes on the
+                // user's server, found nothing in any of them, and changes nothing about what is delivered.
+                if (!coreRuns && spec.effectiveMutationGateEnabled()) {
                     val mutationRunner =
                         VpsMutationGateRunner(
                             tools = tools,
@@ -2118,6 +2122,7 @@ class VpsWheelJobRunner(
         /** The chat keeps what the user wrote while the job ran as the client sent it, because the next job compares it with the client's history. */
         private suspend fun hearUser(): List<UserMessage> {
             val messages = ctx.drainUserMessages()
+            messages.forEach { tools.userWords += "\n${it.text}" }
             val before = mainSession
             messages.forEachIndexed { i, message -> chat?.hear(message.text, (before?.messages?.size ?: 0) + i, before?.contextTokens ?: 0L, delivered()) }
             return messages.map { forWorker(it.copy(text = secretMasker.mask(it.text)), roles.outer) }
@@ -4849,6 +4854,7 @@ class VpsWheelJobRunner(
                             .mapNotNull { line ->
                                 if (line.startsWith("??") && line.length > 3) line.drop(3).trim().removeSurrounding("\"") else null
                             }.toList()
+                            .let(tools::withoutDownloads)
                     }
                 }.getOrDefault(emptyList())
             val workerFinalSummary =
@@ -5621,6 +5627,7 @@ class VpsWheelJobRunner(
         ): VpsParallelSwarmRunner.SubWorkerOutcome {
             val host = JobCoreHost(gear, branch)
             val worker = host.worker
+            branch.tools.userWords = tools.userWords
             val setup =
                 CoreHarness.Setup(
                     task = BranchTask.task(branch),
@@ -5813,9 +5820,10 @@ class VpsWheelJobRunner(
                                 continue
                             }
                         }
-                        selfReview = outcome.summary
+                        val leftOut = if (outcome.changedFiles.isEmpty()) emptyList() else core.toolbox.tree.leftOut()
+                        selfReview = outcome.summary + if (leftOut.isEmpty()) "" else "\n\n${Downloads.noteForUser(leftOut)}"
                         lastWords = ""
-                        workerSummaries += outcome.summary
+                        workerSummaries += selfReview
                         allTouchedFiles += outcome.changedFiles
                         turnChangedPaths.invalidate()
                         if (spec.readOnly) {

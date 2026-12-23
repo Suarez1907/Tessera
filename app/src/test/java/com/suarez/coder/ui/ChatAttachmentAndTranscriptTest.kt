@@ -126,7 +126,7 @@ class ChatAttachmentAndTranscriptTest {
         assertTrue(vm.contains("\"free_tier\", \"free_tier_rotate\""))
         assertTrue(vm.contains("fun ChatViewModel.applyFreeTierEvent("))
         // Olay ayrıştırıcı anahtar alanını okumamalı.
-        val parser = vm.substringAfter("internal fun ChatViewModel.applyFreeTierEvent(").substringBefore("private fun recordBenchmarkSummary")
+        val parser = vm.substringAfter("internal fun ChatViewModel.applyFreeTierEvent(").substringBefore("\n}\n")
         assertTrue(!parser.contains("optString(\"apiKey\")"))
         assertTrue(!parser.contains("optString(\"token\")"))
     }

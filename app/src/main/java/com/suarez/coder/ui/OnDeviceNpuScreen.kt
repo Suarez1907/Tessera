@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,10 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,26 +79,17 @@ import com.suarez.coder.ui.components.TesseraScreenHeader
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.pressScale
-import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
-
-/** NPU Wheel v2 telemetri kartının LazyColumn anahtarı. */
-private const val NPU_WHEEL_V2_TELEMETRY_KEY = "npu-wheel-v2" + "-telemetry" // gitleaks:allow
 
 private data class NpuPresetBenchMeta(
     val preset: OnDeviceEmbeddingManager.ModelPreset,
     val shortName: String,
     val sizeLabel: String,
-    val speedScore: Float,
-    val qualityScore: Float,
     val tone: TesseraTone,
 )
 
@@ -112,25 +98,19 @@ private val NPU_MODEL_COMPARISONS =
         NpuPresetBenchMeta(
             preset = OnDeviceEmbeddingManager.ModelPreset.MINILM_L6_V2,
             shortName = "all-MiniLM-L6-v2",
-            sizeLabel = "~22 MB · Hızlı",
-            speedScore = 0.96f,
-            qualityScore = 0.72f,
+            sizeLabel = "~22 MB · en küçüğü, İngilizce ağırlıklı",
             tone = TesseraTone.BOTS,
         ),
         NpuPresetBenchMeta(
             preset = OnDeviceEmbeddingManager.ModelPreset.MULTILINGUAL_E5_SMALL,
             shortName = "multilingual-e5-small",
-            sizeLabel = "~113 MB · Çok Dilli TR+Kod",
-            speedScore = 0.80f,
-            qualityScore = 0.86f,
+            sizeLabel = "~113 MB · Türkçe dahil çok dilli",
             tone = TesseraTone.CHAT,
         ),
         NpuPresetBenchMeta(
             preset = OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2,
             shortName = "EmbeddingGemma 2",
-            sizeLabel = "~330 MB · 768-dim / 256-dim MRL",
-            speedScore = 0.68f,
-            qualityScore = 0.97f,
+            sizeLabel = "~330 MB · en büyüğü, çok dilli",
             tone = TesseraTone.NPU,
         ),
     )
@@ -142,9 +122,9 @@ internal fun npuPresetSizeLabel(
     selected: Boolean,
 ): String {
     if (preset != OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2) return fallbackLabel
-    if (!selected) return "~330 MB · 768-dim / 256-dim MRL"
-    val activeDim = if (targetVectorDim == OnDeviceEmbeddingManager.MATRYOSHKA_DIMS) "256-dim MRL" else "768-dim"
-    return "~330 MB · 768-dim / 256-dim MRL ($activeDim)"
+    if (!selected) return fallbackLabel
+    val activeDim = if (targetVectorDim == OnDeviceEmbeddingManager.MATRYOSHKA_DIMS) "hafif 256-dim" else "tam 768-dim"
+    return "~330 MB · çok dilli · $activeDim"
 }
 
 /**
@@ -264,8 +244,8 @@ fun OnDeviceNpuScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // 1. Koyu Safir Mozaik Kart + Çift Yönlü Dönen Çekirdek Yörünge Animasyonu
-                item(key = "npu-hero-orbit") {
+                // 1. The model on the phone: where it runs, its measured speed and size
+                item(key = "npu-hero") {
                     TesseraDarkSapphireCard(showMosaicGrid = true) {
                         Column(
                             modifier =
@@ -281,12 +261,12 @@ fun OnDeviceNpuScreen(
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        "Sinirsel Vektör Çekirdeği",
+                                        "Cihazdaki arama modeli",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = Color.White,
                                     )
                                     Text(
-                                        "NNAPI → 4-thread CPU XNNPACK → BM25",
+                                        "NPU yoksa işlemcide, model yoksa kelime aramasıyla çalışır",
                                         style = Mono.tiny,
                                         color = Color.White.copy(alpha = 0.74f),
                                     )
@@ -310,13 +290,6 @@ fun OnDeviceNpuScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                NpuDualOrbitCoreCanvas(
-                                    phaseSec = { telemetry.frameTimeSec.toFloat() },
-                                    animate = telemetry.clockRunning && s.agslQualityMode != AgslQualityMode.POWER_SAVE_0FPS,
-                                    accelLabel = activeAccel.shortLabel,
-                                    accentColor = accelColor,
-                                    modifier = Modifier.size(112.dp),
-                                )
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -331,7 +304,7 @@ fun OnDeviceNpuScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                         NpuHeroStatBox(
-                                            label = "Kosinüs",
+                                            label = "Benzerlik",
                                             value = cosineText,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -346,13 +319,19 @@ fun OnDeviceNpuScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                         NpuHeroStatBox(
-                                            label = "Matryoshka",
+                                            label = "Vektör",
                                             value = "${embState.vectorDim}-dim",
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
                             }
+
+                            Text(
+                                npuRoleLine(s.executionMode, s.npuGuidedVpsExecution),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
 
                             if (embState.benchmarkSummary.isNotBlank()) {
                                 Text(
@@ -478,7 +457,7 @@ fun OnDeviceNpuScreen(
                     ExecutionModeSelectorCard(vm = vm)
                 }
 
-                // 2. 3 Model Karşılaştırma Çubukları
+                // 2. Model choice
                 item(key = "npu-model-comparison") {
                     TesseraSurfaceCard {
                         Column(
@@ -495,12 +474,12 @@ fun OnDeviceNpuScreen(
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "3 Model Karşılaştırması",
+                                        "Arama modeli seç",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        "Hız vs Anlamsal Kalite · APK içine gömülmez",
+                                        "Seçtiğin model ayrıca indirilir",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = coder.muted,
                                     )
@@ -698,8 +677,11 @@ fun OnDeviceNpuScreen(
                     }
                 }
 
-                item(key = "npu-impact-savings") {
-                    NpuImpactSavingsCard(snapshot = vm.npuImpact)
+                // Only once there is something to show: with work on the server it would be four zeros.
+                if (vm.npuImpact.hasSomethingToShow()) {
+                    item(key = "npu-impact-savings") {
+                        NpuImpactSavingsCard(snapshot = vm.npuImpact)
+                    }
                 }
 
                 item(key = "npu-device-shields") {
@@ -726,58 +708,6 @@ fun OnDeviceNpuScreen(
                             vm.refreshSettings()
                         },
                     )
-                }
-
-                // 3b. NPU Wheel v2 Telemetri Kartı (Çift Merkezli L1 + FailureChord + Hiperçark Önek)
-                item(key = NPU_WHEEL_V2_TELEMETRY_KEY) {
-                    val wt = vm.wheelTelemetry
-                    val hashShort = if (wt.activePrefixHash.isNotBlank()) "#${wt.activePrefixHash.take(8)}" else "—"
-                    TesseraSurfaceCard {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    "NPU Wheel v2 · Dual-Hub & Hiperçark",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                val fromVps = vm.wheelTelemetryFromVps
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color =
-                                        if (fromVps) {
-                                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f)
-                                        } else {
-                                            coder.muted.copy(alpha = 0.14f)
-                                        },
-                                ) {
-                                    Text(
-                                        if (fromVps) "VPS Canlı" else "Yerel",
-                                        style = Mono.tiny,
-                                        color = if (fromVps) TesseraSpatialPalette.PrimaryBlue else coder.muted,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                "${intel.wheelActiveRingLabel} · Paralel İşçi: ${wt.parallelWorkerCount} · FailureChord: ${wt.failureChordCount}",
-                                style = Mono.tiny,
-                                color = TesseraSpatialPalette.PrimaryBlue,
-                            )
-                            Text(
-                                "L1 Kilit: ${wt.l1LockedFilesCount} dosya (çakışma: ${wt.l1LockConflictCount}) · Önek Hash: $hashShort · Cache Tekrar: %${wt.prefixCacheReusePercent}",
-                                style = Mono.tiny,
-                                color = coder.muted,
-                            )
-                        }
-                    }
                 }
 
                 // 4. EmbeddingGemma 2 Vision Tower (Görsel → Compose/UI Ortak Uzay)
@@ -948,100 +878,6 @@ fun OnDeviceNpuScreen(
 
 @Suppress("ktlint:standard:function-naming")
 @Composable
-private fun NpuDualOrbitCoreCanvas(
-    phaseSec: () -> Float,
-    animate: Boolean,
-    accelLabel: String,
-    accentColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val angleBase = if (animate) phaseSec() else 0f
-            val center = Offset(size.width * 0.5f, size.height * 0.5f)
-            val outerR = (minOf(size.width, size.height) * 0.44f).coerceAtLeast(10f)
-            val innerR = outerR * 0.64f
-
-            // Dış yörünge (saat yönünde)
-            drawCircle(
-                color = Color.White.copy(alpha = 0.22f),
-                radius = outerR,
-                center = center,
-                style =
-                    Stroke(
-                        width = 1.6.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
-                    ),
-            )
-            val outerAngle = angleBase * 0.85f
-            for (i in 0 until 3) {
-                val theta = outerAngle + (i * (2f * PI.toFloat() / 3f))
-                val nodeCenter =
-                    Offset(
-                        x = center.x + cos(theta) * outerR,
-                        y = center.y + sin(theta) * outerR,
-                    )
-                drawCircle(
-                    color = accentColor.copy(alpha = 0.38f),
-                    radius = 5.dp.toPx(),
-                    center = nodeCenter,
-                )
-                drawCircle(
-                    color = accentColor,
-                    radius = 2.6.dp.toPx(),
-                    center = nodeCenter,
-                )
-            }
-
-            // İç yörünge (saat yönünün tersine)
-            drawCircle(
-                color = TesseraSpatialPalette.AuroraViolet.copy(alpha = 0.42f),
-                radius = innerR,
-                center = center,
-                style = Stroke(width = 1.4.dp.toPx()),
-            )
-            val innerAngle = -angleBase * 1.35f + 0.5f
-            for (i in 0 until 3) {
-                val theta = innerAngle + (i * (2f * PI.toFloat() / 3f))
-                val nodeCenter =
-                    Offset(
-                        x = center.x + cos(theta) * innerR,
-                        y = center.y + sin(theta) * innerR,
-                    )
-                drawCircle(
-                    color = TesseraSpatialPalette.AuroraViolet.copy(alpha = 0.9f),
-                    radius = 2.4.dp.toPx(),
-                    center = nodeCenter,
-                )
-            }
-
-            // Çekirdek halosu
-            drawCircle(
-                color = accentColor.copy(alpha = 0.24f),
-                radius = outerR * 0.40f,
-                center = center,
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = Color.White.copy(alpha = 0.14f),
-            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.30f)),
-        ) {
-            Text(
-                text = accelLabel,
-                style = Mono.micro.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
-    }
-}
-
-@Suppress("ktlint:standard:function-naming")
-@Composable
 private fun NpuHeroStatBox(
     label: String,
     value: String,
@@ -1145,54 +981,24 @@ private fun NpuModelComparisonBarRow(
                 }
             }
 
-            NpuComparisonTrack("Hız", meta.speedScore, meta.tone.fg)
-            NpuComparisonTrack("Kalite", meta.qualityScore, TesseraSpatialPalette.PrimaryBlue)
         }
     }
 }
 
-@Suppress("ktlint:standard:function-naming")
-@Composable
-private fun NpuComparisonTrack(
-    label: String,
-    fraction: Float,
-    color: Color,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            label,
-            style = Mono.micro,
-            color = coder.muted,
-            modifier = Modifier.width(44.dp),
-        )
-        Box(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(coder.border),
-        ) {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth(fraction.coerceIn(0.05f, 1f))
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(color),
-            )
-        }
-        Text(
-            "%${(fraction * 100).toInt()}",
-            style = Mono.micro,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+/** What the model on the phone does for the work, in the chosen mode. */
+internal fun npuRoleLine(
+    mode: ExecutionMode,
+    guidesServer: Boolean,
+): String =
+    when {
+        mode == ExecutionMode.HYBRID_PHONE_VPS && guidesServer ->
+            "Hibrit modda, işle ilgili olabilecek dosyaları telefonda arar ve sunucudaki işçiye ipucu olarak verir."
+
+        mode == ExecutionMode.VPS_PERSISTENT ->
+            "Şu anki modda iş tümüyle sunucuda yürür, bu model işe katılmaz. Katılması için Hibrit modu seç."
+
+        else -> "Telefonda yürüyen işlerde ilgili dosyaları ve geçmiş çözümleri arar."
     }
-}
 
 @Suppress("ktlint:standard:function-naming")
 @Composable
