@@ -551,7 +551,7 @@ private fun KonseyTopBar(
                                 if (state.isDebateActive) {
                                     state.phaseHeadline()
                                 } else {
-                                    "Başkan: ${config.chairmanLabel()} · ${config.debateRounds} tur"
+                                    "Başkan: ${shortModel(config.chairmanLabel())} · ${config.debateRounds} tur"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (state.isDebateActive) TesseraSpatialPalette.PrimaryBlue else coder.muted,
@@ -683,7 +683,7 @@ private fun KonseyEmptyState(
         KonseyCrownAvatar(size = 64.dp)
         Text(stringResource(R.string.ui_konsey), style = MaterialTheme.typography.headlineMedium)
         Text(
-            "${config.seats.size} model ${config.debateRounds} tur tartışır, anonim oylar; ${config.chairmanLabel()} nihai kararı sentezler.",
+            "${config.seats.size} model ${config.debateRounds} tur tartışır, anonim oylar; ${shortModel(config.chairmanLabel())} nihai kararı sentezler.",
             style = MaterialTheme.typography.bodyMedium,
             color = coder.muted,
         )

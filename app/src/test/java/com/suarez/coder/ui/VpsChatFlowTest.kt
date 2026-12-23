@@ -2,6 +2,9 @@ package com.suarez.coder.ui
 
 import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.mcp.McpRegistry
+import com.suarez.coder.mcp.McpServerConfig
+import java.io.File
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -14,7 +17,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 
 /** One chat with a runner that keeps conversations: every message is a job, and what is said during a job reaches it. */
 @RunWith(RobolectricTestRunner::class)
@@ -57,6 +59,39 @@ class VpsChatFlowTest : VpsChatTestBase() {
         assertEquals("GREEN", vm.messages.filterIsInstance<ChatMessage.Assistant>().last().delivery!!.ci)
         assertNull(vm.streamingText)
         assertEquals(7, vm.prForSession(vm.currentSessionId)!!.second)
+    }
+
+    @Test
+    fun theRunnerGetsTheUsersServicesOnceAndNotAgain() {
+        vm.settings.mcpServers = McpRegistry.serversToJson(listOf(McpServerConfig("Takvim", "https://mcp.example.com/mcp", authHeader = "Bearer k")))
+        runner.has = ""
+        vm.onInputChanged("takvimimde ne var?")
+        pump { runner.shared.size == 1 }
+        val service = runner.shared.single().getJSONArray("services").getJSONObject(0)
+        assertEquals("https://mcp.example.com/mcp", service.getString("url"))
+        assertEquals("Bearer k", service.getString("auth"))
+
+        runner.script += listOf(answered("Toplantı var."))
+        runner.script += listOf(answered("Yok."))
+        vm.send("takvimimde ne var?")
+        pump { !vm.running && said().size == 2 }
+        vm.onInputChanged("yarın?")
+        vm.send("yarın?")
+        pump { !vm.running && said().size == 4 }
+        assertEquals("the runner already has them", 1, runner.shared.size)
+        vm.settings.mcpServers = ""
+    }
+
+    @Test
+    fun aRunnerThatKnowsNoServicesIsSentNone() {
+        vm.settings.mcpServers = McpRegistry.serversToJson(listOf(McpServerConfig("Takvim", "https://mcp.example.com/mcp")))
+        runner.script += listOf(answered("Merhaba."))
+        vm.onInputChanged("merhaba")
+        pump { runner.warmed!!.size == 1 }
+        vm.send("merhaba")
+        pump { !vm.running && said().size == 2 }
+        assertTrue(runner.shared.isEmpty())
+        vm.settings.mcpServers = ""
     }
 
     @Test

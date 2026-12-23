@@ -174,7 +174,7 @@ internal fun phaseOf(step: WorkStep): String =
         WorkStep.Kind.LOOK -> "Sayfaya bakıyor"
         WorkStep.Kind.PICTURE -> "Görsele bakıyor"
         WorkStep.Kind.CHECK -> "Denetliyor"
-        WorkStep.Kind.GAP, WorkStep.Kind.OTHER -> "Çalışıyor"
+        WorkStep.Kind.GAP, WorkStep.Kind.OTHER -> if (step.tool == WorkStep.SERVICE) "Bağlı servise soruyor" else "Çalışıyor"
     }
 
 private val TEST_COMMAND = Regex("""(?i)\b(pytest|unittest|jest|vitest|mocha|phpunit|rspec|ctest)\b|\btest\w*\b""")

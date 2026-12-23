@@ -32,9 +32,11 @@ internal fun EffortChips(
             FilterChip(
                 selected = selected == effort,
                 onClick = { onSelect(effort) },
-                label = { Text(if (effort == "auto") "Oto" else effort, style = Plain.micro) },
+                label = { Text(LABELS[effort] ?: effort, style = Plain.micro) },
                 modifier = Modifier.testTag("effort_$effort"),
             )
         }
     }
 }
+
+private val LABELS = mapOf("auto" to "Oto", "minimal" to "En az", "low" to "Düşük", "medium" to "Orta", "high" to "Yüksek", "xhigh" to "Çok yüksek", "max" to "En çok")

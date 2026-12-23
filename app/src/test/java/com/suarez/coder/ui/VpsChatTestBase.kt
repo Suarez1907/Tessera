@@ -38,6 +38,10 @@ abstract class VpsChatTestBase {
         /** What the runner was told while the user typed, or null for one that does not know about it yet. */
         @Volatile var warmed: CopyOnWriteArrayList<JSONObject>? = CopyOnWriteArrayList()
 
+        /** What the runner says its abilities are when a job is made ready, and what it was sent since. Null is an older runner. */
+        @Volatile var has: String? = null
+        val shared = CopyOnWriteArrayList<JSONObject>()
+
         /** How often the app asked whether the runner is there. */
         val healthChecks = AtomicInteger()
         val heard = CopyOnWriteArrayList<String>()
@@ -64,7 +68,12 @@ abstract class VpsChatTestBase {
             return when {
                 path == "/v2/jobs/warm" && warmed != null -> {
                     warmed!! += JSONObject(request.body.readUtf8())
-                    MockResponse().setResponseCode(202).setBody("""{"ok":true}""")
+                    MockResponse().setResponseCode(202).setBody(JSONObject().put("ok", true).put("abilities", has).toString())
+                }
+                path == "/v2/abilities" && request.method == "PUT" -> {
+                    shared += JSONObject(request.body.readUtf8())
+                    has = shared.last().getString("stamp")
+                    MockResponse().setBody("""{"ok":true}""")
                 }
                 path == "/health" -> MockResponse().also { healthChecks.incrementAndGet() }.setBody("""{"ok":true,"persistent_runner":true}""")
                 path == "/v2/jobs" && request.method == "POST" -> {

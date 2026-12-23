@@ -11,7 +11,7 @@ enum class UnifiedThreadFilter(
 ) {
     ALL("Tümü"),
     CHATS("Sohbetler"),
-    VPS_JOBS("VPS İşleri"),
+    VPS_JOBS("Sunucu işleri"),
 }
 
 enum class UnifiedThreadKind {
@@ -84,7 +84,7 @@ fun buildUnifiedThreads(
                 UnifiedThread(
                     kind = UnifiedThreadKind.VPS_JOB,
                     id = job.jobId,
-                    title = repoShortName(job.repo).ifBlank { "VPS İşi" },
+                    title = repoShortName(job.repo).ifBlank { "Sunucu işi" },
                     subtitle = job.newBranch.ifBlank { job.baseBranch }.ifBlank { job.jobId },
                     badge = badgeFor(job),
                     sortAtMs = maxOf(job.createdAtMs, job.startedAtMs, job.finishedAtMs),

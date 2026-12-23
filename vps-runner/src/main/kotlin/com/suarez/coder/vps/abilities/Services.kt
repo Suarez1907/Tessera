@@ -18,7 +18,7 @@ class ServiceTool(
     val name: String,
     val description: String,
     val schema: JSONObject,
-    /** It changes nothing. Servers say so themselves; without a word about it the tool counts as one that writes. */
+    /** It changes nothing. Servers can say so themselves; many do not, and then the name of the tool decides. */
     val readOnly: Boolean,
 ) {
     val id: String get() = "$service.$name"
@@ -57,11 +57,27 @@ class ServiceTool(
             o: JSONObject,
         ) = ServiceTool(service, o.getString("name"), o.optString("description"), o.optJSONObject("schema") ?: JSONObject(), o.optBoolean("readOnly"))
 
+        private val WORD_END = Regex("(?<=[a-z])(?=[A-Z])|[^A-Za-z]+")
+        private val READING = "ask browse count describe explain fetch find get info inspect list lookup read resolve search show status summarize view".split(' ').toSet()
+        private val WRITING =
+            (
+                "add append approve archive assign book buy cancel clear click close comment copy create delete deploy disable drop edit enable exec execute fill " +
+                    "import insert install invite mark merge move order patch pay post publish push put remove rename replace reply reset restart restore run " +
+                    "save send set start stop submit trash trigger type update upload write"
+            ).split(' ').toSet()
+
+        private fun onlyReads(o: JSONObject): Boolean {
+            val said = o.optJSONObject("annotations")
+            if (said != null && said.has("readOnlyHint")) return said.optBoolean("readOnlyHint")
+            val words = o.getString("name").split(WORD_END).map { it.lowercase() }
+            return words.any { it in READING } && words.none { it in WRITING }
+        }
+
         /** An entry of a server's `tools/list`. */
         fun listed(
             service: String,
             o: JSONObject,
-        ) = ServiceTool(service, o.getString("name"), o.optString("description"), o.optJSONObject("inputSchema") ?: JSONObject(), o.optJSONObject("annotations")?.optBoolean("readOnlyHint") == true)
+        ) = ServiceTool(service, o.getString("name"), o.optString("description"), o.optJSONObject("inputSchema") ?: JSONObject(), onlyReads(o))
     }
 }
 

@@ -65,7 +65,7 @@ class Settings(
                 }
             } catch (second: Exception) {
                 storageWarning = "Bu cihazda şifreli depolama kullanılamıyor (${second.javaClass.simpleName}). Anahtarlar uygulama " +
-                    "verisinde şifresiz duruyor; yalnızca uygulama erişebilir ama cihaz yedeğine girmemesi için allowBackup kapalı."
+                    "verisinde şifresiz duruyor; onları yalnızca bu uygulama okuyabilir ve cihaz yedeğine girmezler."
                 return context.getSharedPreferences("coder_plain", Context.MODE_PRIVATE)
             }
         }

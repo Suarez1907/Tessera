@@ -180,7 +180,7 @@ fun VpsJobsDialog(
                 Text("Kapat")
             }
         },
-        title = { Text(if (ctl.selectedJobId != null) "İş Raporu" else "VPS İşleri") },
+        title = { Text(if (ctl.selectedJobId != null) "İş Raporu" else "Sunucu işleri") },
         text = {
             val selectedId = ctl.selectedJobId
             if (selectedId != null) {
@@ -201,7 +201,7 @@ fun VpsJobsDialog(
                         val report = remember(fallback) { vpsJobCleanReport(fallback) }
                         ResultSummaryCard(
                             report = report,
-                            title = fallback.repo.ifBlank { "VPS İşi" },
+                            title = fallback.repo.ifBlank { "Sunucu işi" },
                         )
                         if (selectedFailure != null && selectedFailure.hasContent) {
                             VpsFailureSummaryCallout(
@@ -405,7 +405,7 @@ private fun VpsJobRow(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        job.repo.ifBlank { "VPS İşi" },
+                        job.repo.ifBlank { "Sunucu işi" },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,

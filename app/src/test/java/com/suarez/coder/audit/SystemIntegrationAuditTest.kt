@@ -554,7 +554,7 @@ class SystemIntegrationAuditTest {
         assertTrue(onnxTokenizerKt.contains("fromVocabTxt") && onnxTokenizerKt.contains("fromTokenizerJson"))
         assertTrue(embMgrKt.contains("OnnxEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
         assertTrue(chatVmKt.contains("benchmarkEmbeddings"))
-        assertTrue(npuScreenKt.contains("benchmarkEmbeddings") && npuScreenKt.contains("Telefondan Dosya Seç"))
+        assertTrue(npuScreenKt.contains("benchmarkEmbeddings") && npuScreenKt.contains("ui_telefondan_dosya_sec"))
     }
 
     @Test

@@ -99,6 +99,16 @@ class ServicesTest {
     }
 
     @Test
+    fun aToolThatSaysNothingAboutItselfIsJudgedByItsName() {
+        fun reads(name: String, hint: Boolean? = null) =
+            ServiceTool.listed("s", JSONObject().put("name", name).also { o -> hint?.let { o.put("annotations", JSONObject().put("readOnlyHint", it)) } }).readOnly
+        for (name in listOf("ask_question", "resolve-library-id", "notion-search", "getUserInfo", "API-get-page")) assertTrue(name, reads(name))
+        for (name in listOf("create_issue", "get_or_create_user", "searchAndReplace", "query", "execute_sql", "sync")) assertFalse(name, reads(name))
+        assertTrue("its own word counts first", reads("run_report", hint = true))
+        assertFalse(reads("get_token", hint = false))
+    }
+
+    @Test
     fun aProgramThatIsNotThereSaysSoAndKeepsNothingBack() {
         val missing = ServiceConfig("gone", command = "/no/such/program")
         services.keep(listOf(missing))

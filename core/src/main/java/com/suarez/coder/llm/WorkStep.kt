@@ -51,7 +51,7 @@ data class WorkStep(
                 Kind.PICTURE -> "Görseli okuyan"
                 Kind.CHECK -> "Denetim"
                 Kind.GAP -> return "Bitirmeden önce eksik bulundu: $target"
-                Kind.OTHER -> tool
+                Kind.OTHER -> if (tool == SERVICE) "Servis" else tool
             }
         val lines = if (added > 0 || removed > 0) " (+$added −$removed)" else ""
         val end = if (state == State.FAILED) " · başarısız" else ""
@@ -73,6 +73,9 @@ data class WorkStep(
     companion object {
         const val WEB_SEARCH = "web_search"
         const val VIEW_PAGE = "view_page"
+
+        /** A tool of a service that the user connected. */
+        const val SERVICE = "use_service"
 
         /** Name of the step in which another model tells one that cannot see what the user's pictures show. */
         const val PICTURE = "picture"

@@ -317,7 +317,7 @@ private fun SettingsTab(vm: ChatViewModel) {
 
         EvoCard {
             CardTitle("Model ve bütçe")
-            Text(stringResource(R.string.uif_mimar_kilitli, s.architectModel), style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
+            Text(stringResource(R.string.uif_mimar_kilitli, shortModel(s.architectModel)), style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
             Text(stringResource(R.string.ui_evrim_modeli_mimar_secimini_okumaz_ve_ya), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
             // Any provider with a key can run evolution; OpenRouter and Gemini keep their own fields.
             val providers = com.suarez.coder.data.Provider.entries
@@ -764,7 +764,7 @@ private fun ModelsTab(vm: ChatViewModel) {
     var domain by remember { mutableStateOf(0) }
     val domains = listOf(null, TaskDomain.UI_COMPOSE, TaskDomain.KOTLIN_CORE, TaskDomain.CI_GRADLE_YAML, TaskDomain.GAME_3D_SCRIPT)
     MonoChips(listOf("Tümü", "Arayüz", "Çekirdek", "CI", "Oyun"), domain) { domain = it }
-    Text(stringResource(R.string.uif_mimar_kilitli, s.architectModel), style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
+    Text(stringResource(R.string.uif_mimar_kilitli, shortModel(s.architectModel)), style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
     val selected = domains[domain]
     val rows = vm.evoCtg.filter { selected == null || it.domain == selected }
     if (rows.isEmpty()) Text(stringResource(R.string.ui_bu_alanda_henuz_uygulayici_olcumu_yok), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
@@ -851,7 +851,7 @@ private fun MotorTab(vm: ChatViewModel) {
             Text(stringResource(R.string.uif_varyant_gorev_ctg, ab.variantN, fmt(ab.variantCtg)), style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
             if (ab.note.isNotBlank()) Text(ab.note, style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
         }
-        Text(stringResource(R.string.uif_mimar_kilitli, s.architectModel), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
+        Text(stringResource(R.string.uif_mimar_kilitli, shortModel(s.architectModel)), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
         OutlinedButton(onClick = { vm.evoResetAb() }, border = BorderStroke(1.dp, Mono2.line)) { Text(stringResource(R.string.ui_sifirla), color = Mono2.strong) }
     }
     EvoCard {

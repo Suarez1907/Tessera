@@ -90,7 +90,7 @@ class UnifiedThreadsTest {
                 listOf(job("j3", status = "queued", repo = "", newBranch = "")),
             ).single()
 
-        assertEquals("VPS İşi", row.title)
+        assertEquals("Sunucu işi", row.title)
         assertEquals("main", row.subtitle)
     }
 

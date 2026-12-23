@@ -1650,7 +1650,7 @@ private fun PhonePage(vm: ChatViewModel) {
             "Gemini'nin ücretsiz countTokens ucuyla hesaplanır.",
         ) { s.tokenPreview = it }
         SwitchSetting(
-            "Canlı akış devre kesicisi",
+            "Boşa giden cevabı kes",
             "Tekrar, düzyazı ve tam dosya yazımını keser",
             s.streamWatchdog,
             "Yanıt raydan çıkarsa akış durur, tüketilen token kaydedilir ve en fazla bir kez yeniden denenir. Kilitli mimar modeli değişmez.",
@@ -1658,7 +1658,7 @@ private fun PhonePage(vm: ChatViewModel) {
             s.streamWatchdog = it
         }
         SwitchSetting(
-            "Arka plan Flex/Ekonomik katman arbitrajı",
+            "Arka plan işlerinde ucuz hat",
             "Acil olmayan işlerde indirimli uç",
             s.flexArbitrage,
             "Evolution, beceri sentezi ve repo sentinel arka plan işleri destekleyen sağlayıcıda Flex veya ekonomik yönlendirme kullanır. Destek yoksa standart uç noktaya düşer.",

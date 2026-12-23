@@ -113,7 +113,7 @@ fun VpsJobDetailPane(
         ) {
             TextButton(onClick = onBack) { Text("← Liste") }
             Text(
-                (detail?.repo ?: fallback?.repo)?.ifBlank { "VPS İşi" } ?: "VPS İşi",
+                (detail?.repo ?: fallback?.repo)?.ifBlank { "Sunucu işi" } ?: "Sunucu işi",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -280,7 +280,7 @@ private fun TerminalJobPane(
     val report = androidx.compose.runtime.remember(detail) { vpsDetailReport(detail) }
     ResultSummaryCard(
         report = report,
-        title = detail.repo.ifBlank { "VPS İşi" },
+        title = detail.repo.ifBlank { "Sunucu işi" },
     )
     val st = detail.status.name.lowercase(java.util.Locale.US)
     val canResume = detail.isTerminal && (st == "failed" || st == "error" || st == "cancelled" || st == "canceled")

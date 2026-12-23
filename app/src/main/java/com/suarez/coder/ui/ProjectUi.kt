@@ -445,7 +445,7 @@ private fun DrawerVpsJobRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DrawerPill("VPS İşi", coder.architect)
+                    DrawerPill("Sunucu işi", coder.architect)
                     if (thread.badge.label.isNotBlank()) DrawerPill(thread.badge.label, badgeAccent(thread.badge))
                     if (thread.sortAtMs > 0L) {
                         Text(fmt.format(Date(thread.sortAtMs)), style = Plain.tiny, color = coder.muted, maxLines = 1, softWrap = false)

@@ -99,7 +99,7 @@ class KonseyController(
 
     fun konseyListPreview(): String {
         val state = konseyState
-        val chairman = konseyConfig.chairmanLabel()
+        val chairman = shortModel(konseyConfig.chairmanLabel())
         return when {
             state.isDebateActive -> {
                 val speaker = state.activeSpeakerName?.takeIf { it.isNotBlank() }
