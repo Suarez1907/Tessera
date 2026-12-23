@@ -119,8 +119,8 @@ class ColabTool internal constructor(
         minutes: Double,
         stop: Boolean = false,
     ): Result {
-        val lease = colab.leaseOf(owner) ?: return Result("ERROR: there is no machine, so nothing runs. Give a command.")
-        if (!lease.isRunning) return Result("ERROR: nothing runs on the machine. Give a command.")
+        val lease = colab.leaseOf(owner)
+        if (lease?.isRunning != true) return Result(account(lease))
         adopt(lease)
         val until = endOf(minutes)
         return follow(lease, poll(lease, JSONObject().put("stop", stop).put("run", lease.runs), until), until, isStopped = stop)
@@ -280,6 +280,13 @@ class ColabTool internal constructor(
         return runCatching { colab.download(lease, "${colab.base}/runs/${lease.runs}.log", target) }.exceptionOrNull().let { if (it == null) "[harness] Full output: $name" else null }
     }
 
+    /** So that a question about the units needs no machine. */
+    private fun account(lease: Colab.Lease?): String {
+        val left = colab.usage(ACCOUNT_AGE_MS)?.let { "%.1f compute units are left".format(Locale.ROOT, it.balance) } ?: "Google does not say how many compute units are left"
+        val limit = "One job may use %.1f".format(Locale.ROOT, colab.jobLimit)
+        return "Nothing runs${if (lease == null) ", and there is no machine" else " on the ${lease.machine.id} machine"}. $left. $limit, this one used %.2f.".format(Locale.ROOT, spent)
+    }
+
     private fun tookSec(): Long = (System.currentTimeMillis() - startedMs) / 1_000
 
     private fun cost(): String {
@@ -294,6 +301,7 @@ class ColabTool internal constructor(
         internal const val DEFAULT_MINUTES = 10.0
         internal const val MAX_MINUTES = 30.0
         private const val POLL_SEC = 25
+        private const val ACCOUNT_AGE_MS = 60_000L
         private const val DRIVE_SEC = 180L
         private const val HEAD_BYTES = 4_000
         private const val TAIL_BYTES = 24_000

@@ -142,7 +142,8 @@ class ColabTest {
     fun aLongCommandIsWaitedForAndCanBeEnded() {
         fake.signedIn()
         val tool = toolOf(colab())
-        assertEquals("ERROR: there is no machine, so nothing runs. Give a command.", tool.call().text)
+        assertEquals("Nothing runs, and there is no machine. 200.0 compute units are left. One job may use 10.0, this one used 0.00.", tool.call().text)
+        assertTrue("a question about the units takes no machine", fake.machines.isEmpty())
         val begun = tool.call("command" to "echo begun; while [ ! -f go ]; do sleep 0.05; done; echo over > result", "fetch" to "result", "minutes" to 0.01).text
         assertTrue(begun, begun.startsWith("still running after ") && begun.endsWith("\nbegun"))
         assertTrue(tool.call("command" to "ls").text.startsWith("ERROR: the command before this one still runs."))
@@ -150,7 +151,7 @@ class ColabTest {
         File(fake.work, "go").writeText("")
         val ended = tool.call().text
         assertTrue(ended, ended.startsWith("exit=0 ") && "In the worktree now (0.0 MB): result" in ended)
-        assertEquals("ERROR: nothing runs on the machine. Give a command.", tool.call().text)
+        assertTrue(tool.call().text.startsWith("Nothing runs on the cpu machine. 200.0 compute units are left."))
 
         tool.call("command" to "echo \$\$ > pid; sleep 60", "minutes" to 0.01)
         val stopped = tool.call("stop" to true).text
