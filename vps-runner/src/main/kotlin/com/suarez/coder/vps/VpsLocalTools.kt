@@ -2505,21 +2505,13 @@ class VpsLocalTools(
                     computed
                 } else {
                     if (!hasCommittedAhead) return null
-                    val committedStat =
-                        runCatching {
-                            val r = commandRunner.run(listOf("git", "diff", "--stat", "${baseRef(baseBranch)}...HEAD", "--"), root)
-                            if (r.exitCode == 0) r.output.trim() else ""
-                        }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
+                    val committedStat = statOfBranch(baseBranch)
                     lastDiffStat = committedStat
                     lastChange = countedFiles("${baseRef(baseBranch)}...HEAD")
                     committedStat
                 }
             } else {
-                val committedStat =
-                    runCatching {
-                        val r = commandRunner.run(listOf("git", "diff", "--stat", "${baseRef(baseBranch)}...HEAD", "--"), root)
-                        if (r.exitCode == 0) r.output.trim() else ""
-                    }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
+                val committedStat = statOfBranch(baseBranch)
                 lastDiffStat = committedStat
                 lastChange = countedFiles("${baseRef(baseBranch)}...HEAD")
                 committedStat
@@ -2572,8 +2564,8 @@ class VpsLocalTools(
                 appendLine()
                 appendLine(proofSummary)
                 appendLine()
-                appendLine("## git diff --stat")
-                appendLine(diffStat.take(4_000))
+                appendLine(PullRequestText.DIFF_STAT)
+                appendLine((if (addsToPr) statOfBranch(baseBranch) else diffStat).take(4_000))
                 appendLine()
                 appendLine("## Gradle")
                 appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(gradleOutputCapChars))
@@ -2588,10 +2580,10 @@ class VpsLocalTools(
                     },
                 )
                 appendLine()
-                appendLine("## Self-Review")
+                appendLine(PullRequestText.SUMMARY)
                 appendLine(selfReview.ifBlank { "İşçi özeti yok; diff ve Gradle çıktısı incelendi." }.take(4_000))
                 appendLine()
-                appendLine("## Adversarial Critic Review")
+                appendLine(PullRequestText.CRITIC)
                 appendLine(adversarialReviewSummary.ifBlank { "Critic incelemesi devre dışı veya uygun bağımsız binding yok." }.take(6_000))
                 if (mutationSummary.isNotBlank()) {
                     appendLine()
@@ -2608,9 +2600,9 @@ class VpsLocalTools(
                     appendLine()
                 }
                 if (draftPr) {
-                    appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
+                    appendLine("${PullRequestText.RULES}false · blockMain=true · Draft PR (merge edilmez)")
                 } else {
-                    appendLine("allowAutoMerge=true · blockMain=true · Ready PR (5 kapı sonrası squash auto-merge)")
+                    appendLine("${PullRequestText.RULES}true · blockMain=true · Ready PR (5 kapı sonrası squash auto-merge)")
                 }
             }
         val prDescriptionFinal =
@@ -2639,7 +2631,7 @@ class VpsLocalTools(
         if (res.code == 422) {
             findOpenPullRequestInfo(repo, newBranch, effectiveToken)?.let { existing ->
                 if (addsToPr) {
-                    updateOpenPullRequestBody(repo, existing.number, existing.title.ifBlank { prTitle }, withEarlierWork(prDescriptionFinal, existing.body), effectiveToken)
+                    updateOpenPullRequestBody(repo, existing.number, existing.title.ifBlank { prTitle }, PullRequestText.withEarlierWork(prDescriptionFinal, existing.body), effectiveToken)
                 } else {
                     updateOpenPullRequestBody(repo, existing.number, prTitle, prDescriptionFinal, effectiveToken)
                 }
@@ -3039,11 +3031,12 @@ class VpsLocalTools(
                 if (cells.size < 3) null else FileCount(cells[2], cells[0].toIntOrNull() ?: 0, cells[1].toIntOrNull() ?: 0)
             }
 
-    /** The text of a pull request that got more work: the newest first, what it said before folded below. */
-    private fun withEarlierWork(
-        newest: String,
-        before: String,
-    ): String = if (before.isBlank()) newest else "$newest\n\n<details>\n<summary>Earlier in this pull request</summary>\n\n${before.take(MAX_EARLIER_PR_CHARS)}\n\n</details>"
+    /** `git diff --stat` of everything the branch brings to [baseBranch]. */
+    private fun statOfBranch(baseBranch: String): String =
+        runCatching {
+            val r = commandRunner.run(listOf("git", "diff", "--stat", "${baseRef(baseBranch)}...HEAD", "--"), root)
+            if (r.exitCode == 0) r.output.trim() else ""
+        }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
 
     /** How a pull request stands. [head] is its newest commit. */
     internal class PullRequest(
@@ -3726,7 +3719,6 @@ class VpsLocalTools(
         const val MAX_SHELL_TIMEOUT_SEC = 600
         const val DEFAULT_LIST_MAX = 200
         const val MAX_RG_SEARCH_HITS = 200
-        private const val MAX_EARLIER_PR_CHARS = 24_000
 
         /** The user waits for the first word of the reply. */
         private const val GITHUB_PATIENCE_MS = 15_000L

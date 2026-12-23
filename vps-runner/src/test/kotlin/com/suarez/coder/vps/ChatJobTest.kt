@@ -118,6 +118,8 @@ class ChatJobTest : CoreJobTestBase() {
         val body = pullRequest!!.getString("body")
         assertTrue(body, body.indexOf("bye() says goodbye.") in 0 until body.indexOf("Earlier in this pull request"))
         assertTrue(body, body.indexOf("hello() now greets the world.") > body.indexOf("Earlier in this pull request"))
+        assertTrue("the numbers are those of the whole pull request", "2 files changed, 2 insertions(+), 2 deletions(-)" in body)
+        assertEquals("the checks of the first step are out of date", 1, Regex("## Security & Lint Gate").findAll(body).count())
         val asked = messages(requests[3]).last()
         assertTrue(asked, "pull/9" in asked && "A new change is added to it" in asked)
     }
