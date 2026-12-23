@@ -23,6 +23,8 @@ data class ServiceConfig(
     val url: String = "",
     /** The value of the Authorization header. */
     val auth: String = "",
+    /** More headers, for servers that take their key in one of their own. */
+    val headers: Map<String, String> = emptyMap(),
     val command: String = "",
     val args: List<String> = emptyList(),
     val env: Map<String, String> = emptyMap(),
@@ -34,6 +36,7 @@ data class ServiceConfig(
             .put("name", name)
             .put("url", url)
             .put("auth", auth)
+            .put("headers", JSONObject(headers))
             .put("command", command)
             .put("args", JSONArray(args))
             .put("env", JSONObject(env))
@@ -44,27 +47,34 @@ data class ServiceConfig(
 
         fun fromJson(o: JSONObject): ServiceConfig? {
             val args = o.optJSONArray("args")
-            val env = o.optJSONObject("env")
             val config =
                 ServiceConfig(
                     name = o.optString("name").trim(),
                     url = o.optString("url").trim(),
                     auth = o.optString("auth").trim(),
+                    headers = texts(o.optJSONObject("headers")),
                     command = o.optString("command").trim(),
                     args = (0 until (args?.length() ?: 0)).map { args!!.optString(it) },
-                    env = env?.keySet().orEmpty().associateWith { env!!.optString(it) },
+                    env = texts(o.optJSONObject("env")),
                     readOnly = o.optBoolean("readOnly", true),
                 )
             val isWeb = config.url.startsWith("https://") || config.url.startsWith("http://")
             return config.takeIf { NAME.matches(it.name) && (isWeb || it.command.isNotEmpty()) }
         }
+
+        private fun texts(o: JSONObject?): Map<String, String> = o?.keySet().orEmpty().associateWith { o!!.optString(it) }
     }
 }
 
 /** What a service said when it refused a request. */
-class ServiceException(
+open class ServiceException(
     message: String,
 ) : IOException(message)
+
+/** The request never reached the service, so it can be sent again without doing anything twice. */
+internal class NotTakenException(
+    message: String,
+) : ServiceException(message)
 
 /** A running connection to an MCP server. */
 internal interface ServiceLink : AutoCloseable {
@@ -81,7 +91,7 @@ internal interface ServiceLink : AutoCloseable {
 
     companion object {
         private const val PROTOCOL = "2025-06-18"
-        private const val HELLO_SEC = 40L
+        private const val HELLO_SEC = 75L
 
         /** Connects and introduces itself. A server that npx has to download first takes its time. */
         fun open(
@@ -141,8 +151,10 @@ private class WebLink(
             response.header("Mcp-Session-Id")?.let { session = it }
             if (!response.isSuccessful) {
                 // The server forgot the session, or it is a new one: the next call starts again.
-                if (response.code == 404 || response.code == 400) isOpen = false
-                throw ServiceException("HTTP ${response.code} ${response.peekBody(MAX_ERROR_BYTES).string().trim()}".trim())
+                val why = "HTTP ${response.code} ${response.peekBody(MAX_ERROR_BYTES).string().trim()}".trim()
+                if (response.code != 404 && response.code != 400) throw ServiceException(why)
+                isOpen = false
+                throw NotTakenException(why)
             }
             val body = response.body ?: throw ServiceException("empty answer")
             if (body.contentType()?.subtype != "event-stream") return ServiceLink.resultOf(JSONObject(body.string()))
@@ -166,6 +178,7 @@ private class WebLink(
 
     private fun post(message: JSONObject): Request {
         val builder = Request.Builder().url(config.url).post(message.toString().toRequestBody(JSON)).header("Accept", "application/json, text/event-stream")
+        for ((name, value) in config.headers) builder.header(name, value)
         if (config.auth.isNotEmpty()) builder.header("Authorization", config.auth)
         if (session.isNotEmpty()) builder.header("Mcp-Session-Id", session)
         if (protocol.isNotEmpty()) builder.header("MCP-Protocol-Version", protocol)
@@ -214,7 +227,10 @@ private class ProcessLink(
         }
     }
 
-    override val isOpen: Boolean get() = process.isAlive
+    /** A program that is about to end closes its output first. Nobody would answer a request from then on. */
+    @Volatile private var hasEnded = false
+
+    override val isOpen: Boolean get() = !hasEnded && process.isAlive
 
     private fun read() {
         runCatching {
@@ -223,6 +239,9 @@ private class ProcessLink(
                 if (message.has("method")) answer(message) else waiting.remove(message.optInt("id"))?.complete(message)
             }
         }
+        hasEnded = true
+        // What it said about its end may still be on the way.
+        runCatching { process.waitFor(1, TimeUnit.SECONDS) }
         val why = ServiceException("the program ended. ${errors()}".trim())
         waiting.values.forEach { it.completeExceptionally(why) }
     }
@@ -244,6 +263,7 @@ private class ProcessLink(
         val answer = CompletableFuture<JSONObject>()
         waiting[id] = answer
         try {
+            if (hasEnded) throw NotTakenException("the program ended. ${errors()}".trim())
             write(ServiceLink.message(method, params, id))
             return ServiceLink.resultOf(answer.get(timeoutSec, TimeUnit.SECONDS))
         } catch (_: TimeoutException) {
@@ -252,8 +272,8 @@ private class ProcessLink(
             throw e.cause ?: e
         } catch (e: ServiceException) {
             throw e
-        } catch (e: IOException) {
-            throw ServiceException("the program ended. ${errors()}".trim())
+        } catch (_: IOException) {
+            throw NotTakenException("the program ended. ${errors()}".trim())
         } finally {
             waiting.remove(id)
         }

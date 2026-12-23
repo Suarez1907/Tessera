@@ -1054,7 +1054,7 @@ class VpsHttpServer(
         }
         val githubToken = VpsJobSpec.resolveGithubToken(obj.optString("githubToken"), envProvider)
         scope.launch { runCatching { engine.warmUp(repo, baseBranch, githubToken) } }
-        sendJson(exchange, 202, JSONObject().put("ok", true))
+        sendJson(exchange, 202, JSONObject().put("ok", true).putOpt("abilities", abilities?.stamp))
     }
 
     /** What jobs can use beyond their own tools: programs they installed, and the skills and services that the user keeps in the app. */

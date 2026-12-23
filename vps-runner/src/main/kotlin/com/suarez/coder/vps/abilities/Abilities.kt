@@ -10,7 +10,7 @@ import java.io.File
  * belongs to the machine, so a job has it wherever it was started, and what one job adds the next one finds.
  */
 class Abilities(
-    dir: File,
+    private val dir: File,
     env: (String) -> String? = System::getenv,
 ) {
     val toolbox = Toolbox(File(dir, "toolbox"))
@@ -20,6 +20,9 @@ class Abilities(
             File(dir, "services"),
             environment = { Toolchains.environment(env("PATH") ?: "/usr/bin:/bin", env = env).let { it + toolbox.environment(it.getValue("PATH")) } },
         )
+
+    /** The sender's mark on what [update] took over last, so that the app sends it again only when it has changed. */
+    val stamp: String get() = runCatching { File(dir, STAMP).readText() }.getOrDefault("")
 
     /** What a job can use beyond its own tools, for its system message. */
     class Offer(
@@ -52,6 +55,7 @@ class Abilities(
     fun update(o: JSONObject) {
         o.optJSONArray("skills")?.let { a -> skills.keep((0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(Skill::fromJson) }) }
         o.optJSONArray("services")?.let { a -> services.keep((0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(ServiceConfig::fromJson) }.distinctBy { it.name }) }
+        if (o.has("stamp")) File(dir.apply { mkdirs() }, STAMP).writeText(o.optString("stamp").take(MAX_STAMP))
     }
 
     /** For the app. Keys of services stay here. */
@@ -78,6 +82,7 @@ class Abilities(
                             .put("name", state.config.name)
                             .put("readOnly", state.config.readOnly)
                             .put("error", state.error)
+                            .put("withheld", state.withheld)
                             .put("tools", JSONArray(state.tools.map { JSONObject().put("name", it.name).put("description", it.description.take(MAX_SHOWN)).put("readOnly", it.readOnly) }))
                     },
                 ),
@@ -85,5 +90,7 @@ class Abilities(
 
     private companion object {
         const val MAX_SHOWN = 300
+        const val STAMP = "stamp"
+        const val MAX_STAMP = 100
     }
 }

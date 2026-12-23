@@ -39,7 +39,7 @@ class ServicesTest {
         tmp.newFile("server.py").apply {
             writeText(
                 """
-                import json, os, sys
+                import json, os, sys, time
                 n = 0
                 def say(o): print(json.dumps(o), flush=True)
                 print("starting up", flush=True)
@@ -54,7 +54,8 @@ class ServicesTest {
                             {"name": "wipe", "description": "Deletes all", "inputSchema": {"type": "object", "properties": {"why": {"type": "string"}, "times": {"type": "integer"}}, "required": ["why"]}}]}})
                     elif m.get("method") == "tools/call":
                         n += 1
-                        if m["params"]["arguments"].get("why") == "die": sys.stderr.write("out of luck\n"); sys.stderr.flush(); sys.exit(3)
+                        if m["params"]["arguments"].get("why") == "die":
+                            open("died", "a").write("x"); os.close(1); time.sleep(0.2); sys.stderr.write("out of luck\n"); sys.stderr.flush(); os._exit(3)
                         say({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "%s %d %s %s" % (m["params"]["name"], n, os.environ.get("MINE"), os.environ.get("GITHUB_TOKEN"))}]}})
                 """.trimIndent(),
             )
@@ -82,6 +83,7 @@ class ServicesTest {
         assertTrue("the same program answers", offered.ask("count").contains("count 2 yes None"))
         val broken = offered.ask("counter.wipe", JSONObject().put("why", "die"))
         assertTrue(broken, broken.startsWith("ERROR: counter.wipe") && "out of luck" in broken && "\"why\"" in broken)
+        assertEquals("what may have been done is not done again", "x", File(tmp.root, "services/run/counter/died").readText())
         assertTrue("a new one starts from the beginning", offered.ask("counter.count").contains("count 1"))
         now += 60 * 60 * 1000
         assertTrue("nobody needed it for an hour", offered.ask("counter.count").contains("count 1"))
@@ -93,6 +95,7 @@ class ServicesTest {
         services.keep(listOf(config(readOnly = true)))
         services.ask(config(readOnly = true))
         assertEquals(listOf("count"), tools().map { it.name })
+        assertEquals("the user learns that there is more", 1, services.states().single().withheld)
     }
 
     @Test
@@ -142,7 +145,7 @@ class ServicesTest {
         MockWebServer().use { server ->
             server.dispatcher = web
             server.start()
-            val config = ServiceConfig("web", url = server.url("/mcp").toString(), auth = "Bearer key-1", readOnly = false)
+            val config = ServiceConfig("web", url = server.url("/mcp").toString(), auth = "Bearer key-1", headers = mapOf("X-Api-Key" to "key-2"), readOnly = false)
             services.keep(listOf(config))
             assertEquals("", services.ask(config))
             work(web, ServiceTools(tools(), worktree, services::call))
@@ -155,6 +158,7 @@ class ServicesTest {
             assertEquals(listOf("a", "b"), tools().map { it.name })
             assertTrue(offered.ask("web.a").contains("hi"))
             assertEquals("Bearer key-1", web.seen.last().getHeader("Authorization"))
+            assertEquals("key-2", web.seen.last().getHeader("X-Api-Key"))
             assertEquals("2025-03-26", web.seen.last().getHeader("MCP-Protocol-Version"))
             web.session = "s2"
             assertTrue("the server was restarted", offered.ask("web.a").contains("hi"))
@@ -201,7 +205,7 @@ class ServicesTest {
 
     @Test
     fun settingsAreReadBackAndOddOnesAreLeftOut() {
-        val full = config().copy(url = "https://x.example/mcp", auth = "Bearer x")
+        val full = config().copy(url = "https://x.example/mcp", auth = "Bearer x", headers = mapOf("X-Key" to "k"))
         assertEquals(full, ServiceConfig.fromJson(full.toJson()))
         assertNull(ServiceConfig.fromJson(JSONObject().put("name", "a/b").put("url", "https://x.example")))
         assertNull(ServiceConfig.fromJson(JSONObject().put("name", "files").put("url", "file:///etc/passwd")))

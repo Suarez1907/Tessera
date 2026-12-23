@@ -35,6 +35,26 @@ class ChatJobTest : ChatJobTestBase() {
     }
 
     @Test
+    fun whatTheUserAlwaysWantsIsKnownAndAChangeIsToldOnce() {
+        fun next(words: String): String {
+            instructions = words
+            reply(text = "Tamam.")
+            say("devam $sent")
+            return lastSeen().last()
+        }
+        next("Commit mesajları Türkçe olsun.\n\nKısa yaz.")
+        val beginning = lastSeen()[0]
+        assertTrue(beginning, "from the settings of the app:\nCommit mesajları Türkçe olsun.\n\nKısa yaz." in beginning.replace("\\n", "\n"))
+        assertFalse("[harness] What the user wants" in next("Commit mesajları Türkçe olsun.\n\nKısa yaz."))
+        val changed = next("Hep test yaz.")
+        assertTrue(changed, "(these replace the earlier ones)" in changed && "Hep test yaz." in changed)
+        assertFalse("[harness] What the user wants" in next("Hep test yaz."))
+        assertTrue("nothing any more." in next(""))
+        assertFalse("[harness] What the user wants" in next(""))
+        assertEquals("the cached beginning stays", beginning, lastSeen()[0])
+    }
+
+    @Test
     fun aQuestionAboutTheCodeIsLookedUpAndNothingIsChanged() {
         reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"), text = "Bakıyorum.")
         reply(text = "`hello()` returns \"hello\" (src/main/kotlin/demo/Hello.kt:3).")

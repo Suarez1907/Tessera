@@ -5593,6 +5593,7 @@ class VpsWheelJobRunner(
                     web = webTools,
                     pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
                     abilities = offer,
+                    wishes = spec.instructions,
                 )
             return CoreHarness(workdir, tools, setup, host)
         }

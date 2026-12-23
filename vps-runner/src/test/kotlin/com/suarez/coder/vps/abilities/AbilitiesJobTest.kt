@@ -118,6 +118,7 @@ class AbilitiesJobTest : ChatJobTestBase() {
             File(kept.toolbox.home, "greet").apply { mkdirs() }.resolve("ABOUT").writeText("Greets.")
             val sent =
                 JSONObject()
+                    .put("stamp", "v1")
                     .put("skills", JSONArray().put(Skill("own", "Mine", mapOf("SKILL.md" to "x")).toJson()))
                     .put("services", JSONArray().put(ServiceConfig("gone", command = "/no/such/program", env = mapOf("KEY" to "secret-1")).toJson()))
             assertEquals(401, ask("PUT", body = sent.toString(), token = "jobs").first)
@@ -131,6 +132,7 @@ class AbilitiesJobTest : ChatJobTestBase() {
             assertEquals("own", all.getJSONArray("skills").getJSONObject(0).getString("name"))
             assertEquals("gone", all.getJSONArray("services").getJSONObject(0).getString("name"))
             assertFalse("keys stay on the server", "secret-1" in all.toString())
+            assertEquals("v1", kept.stamp)
             ask("PUT", body = "{}")
             assertEquals("what is not sent stays", 1, ask("GET").second.getJSONArray("skills").length())
             assertEquals(200, ask("DELETE", "/tools/greet").first)

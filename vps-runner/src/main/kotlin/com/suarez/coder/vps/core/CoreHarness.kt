@@ -46,6 +46,8 @@ internal class CoreHarness(
         val pages: PageView? = null,
         /** Null for a job that has only its own tools. */
         val abilities: Abilities.Offer? = null,
+        /** What the user wants of every job. */
+        val wishes: String = "",
     )
 
     private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }
@@ -76,7 +78,7 @@ internal class CoreHarness(
 
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
-        val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.abilities?.notes.orEmpty() + setup.lessons
+        val sections = setup.sections + (if (setup.wishes.isBlank()) "" else "$WISHES\n${setup.wishes}") + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.abilities?.notes.orEmpty() + setup.lessons
         return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk, setup.model), setup.task, withNotes(context), setup.pictures)
     }
 
@@ -86,7 +88,17 @@ internal class CoreHarness(
         /** What the provider counted for [earlier]. */
         earlierTokens: Long,
         context: String = "",
-    ): CoreSession = CoreSession.continuing(earlier, earlierTokens, setup.task, withNotes(listOf(newAbilities(earlier), context).filter { it.isNotEmpty() }.joinToString("\n\n")), setup.pictures)
+    ): CoreSession = CoreSession.continuing(earlier, earlierTokens, setup.task, withNotes(listOf(newWishes(earlier), newAbilities(earlier), context).filter { it.isNotEmpty() }.joinToString("\n\n")), setup.pictures)
+
+    /** Says so when the user changed what they want of every job since the chat was last told. */
+    private fun newWishes(earlier: List<JSONObject>): String {
+        val told = earlier.map { it.optString("content") }.lastOrNull { WISHES in it }?.substringAfterLast(WISHES)
+        return when {
+            setup.wishes.isBlank() -> if (told == null || told.startsWith(NO_WISHES)) "" else "[harness] $WISHES$NO_WISHES"
+            told != null && told.removePrefix(NEW_WISHES).trimStart().removePrefix(setup.wishes).let { it.length < told.trimStart().length && (it.isEmpty() || it.startsWith("\n\n")) } -> ""
+            else -> "[harness] $WISHES${if (told == null) "" else NEW_WISHES}\n${setup.wishes}"
+        }
+    }
 
     /** What the model of a running chat has not been told of yet: a tool that an earlier message installed, a service that the user connected since. */
     private fun newAbilities(earlier: List<JSONObject>): String {
@@ -115,6 +127,9 @@ internal class CoreHarness(
     companion object {
         const val ENV_FLAG = "TESSERA_CORE_HARNESS"
         const val NAME = "core"
+        private const val WISHES = "What the user wants of everything you do, from the settings of the app:"
+        private const val NEW_WISHES = " (these replace the earlier ones)"
+        private const val NO_WISHES = " nothing any more."
 
         /** The job's own choice counts first, then its flags, then the runner's environment. [byDefault] decides when none of them names a loop. */
         fun isEnabled(

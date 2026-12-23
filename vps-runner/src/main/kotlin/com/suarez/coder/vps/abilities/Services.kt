@@ -81,6 +81,8 @@ class Services(
         val tools: List<ServiceTool>,
         /** Why the tools are not known. */
         val error: String,
+        /** How many more tools there are that may change something, while the service is only for reading. */
+        val withheld: Int,
     )
 
     private class Open(
@@ -115,7 +117,8 @@ class Services(
         return configs().sortedBy { it.name }.map { config ->
             val entry = known.optJSONObject(config.name)
             val tools = entry?.optJSONArray("tools").objects().map { ServiceTool.fromJson(config.name, it) }
-            State(config, tools.filter { it.readOnly || !config.readOnly }, entry?.optString("error") ?: "")
+            val offered = tools.filter { it.readOnly || !config.readOnly }
+            State(config, offered, entry?.optString("error") ?: "", withheld = tools.size - offered.size)
         }
     }
 
@@ -159,9 +162,8 @@ class Services(
             kept.usedAtMs = clock()
             try {
                 return work(kept.link)
-            } catch (e: ServiceException) {
-                // It refused, and it is still there: asking again would do the same thing twice.
-                if (kept.link.isOpen) throw e
+            } catch (_: NotTakenException) {
+                // Any other failure may have come after the work was done, and doing it twice could do harm.
             }
         }
         val fresh =
