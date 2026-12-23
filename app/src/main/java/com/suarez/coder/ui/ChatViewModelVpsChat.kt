@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.data.SessionStore
+import com.suarez.coder.execution.ChatMark
 import com.suarez.coder.execution.JobTranscript
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.llm.ChatMessage
@@ -22,6 +23,9 @@ internal class VpsChatRun(
     val work: MutableList<ChatMessage>,
 ) {
     val transcript = JobTranscript(work)
+
+    /** The user went back and says nothing yet: the job only takes the code along. */
+    val goesBackOnly: Boolean = ChatMark.isWayBack(work.lastOrNull { it is ChatMessage.User || ChatMark.isMark(it) })
 
     /** Null until the runner has taken the job. */
     @Volatile var jobId: String? = null
@@ -99,7 +103,8 @@ internal suspend fun ChatViewModel.sendAgain(
     sid: String,
     texts: List<String>,
 ) {
-    if (texts.isEmpty()) return
+    // Whoever goes back leaves behind what was said so far.
+    if (texts.isEmpty() || goingBackIn == sid) return
     val shown = sid == currentSessionId
     val work = (if (shown) messages.toList() else withContext(Dispatchers.IO) { sessionStore.load(sid) }).toMutableList()
     val images = ArrayList<String>()

@@ -602,6 +602,13 @@ class ChatViewModel(
     /** Prepared (resized JPEG) images waiting to be sent with the next message. */
     val attachments = mutableStateListOf<String>()
 
+    /** Words that return to the composer, because their message left the chat. The composer takes them once. */
+    var returnedDraft by mutableStateOf<String?>(null)
+        internal set
+
+    /** The chat that is being cut right now. Until that is done, it takes no new message. */
+    internal var goingBackIn: String? = null
+
     var visualProofEnabled by mutableStateOf(false)
         private set
     var pendingVoiceTranscript by mutableStateOf("")
@@ -2566,11 +2573,5 @@ class ChatViewModel(
                 ).take(limit)
                 .toList()
         }
-
-        /** 0..messageIndex (dahil) mesajların saf kopyası; geçersiz indekste null. */
-        internal fun forkSlice(
-            all: List<ChatMessage>,
-            messageIndex: Int,
-        ): List<ChatMessage>? = if (messageIndex < 0 || messageIndex >= all.size) null else all.take(messageIndex + 1).toList()
     }
 }

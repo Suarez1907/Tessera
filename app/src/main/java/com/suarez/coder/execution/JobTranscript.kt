@@ -4,6 +4,7 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.Delivery
 import com.suarez.coder.llm.NoticeCode
 import com.suarez.coder.llm.WorkStep
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -28,6 +29,7 @@ internal class JobTranscript(
                 "contract_check" -> addGap(event)
                 "pictures" -> addPictureWords(event)
                 "delivered" -> deliver(event.optString("message"), deliveryOf(event), model = "")
+                "code_back" -> tellOfCode(event.optString("message"), linesOf(event.optJSONArray("details")), event.optBoolean("failed"))
                 else -> false
             }
         }
@@ -51,6 +53,19 @@ internal class JobTranscript(
                 end.isAnswer || !delivery.isWorthShowing -> say(end.answer, model)
                 else -> deliver(end.answer, delivery, model)
             }
+        }
+
+    /** Says what became of the code, at the place where the user went back or split the chat. False when there is no such place. */
+    fun tellOfCode(
+        news: String,
+        details: List<String> = emptyList(),
+        failed: Boolean = false,
+    ): Boolean =
+        synchronized(work) {
+            val at = work.indexOfLast { ChatMark.isMark(it) }
+            val mark = work.getOrNull(at) as? ChatMessage.Notice ?: return@synchronized false
+            work[at] = ChatMark.told(mark, news, details, failed)
+            true
         }
 
     /** The job is over although a step was still running. */
@@ -239,7 +254,7 @@ internal class JobTranscript(
                 prUrl = event.text("prUrl"),
                 branch = event.text("branch"),
                 ci = event.text("ciStatus"),
-                failingChecks = event.optJSONArray("failingChecks")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
+                failingChecks = linesOf(event.optJSONArray("failingChecks")),
                 merged = event.optBoolean("merged"),
                 closed = event.optBoolean("prClosed"),
                 files = Delivery.filesFrom(event.optJSONArray("files")),
@@ -247,6 +262,8 @@ internal class JobTranscript(
                 durationMs = event.optLong("durationMs"),
                 costUsd = event.optDouble("estimatedUsd", 0.0).takeIf { it.isFinite() } ?: 0.0,
             )
+
+        private fun linesOf(array: JSONArray?): List<String> = array?.let { (0 until it.length()).map(it::optString) }.orEmpty().filter { it.isNotBlank() }
 
         private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key).trim()
     }

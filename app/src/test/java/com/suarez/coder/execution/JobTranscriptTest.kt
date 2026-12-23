@@ -191,4 +191,18 @@ class JobTranscriptTest {
         transcript.abort()
         assertEquals(listOf(WorkStep.State.FAILED), steps().map { it.state })
     }
+
+    @Test
+    fun theNewsOfTheCodeStandWhereTheChatWasCut() {
+        val news = json("message" to "Kod o ana döndü", "details" to JSONArray().put("PR #7: 2 değişiklik geri alındı").put(""), "failed" to false)
+        assertFalse("nobody went back in this chat", transcript.take("code_back", news))
+
+        val cut = ArrayList(ChatMark.cut(chat, 0, keepsCode = false) + ChatMessage.User("listeye sıralama ekle"))
+        assertTrue(JobTranscript(cut).take("code_back", news))
+        val mark = cut.first() as ChatMessage.Notice
+        assertEquals("Sohbet buraya geri sarıldı · Kod o ana döndü" to "PR #7: 2 değişiklik geri alındı", mark.text to mark.detail)
+        assertEquals(2, cut.size)
+        assertTrue(JobTranscript(cut).take("code_back", json("message" to "Kod olduğu gibi kaldı: GitHub'a ulaşılamadı", "failed" to true)))
+        assertTrue((cut.first() as ChatMessage.Notice).isError)
+    }
 }

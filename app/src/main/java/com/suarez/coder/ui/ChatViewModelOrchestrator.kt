@@ -500,11 +500,14 @@ fun ChatViewModel.openSession(
     streamingText = null
     activeVpsJobPaused = false
     val live = runs[id]
-    if (live != null) {
+    // The app follows some jobs outside of a run, such as one that it found again after a restart.
+    val followed = vpsChats[id]?.takeIf { live == null && vpsJobStreams[id]?.isActive == true }
+    if (live != null || followed != null) {
         // Back to a chat that is still running: show its live messages and give it back its agent.
-        agent = live.agent
-        messages.addAll(live.work)
+        if (live != null) agent = live.agent else configureAgentTarget(agent, target)
+        messages.addAll(live?.work ?: followed!!.snapshot())
         running = true
+        status = null
         activeVpsJobId = sessionStore.getMeta(id)?.vpsJobId
         viewModelScope.launch(Dispatchers.IO) {
             val p = planStore.recover(id)

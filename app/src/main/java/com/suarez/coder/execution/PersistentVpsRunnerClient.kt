@@ -200,18 +200,36 @@ class PersistentVpsRunnerClient(
         val history: List<Turn> = emptyList(),
         /** Files of the pictures attached to the message, as [com.suarez.coder.media.ImagePrep] wrote them. */
         val images: List<String> = emptyList(),
+        /** Set once the user went back to an earlier point of the chat. */
+        val wentBack: WentBack? = null,
+        /** The chat that this one was split off from, or empty. The runner starts the new one with the code of that point. */
+        val splitFrom: String = "",
     ) {
         data class Turn(
             val fromUser: Boolean,
             val text: String,
+            /** How many pictures came with it. */
+            val pictures: Int = 0,
         )
 
-        fun toJson(): JSONObject =
-            JSONObject()
-                .put("id", id)
-                .put("message", message)
-                .put("history", JSONArray(history.map { JSONObject().put("role", if (it.fromUser) "user" else "assistant").put("text", it.text) }))
-                .apply { if (images.isNotEmpty()) put("images", picturesJson(images)) }
+        data class WentBack(
+            /** How many turns of the history were left then. Later ones were said after it. */
+            val at: Int,
+            val keepsCode: Boolean,
+        )
+
+        fun toJson(): JSONObject {
+            val json = JSONObject().put("id", id).put("message", message).put("history", JSONArray(history.map { turnJson(it) }))
+            if (images.isNotEmpty()) json.put("images", picturesJson(images))
+            if (wentBack != null) json.put("wentBack", JSONObject().put("at", wentBack.at).put("keepsCode", wentBack.keepsCode))
+            if (splitFrom.isNotEmpty()) json.put("splitFrom", splitFrom)
+            return json
+        }
+
+        private fun turnJson(turn: Turn): JSONObject {
+            val json = JSONObject().put("role", if (turn.fromUser) "user" else "assistant").put("text", turn.text)
+            return if (turn.pictures > 0) json.put("images", turn.pictures) else json
+        }
     }
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -578,13 +596,24 @@ class PersistentVpsRunnerClient(
     }
 
     /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */
-    suspend fun createJob(req: CreateJobRequest): CreatedJob {
+    suspend fun createJob(req: CreateJobRequest): CreatedJob = postJob("/v2/jobs", req)
+
+    /**
+     * `POST {sandboxUrl}/v2/jobs/go-back`: takes the code of a chat and its pull requests back to where the chat ends now. No
+     * model works for that. A runner that does not know it answers with 404.
+     */
+    suspend fun goBack(req: CreateJobRequest): CreatedJob = postJob("/v2/jobs/go-back", req)
+
+    private suspend fun postJob(
+        path: String,
+        req: CreateJobRequest,
+    ): CreatedJob {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
         val payload = buildCreateJobPayload(req)
         val b =
             Request
                 .Builder()
-                .url("$cleanBaseUrl/v2/jobs")
+                .url("$cleanBaseUrl$path")
                 .header("Accept", "application/json")
                 .withAuth()
                 .post(payload.toString().toRequestBody(JSON_MEDIA))
@@ -598,14 +627,14 @@ class PersistentVpsRunnerClient(
         val res = Http.execute(b.build(), client)
         if (res.code !in 200..299) {
             val running = if (res.code == 409) runCatching { JSONObject(res.body).optString("jobId") }.getOrDefault("") else ""
-            throw PersistentRunnerException(res.code, "VPS /v2/jobs hatası (${res.code}): ${res.body.take(300)}", running)
+            throw PersistentRunnerException(res.code, "VPS $path hatası (${res.code}): ${res.body.take(300)}", running)
         }
         val obj =
             runCatching { JSONObject(res.body) }.getOrNull()
-                ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs JSON yanıtı")
+                ?: throw PersistentRunnerException(res.code, "Geçersiz $path JSON yanıtı")
         val jobId = obj.optString("jobId").ifBlank { obj.optString("job_id") }.ifBlank { obj.optString("id") }
         if (jobId.isBlank()) {
-            throw PersistentRunnerException(res.code, "VPS /v2/jobs yanıtında jobId eksik")
+            throw PersistentRunnerException(res.code, "VPS $path yanıtında jobId eksik")
         }
         val status = obj.optString("status", "queued").ifBlank { "queued" }
         val branch = obj.optString("branch", "").ifBlank { null }

@@ -4,8 +4,10 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.os.Looper
 import androidx.compose.runtime.MutableState
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,9 +15,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.test.core.app.ApplicationProvider
+import com.suarez.coder.execution.ChatMark
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.Delivery
@@ -31,6 +35,8 @@ import okio.Buffer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -267,6 +273,14 @@ class ChatStoryScreenTest {
         compose.mainClock.advanceTimeBy(120_000)
         settle()
         assertEquals("a result is not asked for again", asked, outside.asked.size)
+
+        // A new commit, for example because the code went back.
+        outside.checks = """[{"name":"test","status":"in_progress"}]"""
+        compose.onNodeWithTag("delivery_refresh").performClick()
+        settle { shows("CI çalışıyor") }
+        outside.checks = """[{"name":"test","status":"completed","conclusion":"failure"}]"""
+        compose.mainClock.advanceTimeBy(31_000)
+        settle { shows("CI geçmedi") }
     }
 
     @Test
@@ -321,6 +335,60 @@ class ChatStoryScreenTest {
         compose.onNodeWithText("İlk hâli.").performScrollTo()
         settle()
         compose.onAllNodesWithText("Birleştir").assertCountEquals(1)
+    }
+
+    private fun twoTasks() =
+        arrayOf(
+            ChatMessage.User("Düzelt"),
+            step(1, "edit_file", "src/a.py"),
+            ChatMessage.Assistant("Düzelttim.", delivery = delivery),
+            ChatMessage.User("Testi de ekle"),
+            step(1, "edit_file", "src/b.py"),
+            ChatMessage.Assistant("Ekledim.", delivery = delivery),
+            ChatMessage.UsageRecord("m", "vps", Usage(input = 10), actualUsd = 0.05, elapsedMs = 41_000),
+        )
+
+    @Test
+    fun goingBackAsksAboutTheCodeAndReturnsTheWords() {
+        open(*twoTasks())
+        compose.onNodeWithText("Testi de ekle").performSemanticsAction(SemanticsActions.OnLongClick)
+        settle()
+        compose.onNodeWithText("Buraya geri sar").performClick()
+        settle { shows("Kod da geri dönsün mü?") }
+        assertTrue(shows("PR #7 o anki hâline döner."))
+        compose.onNodeWithTag("go_back_talk_only").performClick()
+        settle { shows("Sohbet buraya geri sarıldı") }
+
+        assertTrue(shows("Kod olduğu gibi duruyor"))
+        assertFalse(shows("Ekledim."))
+        compose.onNodeWithTag("chat_input_field").assertTextContains("Testi de ekle")
+        assertNull("the composer has it now", vm.returnedDraft)
+        assertEquals(listOf("Düzelt"), said())
+        assertEquals(emptyList<String>(), outside.asked.filter { it.startsWith("POST") })
+        // What the dropped answer cost is no part of the one before, but was still spent.
+        compose.onNodeWithTag("work_story_head").assertTextContains("1 adım · 1 dosya değişti")
+        assertEquals(listOf(0.05), vm.messages.filterIsInstance<ChatMessage.UsageRecord>().map { it.actualUsd })
+    }
+
+    @Test
+    fun aMarkTellsWhatBecameOfTheCode() {
+        val chat = twoTasks().toList()
+        val mark = ChatMark.cut(chat, 3, keepsCode = false).first { ChatMark.isMark(it) } as ChatMessage.Notice
+        open(chat[0], chat[2], ChatMark.told(mark, "Kod o ana döndü · PR #7: 1 değişiklik geri alındı", listOf("Testi de ekle")), ChatMessage.User("Belgeyi de yaz"))
+        assertTrue(shows("Kod o ana döndü"))
+        assertFalse(shows("Testi de ekle"))
+        compose.onNodeWithTag("chat_mark").performClick()
+        settle()
+        assertTrue(shows("Testi de ekle"))
+    }
+
+    @Test
+    fun theOtherChatsPullRequestHasNoButtonsHere() {
+        val chat = twoTasks().toList()
+        open(*ChatMark.splitOff(chat, 3, "other").toTypedArray(), ChatMessage.User("Belgeyi de yaz"))
+        compose.onNodeWithTag("delivery_card").assertIsDisplayed()
+        compose.onAllNodesWithTag("delivery_merge").assertCountEquals(0)
+        assertTrue(shows("Yeni sohbet buradan başlıyor"))
     }
 
     @Test

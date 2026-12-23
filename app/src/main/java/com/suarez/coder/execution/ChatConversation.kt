@@ -4,6 +4,7 @@ import com.suarez.coder.execution.PersistentVpsRunnerClient.Conversation
 import com.suarez.coder.execution.PersistentVpsRunnerClient.CreateJobRequest
 import com.suarez.coder.execution.PersistentVpsRunnerClient.CreatedJob
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.NoticeCode
 import kotlinx.coroutines.delay
 
 /** Describes a chat to a runner that keeps conversations. */
@@ -23,22 +24,40 @@ internal object ChatConversation {
         val said = chat.getOrNull(at) as? ChatMessage.User
         val message = said?.text?.trim().orEmpty()
         if (said == null || message.isEmpty() || !ID.matches(sessionId)) return null
-        return Conversation(sessionId, message, turnsBefore(chat.subList(0, at)), said.images)
+        return upTo(sessionId, chat.subList(0, at)).copy(message = message, images = said.images)
     }
 
+    /** The chat as it stands after the user went back, with nothing new said yet. */
+    fun goneBack(
+        sessionId: String,
+        chat: List<ChatMessage>,
+    ): Conversation? = if (ID.matches(sessionId)) upTo(sessionId, chat) else null
+
     /** What the user wrote, and to each of it the last thing that was answered. What the model says between its steps is no answer. */
-    private fun turnsBefore(chat: List<ChatMessage>): List<Conversation.Turn> {
+    private fun upTo(
+        sessionId: String,
+        chat: List<ChatMessage>,
+    ): Conversation {
         val turns = ArrayList<Conversation.Turn>()
+        var back: Conversation.WentBack? = null
         for (m in chat) {
-            if (m is ChatMessage.User && m.isFromUser()) {
-                val attached = if (m.images.isEmpty()) "" else "\n[${m.images.size} görsel ekliydi]"
-                turns += Conversation.Turn(true, m.text.trim() + attached)
+            if (m is ChatMessage.User && m.isFromUser() && m.text.isNotBlank()) {
+                turns += Conversation.Turn(true, m.text.trim(), m.images.size)
             } else if (m is ChatMessage.Assistant && m.text.isNotBlank()) {
                 if (turns.lastOrNull()?.fromUser == false) turns.removeAt(turns.lastIndex)
                 turns += Conversation.Turn(false, m.text.trim())
+            } else if (ChatMark.isWayBack(m)) {
+                back = Conversation.WentBack(turns.size, keepsCode = (m as ChatMessage.Notice).code == NoticeCode.WENT_BACK_TALK_ONLY)
             }
         }
-        return turns.filter { it.text.isNotEmpty() }.takeLast(MAX_TURNS)
+        val unsent = (turns.size - MAX_TURNS).coerceAtLeast(0)
+        return Conversation(
+            id = sessionId,
+            message = "",
+            history = turns.drop(unsent),
+            wentBack = back?.let { it.copy(at = it.at - unsent) }?.takeIf { it.at >= 0 },
+            splitFrom = chat.asReversed().firstNotNullOfOrNull { ChatMark.sourceOf(it) }.orEmpty(),
+        )
     }
 
     /**
@@ -62,6 +81,27 @@ internal object ChatConversation {
             delay(JOIN_PAUSE_MS)
         }
         return client.createJob(request)
+    }
+
+    /**
+     * Starts the job that takes the code back to where the chat in [request] ends now. A job that still works on the chat
+     * is one that the user has just stopped, or one that the app never got to know of. It would only add more code.
+     */
+    suspend fun goBack(
+        client: PersistentVpsRunnerClient,
+        request: CreateJobRequest,
+    ): CreatedJob {
+        repeat(JOIN_ATTEMPTS) {
+            val running =
+                try {
+                    return client.goBack(request)
+                } catch (e: PersistentVpsRunnerClient.PersistentRunnerException) {
+                    e.runningJobId.ifEmpty { throw e }
+                }
+            client.control(running, PersistentVpsRunnerClient.JobControlAction.CANCEL)
+            delay(JOIN_PAUSE_MS)
+        }
+        return client.goBack(request)
     }
 
     private fun ChatMessage.isFromUser() = this is ChatMessage.User && !isHarnessInternal

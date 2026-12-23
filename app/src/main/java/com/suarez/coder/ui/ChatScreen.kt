@@ -141,6 +141,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,6 +157,7 @@ import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.apk.ApkInstaller
 import com.suarez.coder.apk.ApkLinks
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.execution.ChatMark
 import com.suarez.coder.execution.JobTranscript
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.Delivery
@@ -181,7 +184,10 @@ import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.chat.CiTone
 import com.suarez.coder.ui.chat.ChatComposerBar
 import com.suarez.coder.ui.chat.ChatEmptyState
+import com.suarez.coder.ui.chat.ChatMarkLine
 import com.suarez.coder.ui.chat.DeliveryCard
+import com.suarez.coder.ui.chat.GoingBackDialog
+import com.suarez.coder.ui.chat.WayBack
 import com.suarez.coder.ui.chat.WorkStory
 import com.suarez.coder.ui.chat.WorkStoryView
 import com.suarez.coder.ui.chat.ciWords
@@ -207,6 +213,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -267,6 +274,12 @@ private sealed class DItem {
         val isInLastTurn: Boolean,
         val elapsedMs: Long = 0,
         val costUsd: Double = 0.0,
+    ) : DItem()
+
+    /** The user went back to here, or this chat was split off here. */
+    data class Mark(
+        override val key: String,
+        val mark: ChatMessage.Notice,
     ) : DItem()
 
     data class OmniRouteChip(
@@ -417,7 +430,9 @@ private fun buildItems(
     val chunks = ArrayList<List<Pair<Int, ChatMessage>>>()
     var current = ArrayList<Pair<Int, ChatMessage>>()
     messages.forEachIndexed { idx, msg ->
-        if (msg is ChatMessage.User && current.isNotEmpty()) {
+        // What stands behind a mark is no part of the turn above it.
+        val isBorder = msg is ChatMessage.User || ChatMark.isMark(msg) || ChatMark.isMark(current.lastOrNull()?.second)
+        if (isBorder && current.isNotEmpty()) {
             chunks += current
             current = ArrayList()
         }
@@ -426,6 +441,11 @@ private fun buildItems(
     if (current.isNotEmpty()) chunks += current
 
     for (chunk in chunks) {
+        val (at, first) = chunk.first()
+        if (ChatMark.isMark(first)) {
+            out += DItem.Mark("mark$at", first as ChatMessage.Notice)
+            continue
+        }
         if (chunk.any { (_, m) -> (m as? ChatMessage.Notice)?.step != null }) {
             addStoryTurn(chunk, isLastTurn = chunk === chunks.last(), agent, out)
             continue
@@ -568,6 +588,8 @@ private fun buildItems(
     }
     val delivered = HashSet<String>()
     for (i in out.indices.reversed()) {
+        // The pull requests above a split belong to the other chat.
+        if (ChatMark.sourceOf((out[i] as? DItem.Mark)?.mark) != null) break
         val item = out[i] as? DItem.Msg ?: continue
         val delivery = (item.m as? ChatMessage.Assistant)?.delivery ?: continue
         if (delivered.add(delivery.prUrl)) out[i] = item.copy(isNewestDelivery = true)
@@ -593,6 +615,21 @@ fun ChatScreen(
             onAccept = { vm.acceptDataConsent() },
             onDecline = { vm.declineDataConsent() },
         )
+    }
+    vm.returnedDraft?.let { words ->
+        LaunchedEffect(words) {
+            // What was typed in the meantime stays below it.
+            input = listOf(words, input).filter { it.isNotBlank() }.joinToString("\n\n")
+            vm.onInputChanged(input)
+            vm.returnedDraft = null
+        }
+    }
+    var wayBack by remember { mutableStateOf<WayBack?>(null) }
+    wayBack?.let { way ->
+        GoingBackDialog(way, stopsWork = vm.running, onDismiss = { wayBack = null }) { withCode ->
+            wayBack = null
+            vm.goBackTo(way.turn, withCode)
+        }
     }
     var showContext by remember { mutableStateOf(false) }
     var showSheet by remember { mutableStateOf(false) }
@@ -752,11 +789,23 @@ fun ChatScreen(
                                         WorkStoryView(item.story, running, stopped = item.isOpen && !running, item.elapsedMs, item.costUsd, vm::loadSight)
                                     }
 
+                                    is DItem.Mark -> {
+                                        ChatMarkLine(item.mark)
+                                    }
+
                                     is DItem.Msg -> {
                                         when (val m = item.m) {
                                             is ChatMessage.User -> {
-                                                val turn = userTurnByMsg[m] ?: 0
-                                                UserBubble(m.text, m.images, { vm.rewindToTurn(turn) }, { vm.forkFromTurn(turn) })
+                                                val turn = userTurnByMsg[m]
+                                                UserBubble(
+                                                    m.text,
+                                                    m.images,
+                                                    onRewind = {
+                                                        val way = turn?.let { WayBack.of(vm.messages, it) }
+                                                        if (way?.changesCode == true) wayBack = way else if (way != null) vm.goBackTo(way.turn)
+                                                    },
+                                                    onFork = { if (turn != null) vm.splitAt(turn) },
+                                                )
                                             }
 
                                             is ChatMessage.Assistant -> {
@@ -1777,22 +1826,26 @@ private fun AnswerView(
 
 private const val ASK_GITHUB_AGAIN_MS = 30_000L
 
-/** Asks GitHub how the pull request stands when its card comes into sight, and again and again while its checks run. */
+/**
+ * Asks GitHub how the pull request stands when its card comes into sight, and again and again while its checks run. Checks
+ * that have ended start again when the code goes back.
+ */
 @Composable
 private fun KeepCurrent(
     vm: ChatViewModel,
     delivery: Delivery,
 ) {
+    val number = delivery.prNumber ?: return
     val owner = LocalLifecycleOwner.current
     var askedAt by rememberSaveable(delivery.prUrl) { mutableLongStateOf(0L) }
     LaunchedEffect(delivery.prUrl) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var now = delivery
-            do {
+            while (true) {
                 delay(askedAt + ASK_GITHUB_AGAIN_MS - System.currentTimeMillis())
                 askedAt = System.currentTimeMillis()
-                now = vm.refreshDelivery(now)
-            } while (now.isOpen && ciWords(now).second == CiTone.OPEN)
+                vm.refreshDelivery(vm.lastDelivery(number) ?: break)
+                snapshotFlow { vm.lastDelivery(number) }.first { it != null && it.isOpen && ciWords(it).second == CiTone.OPEN }
+            }
         }
     }
 }
@@ -2634,6 +2687,7 @@ private fun UserBubble(
     var menu by remember { mutableStateOf(false) }
     var expanded by rememberSaveable(text) { mutableStateOf(false) }
     val isDark = LocalIsDark.current
+    val clipboard = LocalClipboardManager.current
     val isLongPaste = text.length > 600
     val sizeKb = text.toByteArray(Charsets.UTF_8).size / 1024.0
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -2649,7 +2703,12 @@ private fun UserBubble(
                 modifier =
                     Modifier
                         .padding(start = 42.dp)
-                        .pointerInput(text) {
+                        .semantics(mergeDescendants = true) {
+                            onLongClick("Geri sar, buradan yeni sohbet başlat veya kopyala") {
+                                menu = true
+                                true
+                            }
+                        }.pointerInput(text) {
                             detectTapGestures(onLongPress = { menu = true })
                         },
             ) {
@@ -2722,7 +2781,7 @@ private fun UserBubble(
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.ui_buraya_geri_sar), style = MaterialTheme.typography.bodyMedium) },
-                    leadingIcon = { Icon(Icons.Outlined.History, "Geri sar") },
+                    leadingIcon = { Icon(Icons.Outlined.History, null) },
                     onClick = {
                         menu = false
                         onRewind()
@@ -2730,10 +2789,18 @@ private fun UserBubble(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.ui_buradan_catalla_fork), style = MaterialTheme.typography.bodyMedium) },
-                    leadingIcon = { Icon(Icons.Outlined.AccountTree, "Çatalla") },
+                    leadingIcon = { Icon(Icons.Outlined.AccountTree, null) },
                     onClick = {
                         menu = false
                         onFork()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.ui_metni_kopyala), style = MaterialTheme.typography.bodyMedium) },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                    onClick = {
+                        menu = false
+                        clipboard.setText(AnnotatedString(text))
                     },
                 )
             }

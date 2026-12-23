@@ -43,6 +43,10 @@ object DocumentReader {
 
     private val BLOCK = Regex("<belge ad=\"([^\"]*)\">\\n([\\s\\S]*?)\\n</belge>")
 
+    /** Takes a message apart again: its words, and the name and text of every document in it. */
+    fun parts(message: String): Pair<String, List<Pair<String, String>>> =
+        BLOCK.replace(message, "").trim() to BLOCK.findAll(message).map { it.groupValues[1] to it.groupValues[2] }.toList()
+
     /** For display: document blocks collapse to a one-line label. */
     fun collapse(text: String): String = BLOCK.replace(text) { m -> "[Belge: ${m.groupValues[1]}, ${m.groupValues[2].length} karakter]" }
 

@@ -12,7 +12,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
-class CompactionJournalAndForkTest {
+class CompactionJournalTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
@@ -67,29 +67,5 @@ class CompactionJournalAndForkTest {
         assertNotNull(notice)
         assertTrue(notice!!.contains("x"))
         assertTrue(notice.contains("y"))
-    }
-
-    @Test
-    fun forkCopyTakesZeroToIndex() {
-        // Pure logic mirror of ChatViewModel.forkSessionAt: copy 0..index inclusive.
-        val messages = (0 until 10).map { "m$it" }
-        val index = 4
-        val copy = copyMessagesForFork(messages, index)
-        assertNotNull(copy)
-        assertEquals(5, copy!!.size)
-        assertEquals("m0", copy.first())
-        assertEquals("m4", copy.last())
-
-        assertEquals(1, copyMessagesForFork(messages, 0)!!.size)
-        assertEquals(10, copyMessagesForFork(messages, 9)!!.size)
-        assertEquals(1, copyMessagesForFork(messages, 0)!!.size)
-        assertEquals(10, copyMessagesForFork(messages, 9)!!.size)
-        assertNull(copyMessagesForFork(messages, -1))
-        assertNull(copyMessagesForFork(messages, 10))
-    }
-
-    private fun copyMessagesForFork(messages: List<String>, index: Int): List<String>? {
-        if (index < 0 || index >= messages.size) return null
-        return messages.subList(0, index + 1).toList()
     }
 }

@@ -485,6 +485,15 @@ object NoticeCode {
     /** A step of a job on the VPS, see [WorkStep]. */
     const val VPS_STEP = "vps_step"
 
+    /** The user went back to this place in the chat, and the code goes back with it. */
+    const val WENT_BACK = "went_back"
+
+    /** The user went back to this place in the chat, but the code stays as it is. */
+    const val WENT_BACK_TALK_ONLY = "went_back_talk_only"
+
+    /** What stands above this place was copied from the chat whose id follows. */
+    const val SPLIT_FROM = "split_from:"
+
     /** The code of [n], or for legacy notices without one, the code its text used to imply. */
     fun of(n: ChatMessage.Notice): String? = n.code ?: infer(n)
 

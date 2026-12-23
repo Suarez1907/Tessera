@@ -2,6 +2,7 @@ package com.suarez.coder.ui
 
 import com.suarez.coder.diff.DiffFile
 import com.suarez.coder.diff.DiffLines
+import com.suarez.coder.execution.ChatMark
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.Delivery
@@ -37,9 +38,9 @@ private fun Delivery.with(
         else -> copy(closed = now.closed, conflict = now.conflict, ci = now.ci, failingChecks = now.failing)
     }
 
-/** What this chat delivered last, or last to pull request [number]. */
+/** What this chat delivered last, or last to pull request [number]. What stands above a split was delivered in another chat. */
 internal fun ChatViewModel.lastDelivery(number: Int = 0): Delivery? =
-    messages.asReversed().firstNotNullOfOrNull { m ->
+    messages.asReversed().asSequence().takeWhile { number > 0 || ChatMark.sourceOf(it) == null }.firstNotNullOfOrNull { m ->
         (m as? ChatMessage.Assistant)?.delivery?.takeIf { it.prUrl.isNotEmpty() && (number == 0 || it.prNumber == number) }
     }
 
@@ -136,7 +137,8 @@ private fun ChatViewModel.updateDelivery(
     if (messages.change()) save(now = true)
 }
 
-private fun ChatViewModel.say(message: ChatMessage) {
+/** Adds a line to the shown chat, also in the copy that a running job writes to. */
+internal fun ChatViewModel.say(message: ChatMessage) {
     vpsChats[currentSessionId]?.let { chat -> synchronized(chat.work) { chat.work += message } }
     messages += message
     save(now = true)

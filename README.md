@@ -71,6 +71,7 @@ flowchart LR
 - **Parallel Multi-Worktree Swarm:** Decomposes multi-module requests into disjoint file scopes across isolated git worktrees, validates each scope, and merges them into a single PR branch.
 - **Overnight Repo Gardener & Red-Team Scanner (`/v2/gardener/*`):** Runs scheduled or on-demand static security & hygiene audits in isolated worktrees and surfaces a Morning Brief in the Cockpit (`allowAutoMerge = false`, Draft PRs only).
 - **CI Autopilot & Self-Healing:** Watches GitHub Actions runs, auto-rebases stale branches, and diagnoses CI failures against isolated worktrees.
+- **One Conversation:** Every message goes to the same chat, and the agent decides whether it needs an answer or a change. Follow-ups land in the same pull request, messages sent during a job reach it, and going back to an earlier message takes the code and the pull request back too.
 - **Multimodal & Voice Input:** Dictate prompts hands-free or attach UI screenshots (`NpuVisualCodeMatcher`) to map visual issues directly to source files.
 - **Web UI Verification:** Headless Playwright verification (`verify_web_ui`) restricted to loopback targets.
 
