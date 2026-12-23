@@ -67,9 +67,11 @@ internal class JobConversation(
         val last = stored
         val elsewhere = last?.let(::saidElsewhere)
         if (last == null || elsewhere == null) {
-            stored = null
+            // The open pull request stays the one of the chat, whatever the user takes back of the talk.
+            val kept = last?.takeIf { continuesPullRequest }
+            stored = kept?.copy(said = emptyList())
             startHead = headNow()
-            return Opening(emptyList(), 0L, transcript())
+            return Opening(emptyList(), 0L, listOf(if (resumed) RESUMED else kept?.let(::wentBack).orEmpty(), transcript()).filter { it.isNotEmpty() }.joinToString("\n\n"))
         }
         val changedModel = if (last.worker == worker) "" else "[harness] The model behind you is now ${worker.substringAfterLast('|')}."
         val notes = listOf(if (resumed) RESUMED else whereWeAre(last), changedModel, transcript("Also said in this chat since your last reply:", elsewhere)).filter { it.isNotEmpty() }
@@ -146,6 +148,12 @@ internal class JobConversation(
         // The replies right behind it are the ones of the stored conversation itself.
         return chat.history.drop(at + 1).dropWhile { !it.fromUser }
     }
+
+    /** The model starts afresh, but in a worktree with everything that was done before the user went back. */
+    private fun wentBack(last: StoredConversation): String =
+        "[harness] The user went back to an earlier point of this chat, so what you did after it may not be wanted any more. It is still in the worktree, which is on ${last.branch}, " +
+            "pull request ${last.prUrl}${fork()?.let { ": git log -p ${it.take(SHORT_SHA)}..HEAD shows it commit by commit" }.orEmpty()}. " +
+            "If this message asks for a change, take back what the chat no longer asks for and add the new change to the pull request."
 
     /** Brings back a change that was not delivered, and says which files the model finds and what happened to its pull request. */
     private fun whereWeAre(last: StoredConversation): String {

@@ -186,6 +186,36 @@ class JobConversationTest {
     }
 
     @Test
+    fun aChatThatWasTakenBackKeepsItsPullRequest() {
+        val first = chat("look at a.txt")
+        first.begin()
+        first.open()
+        first.saveAndEnd(listOf(say("system", "sys"), say("user", "look at a.txt"), say("assistant", "done")), prUrl = "https://github.com/o/r/pull/3", pushed = head())
+
+        val second = chat("so?", user("look at b.txt"), model("b"))
+        assertEquals("feat/x", second.begin())
+        val opening = second.open()
+        assertEquals(0, opening.earlier.size)
+        assertTrue(opening.context, "The user went back" in opening.context && "on feat/x, pull request https://github.com/o/r/pull/3" in opening.context && "User: look at b.txt" in opening.context)
+        // An answer delivers nothing, and the next message still belongs to the same pull request.
+        second.saveAndEnd(listOf(say("system", "sys"), say("user", "so?"), say("assistant", "nothing")))
+        val third = chat("go on", user("look at b.txt"), model("b"), user("so?"), model("nothing"))
+        assertEquals("feat/x", third.begin())
+        assertEquals(3, third.open().earlier.size)
+        third.end()
+
+        val merged = chat("so?", user("look at b.txt"), model("b"))
+        assertNull(merged.begin(PullRequestState.MERGED))
+        assertFalse("The user went back" in merged.open().context)
+    }
+
+    @Test
+    fun aFirstMessageThatWasCutOffKnowsItsWork() {
+        val opening = chat("look at a.txt").let { it.begin(); it.open("w", 300_000, resumed = true) }
+        assertEquals("[harness] You were cut off while you worked on this message. What you had done is in the worktree.", opening.context)
+    }
+
+    @Test
     fun aLongChatIsShortenedOnlyWhenTheProviderHasForgottenIt() {
         val messages = ArrayList<JSONObject>()
         messages += say("system", "sys")
