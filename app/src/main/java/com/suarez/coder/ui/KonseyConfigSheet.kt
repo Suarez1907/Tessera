@@ -167,7 +167,7 @@ internal fun KonseyConfigSheet(
                             Text(
                                 "${draftChairman.provider.label} · " +
                                     if (vm.konseyProviderConfigured(draftChairman.provider)) "Anahtar hazır" else "Anahtar yok",
-                                style = Mono.tiny,
+                                style = Plain.tiny,
                                 color = if (vm.konseyProviderConfigured(draftChairman.provider)) {
                                     TesseraSpatialPalette.SuccessEmerald
                                 } else {
@@ -510,7 +510,7 @@ private fun KonseySeatEditorCard(
                         Text(
                             "${seat.modelRef.provider.label} · " +
                                 if (providerReady) "Anahtar hazır" else "Anahtar ayarlanmamış",
-                            style = Mono.tiny,
+                            style = Plain.tiny,
                             color = if (providerReady) TesseraSpatialPalette.SuccessEmerald else coder.muted,
                         )
                     }
@@ -617,7 +617,7 @@ private fun KonseyModelPickerDialog(
                             )
                             Text(
                                 "${ref.provider.label} · ${if (configured) "Aktif" else "Anahtar yok"} · ${priceOf(ref)}",
-                                style = Mono.tiny,
+                                style = Plain.tiny,
                                 color = if (configured) TesseraSpatialPalette.SuccessEmerald else coder.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

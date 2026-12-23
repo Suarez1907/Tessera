@@ -628,6 +628,6 @@ class SemanticWheelBusV2Test {
 
         compose.runOnIdle { stage.intValue = 2 }
         compose.waitForIdle()
-        compose.onNodeWithText("Cihaz-İçi NPU").assertIsDisplayed()
+        compose.onNodeWithText("Telefondaki zekâ").assertIsDisplayed()
     }
 }

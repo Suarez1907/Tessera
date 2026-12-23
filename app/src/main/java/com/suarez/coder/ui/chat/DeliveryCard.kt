@@ -53,6 +53,7 @@ import com.suarez.coder.llm.Delivery
 import com.suarez.coder.ui.DiffViewer
 import com.suarez.coder.ui.LocalIsDark
 import com.suarez.coder.ui.Mono
+import com.suarez.coder.ui.Plain
 import com.suarez.coder.ui.coder
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.TesseraRadius
@@ -318,6 +319,6 @@ private fun CheckRow(
             tint = if (passed) goodColor() else coder.warn,
             modifier = Modifier.size(15.dp),
         )
-        Text(text, style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = Plain.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

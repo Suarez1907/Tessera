@@ -38,7 +38,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,23 +73,21 @@ private fun Heading(text: String) = Text(text, style = MaterialTheme.typography.
 @Composable
 fun RateRow(vm: ChatViewModel) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
-        Text(stringResource(R.string.ui_bu_cevap), style = Mono.tiny, color = dim)
+        Text(stringResource(R.string.ui_bu_cevap), style = Plain.tiny, color = dim)
         IconButton(onClick = { vm.rate(1) }) {
             Icon(Icons.Outlined.ThumbUp, "İyi", tint = if (vm.lastRating > 0) ink else dim, modifier = Modifier.size(18.dp))
         }
         IconButton(onClick = { vm.rate(-1) }) {
             Icon(Icons.Outlined.ThumbUp, "Kötü", tint = if (vm.lastRating < 0) ink else dim, modifier = Modifier.size(18.dp).graphicsLayer(rotationZ = 180f))
         }
-        if (vm.lastRating != 0) Text(stringResource(R.string.ui_kaydedildi_ogrenmede_kullanilacak), style = Mono.tiny, color = dim)
+        if (vm.lastRating != 0) Text(stringResource(R.string.ui_kaydedildi_ogrenmede_kullanilacak), style = Plain.tiny, color = dim)
     }
 }
 
 /** Crash notice, weekly report, the manager (goal, autonomy, quality/cost, model pool) and the experiments. */
+/** The last update crashed: say so and offer the way back. */
 @Composable
-fun ManagerSection(vm: ChatViewModel) {
-    val s = vm.settings
-    LaunchedEffect(Unit) { vm.refreshManager() }
-
+fun CrashNotice(vm: ChatViewModel) {
     vm.crashNotice?.let { msg ->
         Card {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -101,6 +98,12 @@ fun ManagerSection(vm: ChatViewModel) {
             OutlinedButton(onClick = { vm.rollbackLastMerge() }, enabled = !vm.evoBusy, border = BorderStroke(1.dp, rule)) { Text(stringResource(R.string.ui_son_guncellemeyi_geri_al), color = ink) }
         }
     }
+}
+
+@Composable
+fun ManagerSection(vm: ChatViewModel) {
+    val s = vm.settings
+    LaunchedEffect(Unit) { vm.refreshManager() }
 
     Card {
         Heading("Öğrenilen kural taslakları")
@@ -124,7 +127,7 @@ fun ManagerSection(vm: ChatViewModel) {
                     com.suarez.coder.evolution.DraftVerdict.KEEP_FREE_ONLY -> "Yalnız ücretsiz denetimlerde"
                     com.suarez.coder.evolution.DraftVerdict.REJECT -> "Reddedildi"
                 }
-                Text("[$badge] ${d.item.text.take(90)}", style = Mono.tiny, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("[$badge] ${d.item.text.take(90)}", style = Plain.tiny, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(d.reason, style = MaterialTheme.typography.bodySmall, color = dim)
             }
         }
@@ -132,7 +135,7 @@ fun ManagerSection(vm: ChatViewModel) {
 
     var memoryOpen by remember { mutableStateOf(false) }
     Card {
-        Heading("Hafıza Denetleyici")
+        Heading("Tessera ne hatırlıyor")
         Text(
             "Yapay zekânın bu repo hakkında ne hatırladığını gör: kararlar, tuzaklar, kurallar. Tümü yereldir " +
                 "(0 API anahtarı); eski kararlar superseded olarak saklanır.",
@@ -169,7 +172,7 @@ fun ManagerSection(vm: ChatViewModel) {
     }
 
     Card {
-        Heading("Değerlendirme seti (sürüm karşılaştırması)")
+        Heading("Sürümleri karşılaştır")
         Text("Repolarındaki ${vm.evalSuiteSize} başarılı görev her yeni sürümde aynı şekilde geçici dallarda yeniden çözülür ve CI ile ölçülür. " +
             "Sonuçlar güven aralığıyla verilir; iki sürüm eşleştirilmiş testle (McNemar) karşılaştırılır. Haftalık sınav bütçesinden harcar.",
             style = MaterialTheme.typography.bodySmall, color = dim)
@@ -186,14 +189,14 @@ fun ManagerSection(vm: ChatViewModel) {
     }
 
     if (vm.policyRows.isNotEmpty()) Card {
-        Heading("Model seçim kuralları (çevrimdışı değerlendirme)")
+        Heading("Model seçim kuralları")
         Text(stringResource(R.string.ui_kayitli_kararlar_uzerinden_hic_calistirm) +
             "doubly robust tahmin, %95 aralık). Etkin örneklem küçükse aralık geniştir.", style = MaterialTheme.typography.bodySmall, color = dim)
         vm.policyRows.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = ink) }
     }
 
     if (vm.cacheRows.isNotEmpty()) Card {
-        Heading("Önbellek isabeti (son 30 gün)")
+        Heading("Önbellekten okunan (son 30 gün)")
         vm.cacheRows.take(8).forEach { c ->
             Text(stringResource(R.string.uif_cagri, c.role, c.model, com.suarez.coder.cost.ModelReport.pct(c.hitRate), c.calls), style = MaterialTheme.typography.bodySmall, color = ink)
             com.suarez.coder.cost.ModelReport.cacheHint(c)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = dim) }
@@ -270,7 +273,7 @@ fun ManagerSection(vm: ChatViewModel) {
         var cw by remember { mutableFloatStateOf(s.costWeight.toFloat()) }
         Slider(cw, { cw = it }, onValueChangeFinished = { s.costWeight = cw.toDouble() }, valueRange = 0f..1f,
             colors = SliderDefaults.colors(thumbColor = ink, activeTrackColor = ink, inactiveTrackColor = rule))
-        Row { Text(stringResource(R.string.ui_en_iyi_sonuc), style = Mono.tiny, color = dim, modifier = Modifier.weight(1f)); Text(stringResource(R.string.ui_en_ucuz), style = Mono.tiny, color = dim) }
+        Row { Text(stringResource(R.string.ui_en_iyi_sonuc), style = Plain.tiny, color = dim, modifier = Modifier.weight(1f)); Text(stringResource(R.string.ui_en_ucuz), style = Plain.tiny, color = dim) }
 
         var learned by remember { mutableStateOf(s.learnedRouting) }
         ManagerSwitch("Öğrenen model seçimi", "Havuzdan, iş türüne göre başarı/maliyet geçmişiyle seçer; arada alternatif dener.", learned) { learned = it; s.learnedRouting = it }
@@ -307,7 +310,6 @@ private fun ManagerSwitch(title: String, subtitle: String, checked: Boolean, onC
         TesseraFacetSwitch(
             checked = checked,
             onCheckedChange = onChange,
-            activeColor = TesseraSpatialPalette.PrimaryBlue,
             contentDescription = title,
         )
     }
@@ -340,7 +342,7 @@ private fun PoolRow(vm: ChatViewModel) {
                                     colors = CheckboxDefaults.colors(checkedColor = ink, checkmarkColor = MaterialTheme.colorScheme.surface, uncheckedColor = dim))
                                 Column {
                                     Text(m.substringAfter('/'), style = Mono.small, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    com.suarez.coder.llm.ModelRef.parse(m)?.let { Text(vm.priceLabel(it), style = Mono.tiny, color = dim) }
+                                    com.suarez.coder.llm.ModelRef.parse(m)?.let { Text(vm.priceLabel(it), style = Plain.tiny, color = dim) }
                                 }
                             }
                         }
@@ -358,13 +360,13 @@ private fun ExperimentRow(vm: ChatViewModel, e: Experiment) {
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, rule), color = MaterialTheme.colorScheme.surface) {
-                Text(e.state.label, style = Mono.tiny, color = ink, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                Text(e.state.label, style = Plain.tiny, color = ink, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
             Spacer(Modifier.width(8.dp))
             Text(e.title, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
         val detail = listOfNotNull(e.source.ifBlank { null }, e.baseline?.let { "mevcut $it" }, e.candidate?.let { "aday $it" }, e.note).joinToString(" · ")
-        if (detail.isNotBlank()) Text(detail, style = Mono.tiny, color = dim)
+        if (detail.isNotBlank()) Text(detail, style = Plain.tiny, color = dim)
         if (e.state == Experiment.State.PROPOSED) Row {
             TextButton(onClick = { vm.decideExperiment(e, true) }) { Text(stringResource(R.string.ui_uygula), color = ink) }
             TextButton(onClick = { vm.decideExperiment(e, false) }) { Text(stringResource(R.string.ui_reddet), color = dim) }

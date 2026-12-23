@@ -62,7 +62,7 @@ class UiSimplificationContractTest {
         assertTrue(settings.contains("DisclosureSection(\"Gelişmiş · geçmiş sıkıştırma\")"))
         assertTrue(settings.contains("DisclosureSection(\"Gelişmiş · kapılar ve maliyet anahtarları\")"))
         assertTrue(settings.contains("DisclosureSection(\"Gelişmiş · model yükseltme zinciri\")"))
-        assertTrue(settings.contains("DisclosureSection(\"Gelişmiş · VPS bağlantı ve teşhis\")"))
+        assertTrue(settings.contains("DisclosureSection(\"Gelişmiş · bakım\")"))
         val botEditor = uiFile("BotEditorSheet.kt").readText()
         assertTrue(botEditor.contains("DisclosureSection(\"Gelişmiş · tur, yükseltme ve CI limitleri\")"))
         // Kalıcı ayar anahtarları silinmedi/yeniden adlandırılmadı.

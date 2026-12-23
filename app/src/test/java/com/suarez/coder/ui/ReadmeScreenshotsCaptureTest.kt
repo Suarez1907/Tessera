@@ -7,6 +7,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
@@ -350,7 +351,7 @@ class ReadmeScreenshotsCaptureTest {
         vm.refreshSettings()
         compose.setContent { CoderTheme("spatial") { SettingsScreen(vm) {} } }
         compose.waitForIdle()
-        compose.onNode(hasText("Rol Bazlı API & Model Yönlendirme")).performScrollTo().performClick()
+        compose.onNodeWithTag("settings_page_ROLE_ROUTING").performScrollTo().performClick()
         compose.waitForIdle()
         val path = out("settings_routing.png")
         compose.onNode(isRoot()).captureRoboImage(path)

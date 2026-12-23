@@ -1,8 +1,6 @@
 package com.suarez.coder.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -50,7 +48,6 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
@@ -66,7 +63,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -90,7 +86,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -104,7 +99,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -147,7 +141,6 @@ import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
-import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
@@ -646,7 +639,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
                                 .background(if (keyOk) coder.cacheGood else coder.muted.copy(alpha = 0.45f)),
                         )
                     },
-                    label = { Text(p.label, style = Mono.tiny) },
+                    label = { Text(p.label, style = Plain.tiny) },
                 )
             }
         }
@@ -830,7 +823,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
             if (s.nvidiaNimKey.isNotBlank() && !NvidiaNimProvider.hasValidNvapiKey(s.nvidiaNimKey)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = coder.warn, modifier = Modifier.size(14.dp))
-                    Text(stringResource(R.string.ui_nvidia_nim_anahtarlari_genellikle_nvapi), style = Mono.tiny, color = coder.warn)
+                    Text(stringResource(R.string.ui_nvidia_nim_anahtarlari_genellikle_nvapi), style = Plain.tiny, color = coder.warn)
                 }
             }
             TextButton(onClick = { uri.openUri("https://build.nvidia.com/explore/discover") }) { Text(stringResource(R.string.ui_anahtar_al_build_nvidia_com)) }
@@ -924,7 +917,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
                         s.awsBedrockBaseUrl,
                         s.awsBedrockRegion,
                     )} (Authorization: Bearer)",
-                    style = Mono.tiny,
+                    style = Plain.tiny,
                     color = TesseraSpatialPalette.PrimaryBlue,
                 )
             }
@@ -977,7 +970,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
     ready.forEach { key(it) { cards.getValue(it)() } }
     if (ready.isNotEmpty()) Text("Anahtar eklenebilecekler", style = MaterialTheme.typography.labelLarge, color = coder.muted, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
     (cards.keys - ready.toSet()).forEach { key(it) { cards.getValue(it)() } }
-    if (fetchStatus.isNotBlank()) Text(fetchStatus, style = Mono.tiny, color = coder.muted)
+    if (fetchStatus.isNotBlank()) Text(fetchStatus, style = Plain.tiny, color = coder.muted)
 
     Group {
         Title("Bağlantı", "Tekil, Mimar, Uygulayıcı ve atanmış rol modellerine küçük bir istek gönderir; süreyi veya hatayı gösterir.")
@@ -1124,7 +1117,7 @@ private fun ModelPickerBottomSheet(
                     )
                     Text(
                         "${filtered.size} / ${liveModels.size} model",
-                        style = Mono.tiny,
+                        style = Plain.tiny,
                         color = coder.muted,
                     )
                 }
@@ -1142,7 +1135,7 @@ private fun ModelPickerBottomSheet(
                             }
                         },
                     ) {
-                        Text(if (refreshing) "Yenileniyor…" else "Canlı Yenile", style = Mono.tiny)
+                        Text(if (refreshing) "Yenileniyor…" else "Canlı Yenile", style = Plain.tiny)
                     }
                 }
             }
@@ -1175,7 +1168,7 @@ private fun ModelPickerBottomSheet(
                     FilterChip(
                         selected = filter == f,
                         onClick = { filter = f },
-                        label = { Text(f.label, style = Mono.tiny) },
+                        label = { Text(f.label, style = Plain.tiny) },
                     )
                 }
             }
@@ -1276,16 +1269,16 @@ private fun ModelPickerBottomSheet(
                                     ) {
                                         Text(
                                             "${preset.displayName} · ${preset.contextWindow / 1000}K",
-                                            style = Mono.micro,
+                                            style = Plain.micro,
                                             color = coder.muted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         if (supportsThinking) {
-                                            Text(stringResource(R.string.ui_dusunme), style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
+                                            Text(stringResource(R.string.ui_dusunme), style = Plain.micro, color = TesseraSpatialPalette.PrimaryBlue)
                                         }
                                         if (isFree) {
-                                            Text(stringResource(R.string.ui_ucretsiz), style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald)
+                                            Text(stringResource(R.string.ui_ucretsiz), style = Plain.micro, color = TesseraSpatialPalette.SuccessEmerald)
                                         }
                                     }
                                 }
@@ -1343,7 +1336,7 @@ private fun RoleRoutingPage(
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        Text(if (allExpanded) "Tümünü Daralt" else "Tümünü Aç", style = Mono.micro)
+                        Text(if (allExpanded) "Tümünü Daralt" else "Tümünü Aç", style = Plain.micro)
                     }
                 }
                 Text(
@@ -1478,7 +1471,7 @@ private fun RoleBindingAccordionCard(
                 Text(role.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     "${selectedProvider.label} · ${modelId.ifBlank { s.modelFor(selectedProvider) }}",
-                    style = Mono.tiny,
+                    style = Plain.tiny,
                     color = if (keyConfigured) coder.muted else coder.warn,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1530,7 +1523,7 @@ private fun RoleBindingAccordionCard(
                                         .background(if (hasKey) coder.cacheGood else coder.muted.copy(alpha = 0.45f)),
                                 )
                             },
-                            label = { Text(p.label, style = Mono.tiny) },
+                            label = { Text(p.label, style = Plain.tiny) },
                         )
                     }
                 }
@@ -1548,7 +1541,7 @@ private fun RoleBindingAccordionCard(
                         )
                         Text(
                             "${selectedProvider.label} için API anahtarı girilmemiş.",
-                            style = Mono.tiny,
+                            style = Plain.tiny,
                             color = coder.warn,
                         )
                     }
@@ -1583,13 +1576,13 @@ private fun RoleBindingAccordionCard(
                             onClick = onReset,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            Text(stringResource(R.string.ui_varsayilana_sifirla), style = Mono.micro, color = coder.muted)
+                            Text(stringResource(R.string.ui_varsayilana_sifirla), style = Plain.micro, color = coder.muted)
                         }
                     }
                 }
 
                 // Effort override
-                Text(stringResource(R.string.ui_efor), style = Mono.tiny, color = coder.muted)
+                Text(stringResource(R.string.ui_efor), style = Plain.tiny, color = coder.muted)
                 EffortChips(effort, modelId.ifBlank { s.modelFor(selectedProvider) }) {
                     effort = it
                     commit(nextEffort = it)
@@ -1626,6 +1619,10 @@ private fun PhonePage(vm: ChatViewModel) {
     Group {
         Title("Ajan")
         SwitchSetting("Değişiklikleri otomatik onayla", "Commit, PR, merge için sorma", s.autoApprove) { s.autoApprove = it }
+        SwitchSetting("Araçları sunucuda çalıştır", "Kapalıyken derleme ve testler GitHub Actions'ta yürür", s.executionBackend == "sandbox") {
+            s.executionBackend = if (it) "sandbox" else "github"
+            vm.refreshSettings()
+        }
         NumberSetting("Bir istekte en fazla adım", s.maxSteps) { s.maxSteps = it }
         NumberSetting(
             "Uygulayıcı yeniden deneme",
@@ -1935,13 +1932,13 @@ private fun ArchitectPage(vm: ChatViewModel) {
         val archPreset = remember(s.architectModel, s.modelPresetOverrides, presetsOn, overrideVer) { s.presetFor(s.architectModel) }
         val edPreset = remember(s.editorModel, s.modelPresetOverrides, presetsOn, overrideVer) { s.presetFor(s.editorModel) }
         Text(
-            "Mimar (${archPreset.family.label}): temp=${archPreset.architectTemperature ?: "kilitli"} · düşünme=${archPreset.thinkingMode.name} · bağlam=${archPreset.contextWindow / 1000}k · tavan=${archPreset.maxOutputTokens}",
-            style = Mono.tiny,
+            "Mimar: ${archPreset.family.label}, sıcaklık ${archPreset.architectTemperature ?: "modelin kendisi"}, bağlam ${archPreset.contextWindow / 1000} bin token",
+            style = Plain.tiny,
             color = coder.muted,
         )
         Text(
-            "Uygulayıcı (${edPreset.family.label}): temp=${edPreset.editorTemperature ?: "kilitli"} · düşünme=${edPreset.thinkingMode.name} · watchdog=${edPreset.watchdogProseLimit} · paralelAraç=${edPreset.supportsParallelToolCalls}",
-            style = Mono.tiny,
+            "Uygulayıcı: ${edPreset.family.label}, sıcaklık ${edPreset.editorTemperature ?: "modelin kendisi"}, bağlam ${edPreset.contextWindow / 1000} bin token",
+            style = Plain.tiny,
             color = coder.muted,
         )
         key(overrideVer) {
@@ -2073,7 +2070,7 @@ private fun CachePage(vm: ChatViewModel) {
                 Text(stringResource(R.string.ui_onbellegi_temizle))
             }
         }
-        Text(cacheMsg, style = Mono.tiny, color = coder.muted)
+        Text(cacheMsg, style = Plain.tiny, color = coder.muted)
         }
     }
 
@@ -2196,11 +2193,13 @@ private fun JobsPage(vm: ChatViewModel) {
             ) {
                 s.buildFreeTierPool().size
             }
-        Text(
-            if (!freeTier) "Kapalı: seçtiğin modeller kullanılır" else if (poolSize == 0) "Ayarlı ücretsiz model yok" else "$poolSize ücretsiz model sırada",
-            style = Mono.tiny,
-            color = TesseraSpatialPalette.PrimaryBlue,
-        )
+        if (freeTier) {
+            Text(
+                if (poolSize == 0) "Ayarlı ücretsiz model yok" else "$poolSize ücretsiz model sırada",
+                style = Plain.tiny,
+                color = TesseraSpatialPalette.PrimaryBlue,
+            )
+        }
     }
 
     Group {
@@ -2418,7 +2417,6 @@ internal fun SwitchSetting(
                 value = it
                 onChange(it)
             },
-            activeColor = TesseraSpatialPalette.SettingsFg,
             contentDescription = contentDescription,
         )
     }
@@ -2559,25 +2557,19 @@ private fun ServerPage(vm: ChatViewModel) {
         }
         Text(execMode.description, style = MaterialTheme.typography.bodySmall, color = coder.muted)
         if (!vm.executionModeNotice.isNullOrBlank()) {
-            Text(vm.executionModeNotice.orEmpty(), style = Mono.tiny, color = TesseraSpatialPalette.WarningAmber)
-        }
-    }
-    Group {
-        Title("Tarayıcı", "VPS tarayıcı araçlarının gizlenme ayarı.")
-        SwitchSetting(
-            "Tarayıcı gizlenme modu",
-            "Obscura gizlenme varsayılan açık; hata olursa otomatik normal moda döner",
-            s.browserStealthEnabled,
-            info =
-                "Açıkken VPS sohbet oturumları browserStealth=true ile açılır ve tarayıcı Obscura gizlenmesiyle çalışır. " +
-                    "Gizlenme başarısız olursa VPS normal tarayıcıya otomatik geçer. Kapatırsan gizlenme hiç denenmez.",
-        ) {
-            s.browserStealthEnabled = it
-            vm.refreshSettings()
+            Text(vm.executionModeNotice.orEmpty(), style = Plain.tiny, color = TesseraSpatialPalette.WarningAmber)
         }
     }
     Group {
         DisclosureSection("Gelişmiş · bakım") {
+        SwitchSetting(
+            "Tarayıcı gizlenme modu",
+            "Eski sunucu sohbetlerinde tarayıcı, otomatik olduğunu belli etmeden açılır. Olmazsa normal açılır.",
+            s.browserStealthEnabled,
+        ) {
+            s.browserStealthEnabled = it
+            vm.refreshSettings()
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2609,9 +2601,9 @@ private fun ServerPage(vm: ChatViewModel) {
             }) { Text(stringResource(R.string.ui_arastirma_skillerini_guncelle)) }
         }
         if (s.researchSkillsCount > 0) {
-            Text(stringResource(R.string.uif_indeksli_arastirma_becerisi_lazy, s.researchSkillsCount), style = Mono.tiny, color = coder.muted)
+            Text(stringResource(R.string.uif_indeksli_arastirma_becerisi_lazy, s.researchSkillsCount), style = Plain.tiny, color = coder.muted)
         }
-        if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
+        if (ping.isNotBlank()) Text(ping, style = Plain.tiny, color = coder.muted)
         }
     }
 }
@@ -2747,5 +2739,5 @@ private fun ProviderActions(
             }
         }) { Text(stringResource(R.string.ui_baglantiyi_test_et)) }
     }
-    if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
+    if (ping.isNotBlank()) Text(ping, style = Plain.tiny, color = coder.muted)
 }

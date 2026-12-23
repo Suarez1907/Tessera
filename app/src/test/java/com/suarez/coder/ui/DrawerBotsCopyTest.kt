@@ -53,9 +53,9 @@ class DrawerBotsCopyTest {
 
     @Test
     fun evolutionKpiLabelsUsePlainTurkish() {
-        assertEquals("İncelenen oturum", friendlyEvolutionKpiLabel("İncelenen seans"))
-        assertEquals("Yönlendirme", friendlyEvolutionKpiLabel("Yönlendirme ayarı"))
-        assertEquals("Kural / kalıp", friendlyEvolutionKpiLabel("Derlenmiş kural (\$0) / Genom"))
+        assertEquals("İncelenen iş", friendlyEvolutionKpiLabel("İncelenen seans"))
+        assertEquals("Değişen ayar", friendlyEvolutionKpiLabel("Yönlendirme ayarı"))
+        assertEquals("Denetim / kalıp", friendlyEvolutionKpiLabel("Derlenmiş kural (\$0) / Genom"))
         assertEquals("Açılan PR", friendlyEvolutionKpiLabel("Açılan / merge edilen PR"))
         assertEquals("Bugünkü harcama", friendlyEvolutionKpiLabel("Bugün"))
     }

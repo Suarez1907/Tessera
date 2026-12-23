@@ -87,17 +87,16 @@ fun OpenPrCiRadarCard(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Açık PR'lar & CI Radarı",
+                        "Açık PR'lar",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "İnsan birleştirir · allowAutoMerge=false",
-                        style = Mono.micro,
-                        color = TesseraSpatialPalette.CockpitFg,
-                        maxLines = 1,
+                        if (vm.settings.autoMergeOnGreenCi) "Yeşil olan kendiliğinden birleşir" else "Birleştirme kararı senin",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = coder.muted,
                     )
                 }
                 IconButton(
@@ -109,7 +108,7 @@ fun OpenPrCiRadarCard(
                 ) {
                     Icon(
                         Icons.Outlined.Refresh,
-                        contentDescription = "PR radarını yenile",
+                        contentDescription = "Açık PR'ları yenile",
                         tint = TesseraSpatialPalette.CockpitFg,
                     )
                 }
@@ -122,7 +121,7 @@ fun OpenPrCiRadarCard(
                 ) {
                     Icon(
                         if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (expanded) "Radarı gizle" else "Radarı aç",
+                        contentDescription = if (expanded) "Açık PR'ları gizle" else "Açık PR'ları göster",
                         tint = coder.muted,
                     )
                 }
@@ -196,7 +195,7 @@ private fun OpenPrRadarRow(
         if (pr.failingChecks.isNotEmpty()) {
             Text(
                 pr.failingChecks.joinToString(", "),
-                style = Mono.micro,
+                style = Plain.micro,
                 color = TesseraSpatialPalette.AlertCoral,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

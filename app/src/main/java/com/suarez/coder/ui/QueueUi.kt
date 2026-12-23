@@ -59,7 +59,7 @@ fun QueueDialog(vm: ChatViewModel, onDismiss: () -> Unit, onOpenSession: (String
                             Text(t.text.lineSequence().first(), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text("${t.state.label} · ${t.repo}" + (if (t.source.startsWith("issue:")) " · issue" else ""),
                                 style = Mono.tiny, color = coder.muted)
-                            if (t.note.isNotBlank()) Text(t.note, style = Mono.tiny, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (t.note.isNotBlank()) Text(t.note, style = Plain.tiny, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (t.state == QueuedTask.State.FAILED) TextButton(onClick = { vm.requeue(t.id) }) { Text(stringResource(R.string.ui_tekrar_dene)) }
                                 if (t.state != QueuedTask.State.RUNNING) TextButton(onClick = { vm.removeQueued(t.id) }) { Text(stringResource(R.string.ui_kaldir)) }

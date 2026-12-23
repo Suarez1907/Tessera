@@ -30,7 +30,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -150,7 +149,6 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
                         settings.autoInjectMemoryOnTurn0 = it
                         version++
                     },
-                    activeColor = TesseraSpatialPalette.CockpitFg,
                     contentDescription = "İlk Turda Otomatik Hafıza Enjeksiyonu",
                 )
             }

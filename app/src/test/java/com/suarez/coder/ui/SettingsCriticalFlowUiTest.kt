@@ -1,9 +1,9 @@
 package com.suarez.coder.ui
 
 import android.app.Application
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -68,25 +68,22 @@ class SettingsCriticalFlowUiTest {
         }
         compose.waitForIdle()
 
-        listOf("Gemini", "DeepSeek", "OpenRouter", "Claude", "Qwen", "NVIDIA", "AMD", "Bedrock", "Azure", "GitHub")
-            .forEach { badge ->
-                compose.onNodeWithText(badge).assertIsDisplayed()
-            }
-
-        compose.onNodeWithText("Sağlayıcılar & API").performScrollTo().performClick()
+        compose.onNodeWithTag("settings_page_PROVIDERS").performScrollTo().performClick()
         compose.waitForIdle()
 
         listOf(
             "GEMINI" to "Anahtar al: aistudio.google.com",
             "DEEPSEEK" to "Anahtar al: platform.deepseek.com",
             "OPENROUTER" to "Anahtar al: openrouter.ai",
-            "ANTHROPIC" to "Claude (Anthropic)",
-            "QWEN" to "Qwen (Alibaba DashScope)",
+            "ANTHROPIC" to "Anahtar al: console.anthropic.com",
+            "QWEN" to "Anahtar al: dashscope.console.aliyun.com",
             "NVIDIA_NIM" to "Anahtar al: build.nvidia.com",
             "AMD_TOKENLAB" to "Anahtar al: tokenlab.amd.com",
             "AWS_BEDROCK" to "Bedrock API anahtarı (Bearer token)",
             "AZURE_AI" to "Azure API anahtarı",
         ).forEach { (providerTag, uniqueCardText) ->
+            compose.onNodeWithTag("provider_card_$providerTag").performScrollTo().performClick()
+            compose.waitForIdle()
             compose.onNodeWithTag("provider_model_picker_$providerTag")
                 .performScrollTo()
                 .assertIsDisplayed()
@@ -110,9 +107,11 @@ class SettingsCriticalFlowUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithText("Sağlayıcılar & API").performScrollTo().performClick()
+        compose.onNodeWithTag("settings_page_PROVIDERS").performScrollTo().performClick()
         compose.waitForIdle()
 
+        compose.onNodeWithTag("provider_card_AWS_BEDROCK").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag("provider_model_picker_AWS_BEDROCK").performScrollTo().performClick()
         compose.waitForIdle()
 
@@ -126,6 +125,8 @@ class SettingsCriticalFlowUiTest {
         assertEquals("deepseek.r1-v1:0", vm.settings.awsBedrockModel)
         assertEquals("deepseek.r1-v1:0", vm.settings.modelFor(Provider.AWS_BEDROCK))
 
+        compose.onNodeWithTag("provider_card_AZURE_AI").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag("provider_model_picker_AZURE_AI").performScrollTo().performClick()
         compose.waitForIdle()
 
@@ -162,10 +163,10 @@ class SettingsCriticalFlowUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithText("Rol Bazlı API & Model Yönlendirme").performScrollTo().performClick()
+        compose.onNodeWithTag("settings_page_ROLE_ROUTING").performScrollTo().performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithTag("role_lock_badge_ARCHITECT", useUnmergedTree = true).assertTextEquals("Kilitli")
+        compose.onNodeWithTag("role_lock_badge_ARCHITECT", useUnmergedTree = true).assertContentDescriptionEquals("Kilitli")
         compose.onNodeWithContentDescription("Mimar Kilidi").assertIsOn()
         compose.onNodeWithTag("role_model_picker_ARCHITECT").assertIsDisplayed()
 

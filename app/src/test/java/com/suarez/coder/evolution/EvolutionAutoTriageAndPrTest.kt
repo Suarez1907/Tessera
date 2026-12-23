@@ -853,7 +853,7 @@ class EvolutionAutoTriageAndPrTest {
         compose.onNodeWithText("GitHub HTTP 403 yetki hatası").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Tekrar Dene").performScrollTo().assertIsDisplayed()
 
-        compose.onNodeWithText("GitHub'da Aç (#77) · evo/map-xover-refactor-balanced").performScrollTo().performClick()
+        compose.onNodeWithText("GitHub'da aç (#77) · evo/map-xover-refactor-balanced").performScrollTo().performClick()
         assertEquals("https://github.com/Suarez1907/coder/pull/77", openedUrl)
 
         // Katlanabilir Otomatik Elenenler (2) önce kapalı, tıklayınca gerekçeler açılır

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,7 +106,7 @@ internal fun ToolboxContent(
                     if (tool.about.isNotBlank()) Text(tool.about, style = MaterialTheme.typography.bodySmall, color = coder.muted)
                     Text(
                         (tool.commands.take(MAX_COMMANDS) + sizeText(tool.bytes)).joinToString(" · "),
-                        style = Mono.tiny,
+                        style = Plain.tiny,
                         color = coder.muted,
                     )
                 }
@@ -199,7 +197,7 @@ internal fun ServicesPage(vm: ChatViewModel) {
         TextSetting("Context7 anahtarı (isteğe bağlı)", s.context7Key, secret = true) { s.context7Key = it }
         TextSetting("llms.txt veya belge adresi", s.docsLlmsUrl, mono = true, placeholder = "https://…") { s.docsLlmsUrl = it }
         TextButton(onClick = { vm.clearDocsCache() }) { Text("Belge önbelleğini temizle") }
-        vm.mcpDiscoveryStatus?.let { Text(it, style = Mono.tiny, color = coder.muted) }
+        vm.mcpDiscoveryStatus?.let { Text(it, style = Plain.tiny, color = coder.muted) }
     }
 }
 
@@ -286,13 +284,13 @@ private fun ServiceRow(
         if (!isOpen) return@Column
         Text(
             server.endpointUrl.ifBlank { (listOf(server.stdioCommand) + server.stdioArgs).joinToString(" ") },
-            style = Mono.tiny,
+            style = Plain.tiny,
             color = coder.muted,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
         if (known != null && known.error.isNotBlank()) Text(known.error, style = MaterialTheme.typography.bodySmall, color = coder.warn)
-        if (known != null && known.tools.isNotEmpty()) Text(known.tools.joinToString(", "), style = Mono.tiny, color = coder.muted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        if (known != null && known.tools.isNotEmpty()) Text(known.tools.joinToString(", "), style = Plain.tiny, color = coder.muted, maxLines = 6, overflow = TextOverflow.Ellipsis)
         for ((key, value) in server.env) SecretSetting(key, value) { onChange(server.copy(env = server.env + (key to it.trim()))) }
         for ((key, value) in server.headers) SecretSetting(key, value) { onChange(server.copy(headers = server.headers + (key to it.trim()))) }
         if (server.endpointUrl.isNotBlank()) {

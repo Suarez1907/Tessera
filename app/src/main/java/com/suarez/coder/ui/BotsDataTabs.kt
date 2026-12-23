@@ -40,7 +40,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,7 +59,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -188,18 +186,18 @@ fun ProactiveBriefingCard(
                     )
                 }
                 TextButton(onClick = onTestNotification, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text(stringResource(R.string.ui_bildir), style = Mono.micro, color = Color.White.copy(alpha = 0.88f))
+                    Text(stringResource(R.string.ui_bildir), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.88f))
                 }
             }
             Text(
-                briefing.compactSummary,
-                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                briefing.compactSummary.substringAfter(" · "),
+                style = MaterialTheme.typography.bodyMedium,
                 color = Color(0xFF93C5FD),
             )
             briefing.highlights.take(3).forEach { line ->
                 Text(
                     "• ${cleanBotText(line)}",
-                    style = Mono.micro,
+                    style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.80f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -349,7 +347,7 @@ fun EvolutionProposalCard(
                 ) {
                     Text(
                         proposal.source.badge,
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = if (darkSapphireSurface) Color.White else TesseraSpatialPalette.BotsFg,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
@@ -374,7 +372,7 @@ fun EvolutionProposalCard(
             }
 
             Text(
-                "${proposal.title} (${proposal.branchName}) · Taslak PR (autoMerge=false)",
+                "${proposal.title} · taslak PR olarak açılır",
                 style = Mono.tiny,
                 color = dim,
                 maxLines = 2,
@@ -415,7 +413,7 @@ fun EvolutionProposalCard(
                         )
                         Text(
                             "GitHub'da taslak PR açılıyor...",
-                            style = Mono.tiny,
+                            style = Plain.tiny,
                             fontWeight = FontWeight.SemiBold,
                             color = ink,
                         )
@@ -444,7 +442,7 @@ fun EvolutionProposalCard(
                         )
                         Text(
                             proposal.prErrorMessage?.ifBlank { "Taslak PR açılamadı." } ?: "Taslak PR açılamadı.",
-                            style = Mono.micro,
+                            style = Plain.micro,
                             color = if (darkSapphireSurface) Color(0xFFFDA4AF) else Color(0xFFBE123C),
                         )
                     }
@@ -467,8 +465,8 @@ fun EvolutionProposalCard(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        "Diff İncele",
-                        style = Mono.tiny,
+                        "Değişikliği gör",
+                        style = Plain.tiny,
                         color = if (darkSapphireSurface) Color.White else ink,
                     )
                 }
@@ -481,7 +479,7 @@ fun EvolutionProposalCard(
                     ),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text(if (isError) "Tekrar Dene" else "PR Onayla", style = Mono.tiny)
+                    Text(if (isError) "Tekrar dene" else "PR aç", style = Plain.tiny)
                 }
                 OutlinedButton(
                     onClick = onReject,
@@ -494,7 +492,7 @@ fun EvolutionProposalCard(
                 ) {
                     Text(
                         "Reddet",
-                        style = Mono.tiny,
+                        style = Plain.tiny,
                         color = if (darkSapphireSurface) Color.White else ink,
                     )
                 }
@@ -549,7 +547,7 @@ fun OpenedEvolutionPrCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${pr.source.badge} · ${pr.headBranch} → ${pr.baseBranch} · allowAutoMerge=false",
+                        "${pr.source.badge} · ${pr.headBranch} → ${pr.baseBranch}",
                         style = Mono.micro,
                         color = dim,
                         maxLines = 1,
@@ -584,7 +582,7 @@ fun OpenedEvolutionPrCard(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        "GitHub'da Aç (#${pr.prNumber}) · ${pr.headBranch}",
+                        "GitHub'da aç (#${pr.prNumber}) · ${pr.headBranch}",
                         style = Mono.tiny,
                         fontWeight = FontWeight.SemiBold,
                         color = TesseraSpatialPalette.PrimaryBlue,
@@ -625,8 +623,8 @@ fun AutoRejectedProposalsSection(
                         color = ink,
                     )
                     Text(
-                        "Katman 1 deterministik filtre (\$0) · Ana listeyi temiz tutar",
-                        style = Mono.micro,
+                        "Ana listeyi temiz tutmak için burada toplanır",
+                        style = Plain.micro,
                         color = dim,
                     )
                 }
@@ -652,26 +650,26 @@ fun AutoRejectedProposalsSection(
                             ) {
                                 Text(
                                     entry.proposal.source.badge,
-                                    style = Mono.micro,
+                                    style = Plain.micro,
                                     color = TesseraSpatialPalette.BotsFg,
                                 )
-                                Text(stringResource(R.string.ui_text_2), style = Mono.micro, color = dim)
+                                Text(stringResource(R.string.ui_text_2), style = Plain.micro, color = dim)
                                 Text(
                                     entry.rule.label,
-                                    style = Mono.micro,
+                                    style = Plain.micro,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color(0xFFD97706),
                                 )
                             }
                             Text(
                                 entry.proposal.title,
-                                style = Mono.tiny,
+                                style = Plain.tiny,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ink,
                             )
                             Text(
                                 entry.reasonTr,
-                                style = Mono.micro,
+                                style = Plain.micro,
                                 color = dim,
                             )
                         }
@@ -695,20 +693,20 @@ fun EvolutionDiffInspectDialog(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(proposal.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold)
                 if (proposal.selectionVsHeldOutSummary.isNotBlank()) {
-                    Text(proposal.selectionVsHeldOutSummary, style = Mono.tiny, color = TesseraSpatialPalette.PrimaryBlue)
+                    Text(proposal.selectionVsHeldOutSummary, style = Plain.tiny, color = TesseraSpatialPalette.PrimaryBlue)
                 }
                 Text(stringResource(R.string.uif_dal_2, proposal.branchName), style = Mono.tiny, color = coder.muted)
-                Text(proposal.diffSummary, style = Mono.tiny)
+                Text(proposal.diffSummary, style = Plain.tiny)
                 proposal.judgeRecommendation?.let { judge ->
                     Text(
                         "${judge.formattedHeader()} — ${judge.reasonTr}",
-                        style = Mono.tiny,
+                        style = Plain.tiny,
                         color = if (judge.verdict == "ONAYLA") TesseraSpatialPalette.SuccessEmerald else Color(0xFFFB7185),
                     )
                 }
                 Text(
-                    "Güvenlik: allowAutoMerge = ${proposal.allowAutoMerge} (insan onayı zorunlu)",
-                    style = Mono.micro,
+                    "Sen onaylamadan birleşmez",
+                    style = Plain.micro,
                     color = coder.muted,
                 )
             }
@@ -757,8 +755,8 @@ fun TransparentTasksAndDotsSection(
                     Text(stringResource(R.string.ui_surekli_gece_gorevleri_workmanager), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
                 }
                 Text(
-                    "Wi-Fi/İnternet ve pil dostu kısıtlarla çalışır; Sıcak VPS kapalıysa Cloud Run wakeUrl ile uyandırıp rapor bırakır.",
-                    style = Mono.tiny,
+                    "Belirlediğin saatte çalışır ve sonucu buraya bırakır. Telefonun internete bağlı olması gerekir.",
+                    style = Plain.tiny,
                     color = dim,
                 )
                 dotJobs.forEach { job ->
@@ -776,7 +774,7 @@ fun TransparentTasksAndDotsSection(
                                     Surface(shape = RoundedCornerShape(50), color = SapphirePalette.SapphireAccent.copy(alpha = 0.12f)) {
                                         Text(
                                             String.format(java.util.Locale.US, "Saat %02d:%02d · Her %dsa", job.hourOfDay, job.minute, job.intervalHours),
-                                            style = Mono.micro,
+                                            style = Plain.micro,
                                             color = SapphirePalette.SapphireAccent,
                                             maxLines = 1,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -792,13 +790,12 @@ fun TransparentTasksAndDotsSection(
                                             withContext(Dispatchers.Main) { onRefresh() }
                                         }
                                     },
-                                    activeColor = TesseraSpatialPalette.BotsFg,
                                     contentDescription = job.title,
                                 )
                             }
                             Text(cleanBotText(job.prompt), style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (job.lastSummary.isNotBlank()) {
-                                Text(stringResource(R.string.uif_son_calisma, job.lastSummary), style = Mono.micro, color = SapphirePalette.SapphireAccent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(stringResource(R.string.uif_son_calisma, job.lastSummary), style = Plain.micro, color = SapphirePalette.SapphireAccent, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -807,7 +804,7 @@ fun TransparentTasksAndDotsSection(
                                 ) {
                                     Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.ui_simdi_calistir), style = Mono.micro)
+                                    Text(stringResource(R.string.ui_simdi_calistir), style = Plain.micro)
                                 }
                                 IconButton(
                                     onClick = {
@@ -826,7 +823,7 @@ fun TransparentTasksAndDotsSection(
                     }
                 }
                 HorizontalDivider(color = rule)
-                Text(stringResource(R.string.ui_yeni_zamanli_gorev_ekle), style = Mono.tiny, fontWeight = FontWeight.SemiBold, color = ink)
+                Text(stringResource(R.string.ui_yeni_zamanli_gorev_ekle), style = Plain.tiny, fontWeight = FontWeight.SemiBold, color = ink)
                 OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(R.string.ui_baslik)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(newPrompt, { newPrompt = it }, label = { Text(stringResource(R.string.ui_bot_talimati)) }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -864,7 +861,7 @@ fun TransparentTasksAndDotsSection(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.uif_paylasimli_gorev_panosu, boardTasks.size), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
                 if (boardTasks.isEmpty()) {
-                    Text(stringResource(R.string.ui_henuz_panoda_gorev_yok), style = Mono.tiny, color = dim)
+                    Text(stringResource(R.string.ui_henuz_panoda_gorev_yok), style = Plain.tiny, color = dim)
                 } else {
                     boardTasks.sortedByDescending { it.updatedAt }.forEach { task ->
                         val ownerName = bots.firstOrNull { it.id == task.ownerBotId }?.handle ?: task.ownerBotId ?: "atanmadı"
@@ -883,7 +880,7 @@ fun TransparentTasksAndDotsSection(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Surface(shape = RoundedCornerShape(50), color = statusColor.copy(alpha = 0.14f)) {
-                                Text(statusLabel, style = Mono.micro, color = statusColor, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                                Text(statusLabel, style = Plain.micro, color = statusColor, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                             }
                             Text(
                                 "$ownerName · ${cleanBotText(task.title)}",
@@ -930,7 +927,7 @@ fun TransparentPlaybooksSection(
             Text(stringResource(R.string.ui_yasayan_bot_playbook_lari_playbook_md), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
             Text(
                 "Başarılı görevlerin sonunda en fazla 1-2 tekrar kullanılabilir adım otomatik önerilir; buradan doğrudan düzenleyebilirsiniz.",
-                style = Mono.tiny,
+                style = Plain.tiny,
                 color = dim,
             )
             Row(
@@ -944,7 +941,7 @@ fun TransparentPlaybooksSection(
                         label = {
                             Text(
                                 "${bot.handle} (${bot.name})",
-                                style = Mono.tiny,
+                                style = Plain.tiny,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -968,7 +965,7 @@ fun TransparentPlaybooksSection(
                         val bot = selectedBot ?: return@Button
                         scope.launch {
                             draftMarkdown = playbookStore.write(bot.id, draftMarkdown)
-                            statusText = "✓ ${bot.handle} playbook.md kaydedildi."
+                            statusText = "Kaydedildi."
                         }
                     },
                 ) {
@@ -982,7 +979,7 @@ fun TransparentPlaybooksSection(
                         val bot = selectedBot ?: return@OutlinedButton
                         scope.launch {
                             draftMarkdown = playbookStore.reset(bot.id, bot.name)
-                            statusText = "Varsayılan playbook'a sıfırlandı."
+                            statusText = "İlk haline döndü."
                         }
                     },
                 ) {
@@ -991,7 +988,7 @@ fun TransparentPlaybooksSection(
                     Text(stringResource(R.string.ui_sifirla))
                 }
             }
-            if (statusText.isNotBlank()) Text(statusText, style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+            if (statusText.isNotBlank()) Text(statusText, style = Plain.tiny, color = SapphirePalette.SapphireAccent)
         }
     }
 }
@@ -1027,8 +1024,8 @@ fun TransparentResearchReportsSection(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.ui_arastirmaci_bot_arastirmaci_salt_okunur), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
                 Text(
-                    "İndeksli beceri: $indexCount (yalnızca ad + 1 satırlık indeks; tam SKILL.md lazy yüklenir).",
-                    style = Mono.tiny,
+                    "$indexCount araştırma becerisi hazır. Yalnızca okur, kod değiştirmez.",
+                    style = Plain.tiny,
                     color = dim,
                 )
                 OutlinedButton(
@@ -1047,7 +1044,7 @@ fun TransparentResearchReportsSection(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.ui_arastirma_skillerini_guncelle))
                 }
-                if (syncStatus.isNotBlank()) Text(syncStatus, style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+                if (syncStatus.isNotBlank()) Text(syncStatus, style = Plain.tiny, color = SapphirePalette.SapphireAccent)
             }
         }
 
@@ -1065,8 +1062,8 @@ fun TransparentResearchReportsSection(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    "Henüz Araştırma Raporu yok. Grup odasında `@arastirmaci ...` yazarak rapor üretebilirsiniz.",
-                    style = Mono.tiny,
+                    "Henüz rapor yok. Botların odasında @arastirmaci yazıp sorunu sor.",
+                    style = Plain.tiny,
                     color = dim,
                     modifier = Modifier.padding(14.dp),
                 )
@@ -1146,7 +1143,7 @@ private fun ResearchArticleReader(report: ResearchReport, onDismiss: () -> Unit)
                             overflow = TextOverflow.Ellipsis,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(prettyReportDate(report.dateIso), style = Mono.tiny, color = dim, maxLines = 1, softWrap = false)
+                            Text(prettyReportDate(report.dateIso), style = Plain.tiny, color = dim, maxLines = 1, softWrap = false)
                             ConfidenceBadge(report.confidence)
                         }
                     }
@@ -1192,7 +1189,7 @@ private fun ResearchArticleReader(report: ResearchReport, onDismiss: () -> Unit)
                                             tint = SapphirePalette.SapphireAccent,
                                             modifier = Modifier.size(12.dp),
                                         )
-                                        Text("${i + 1} · $host", style = Mono.tiny, color = SapphirePalette.SapphireAccent, maxLines = 1)
+                                        Text("${i + 1} · $host", style = Plain.tiny, color = SapphirePalette.SapphireAccent, maxLines = 1)
                                     }
                                 }
                             }

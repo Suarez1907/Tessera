@@ -233,7 +233,7 @@ fun ChatAttachmentBar(
         if (photoCount > 0) {
             Text(
                 "$photoCount/${ImagePrep.MAX_IMAGES}",
-                style = Mono.tiny,
+                style = Plain.tiny,
                 color = coder.muted,
                 modifier = Modifier.padding(start = 4.dp),
             )
@@ -257,7 +257,7 @@ fun ChatDocChips(
         names.forEach { name ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Icon(Icons.Outlined.Description, null, tint = coder.muted, modifier = Modifier.size(14.dp))
-                Text(name, style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                Text(name, style = Plain.tiny, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
                 Text(
                     "×",
                     color = coder.muted,

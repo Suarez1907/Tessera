@@ -71,7 +71,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
 import com.suarez.coder.memory.OnnxEmbeddingEngine
@@ -218,7 +217,7 @@ fun OnDeviceNpuScreen(
         ) {
             TesseraScreenHeader(
                 title = "Telefondaki zekâ",
-                subtitle = "Burada çalışan hiçbir şey bulut maliyeti yazmaz",
+                subtitle = "Bulut maliyeti yok",
                 vm = vm,
                 telemetry = telemetry,
                 leading = {
@@ -291,11 +290,11 @@ fun OnDeviceNpuScreen(
                                 }
                             }
                             if (vm.hybridSearchTestResult.isNotBlank()) {
-                                Text(vm.hybridSearchTestResult, style = Mono.tiny, color = Color(0xFFA7F3D0))
+                                Text(vm.hybridSearchTestResult, style = Plain.tiny, color = Color(0xFFA7F3D0))
                             }
                             if (embState.lastErrorDiagnostics.isNotBlank()) {
                                 SelectionContainer {
-                                    Text(embState.lastErrorDiagnostics, style = Mono.tiny, color = Color(0xFFFDE68A))
+                                    Text(embState.lastErrorDiagnostics, style = Plain.tiny, color = Color(0xFFFDE68A))
                                 }
                             }
                         }
@@ -408,7 +407,7 @@ fun OnDeviceNpuScreen(
                                     )
                                     Text(
                                         statusLabel,
-                                        style = Mono.tiny,
+                                        style = Plain.tiny,
                                         color =
                                             if (unified.status == OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
                                                 TesseraSpatialPalette.AlertCoral
@@ -422,7 +421,6 @@ fun OnDeviceNpuScreen(
                                 TesseraFacetSwitch(
                                     checked = unified.enabled,
                                     onCheckedChange = { vm.setUnifiedEmbeddingEnabled(it) },
-                                    activeColor = TesseraSpatialPalette.NpuFg,
                                     contentDescription = "Arama modelini işlerde kullan",
                                 )
                             }
@@ -618,7 +616,7 @@ fun OnDeviceNpuScreen(
                                     )
                                     Text(
                                         vStatusLabel,
-                                        style = Mono.tiny,
+                                        style = Plain.tiny,
                                         color =
                                             if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
                                                 TesseraSpatialPalette.AlertCoral
@@ -632,7 +630,6 @@ fun OnDeviceNpuScreen(
                                 TesseraFacetSwitch(
                                     checked = visionTower.enabled,
                                     onCheckedChange = { vm.setVisionTowerEnabled(it) },
-                                    activeColor = TesseraSpatialPalette.CockpitFg,
                                     contentDescription = "Görsel aramayı kullan",
                                 )
                             }
@@ -749,7 +746,7 @@ private fun NpuHeroStatBox(
         ) {
             Text(
                 text = label,
-                style = Mono.micro,
+                style = Plain.micro,
                 color = Color.White.copy(alpha = 0.68f),
                 maxLines = 1,
             )
@@ -819,7 +816,7 @@ private fun NpuModelComparisonBarRow(
                     )
                     Text(
                         meta.sizeLabel,
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = coder.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -886,7 +883,7 @@ fun ExecutionModeSelectorCard(
                     Text(
                         "Aktif: ${effectiveMode.badgeLabel}" +
                             if (effectiveMode != selectedMode) " (${selectedMode.badgeLabel} seçili, ama şu an ulaşılamıyor)" else "",
-                        style = Mono.tiny,
+                        style = Plain.tiny,
                         color = coder.muted,
                         modifier = Modifier.testTag("exec_mode_active_label"),
                     )
@@ -922,7 +919,7 @@ fun ExecutionModeSelectorCard(
                             Text(
                                 text = mode.badgeLabel,
                                 style =
-                                    Mono.micro.copy(
+                                    Plain.micro.copy(
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
                                 color = if (isSelected) TesseraSpatialPalette.PrimaryBlue else MaterialTheme.colorScheme.onSurface,
@@ -943,7 +940,7 @@ fun ExecutionModeSelectorCard(
             if (!fallbackNotice.isNullOrBlank()) {
                 Text(
                     text = fallbackNotice,
-                    style = Mono.tiny,
+                    style = Plain.tiny,
                     color = TesseraSpatialPalette.WarningAmber,
                 )
             }

@@ -91,6 +91,13 @@ object Mono {
     val micro = TextStyle(fontFamily = TesseraFonts.Mono, fontSize = 10.sp, lineHeight = 14.sp, fontFeatureSettings = "tnum")
 }
 
+/** The same small sizes in the app's normal typeface, for words and numbers people read. [Mono] is for code, paths and ids. */
+object Plain {
+    val small = TextStyle(fontFamily = TesseraFonts.Body, fontSize = 13.sp, lineHeight = 18.sp, fontFeatureSettings = "tnum")
+    val tiny = TextStyle(fontFamily = TesseraFonts.Body, fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum")
+    val micro = TextStyle(fontFamily = TesseraFonts.Body, fontSize = 11.sp, lineHeight = 15.sp, fontFeatureSettings = "tnum")
+}
+
 private fun ideDark(oled: Boolean): ColorScheme {
     val bg = if (oled) SapphirePalette.Obsidian else Color(0xFF090C14)
     val surface = if (oled) SapphirePalette.Panel else Color(0xFF111724)

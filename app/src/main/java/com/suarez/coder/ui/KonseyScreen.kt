@@ -416,7 +416,7 @@ fun KonseyScreen(
                     if (vm.attachments.isNotEmpty()) {
                         Text(
                             "${vm.attachments.size}/${ImagePrep.MAX_IMAGES} görsel",
-                            style = Mono.tiny,
+                            style = Plain.tiny,
                             color = coder.muted,
                         )
                     }
@@ -634,7 +634,7 @@ private fun KonseyTopBar(
                         )
                         Text(
                             seat.shortLabel().take(12),
-                            style = Mono.micro,
+                            style = Plain.micro,
                             color = coder.muted,
                             maxLines = 1,
                         )
@@ -649,7 +649,7 @@ private fun KonseyTopBar(
             ) {
                 Text(
                     state.stats.compactLabel(),
-                    style = Mono.micro,
+                    style = Plain.micro,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -670,7 +670,7 @@ private fun KonseyEmptyState(
     val starters =
         listOf(
             "Mimari Karar" to "Offline-first senkronizasyon için CRDT mi yoksa event-sourced SQLite kuyruğu mu seçmeliyiz?",
-            "Ürün & FinOps" to "Uygulama içi ücretsiz kotayı korurken Pro abonelik değerini nasıl konumlandırmalıyız?",
+            "Ürün ve maliyet" to "Uygulama içi ücretsiz kotayı korurken Pro abonelik değerini nasıl konumlandırmalıyız?",
             "Performans / Risk" to "Çoklu LLM ajan döngüsünde gecikme ve maliyeti %40 azaltmak için hangi mimari adımı önceliklendirelim?",
         )
     Column(
@@ -711,7 +711,7 @@ private fun KonseyEmptyState(
                             Text("· ${seat.lens}", style = MaterialTheme.typography.labelSmall, color = c)
                         }
                         Spacer(Modifier.weight(1f))
-                        Text(seat.modelRef.provider.label, style = Mono.micro, color = coder.muted)
+                        Text(seat.modelRef.provider.label, style = Plain.micro, color = coder.muted)
                     }
                 }
             }
@@ -828,12 +828,12 @@ private fun KonseyMemberBubble(
                     }
                 }
                 if (roundLabel.isNotBlank()) {
-                    Text(roundLabel, style = Mono.micro, color = coder.muted)
+                    Text(roundLabel, style = Plain.micro, color = coder.muted)
                 }
                 if (msg.senderModelKey.isNotBlank()) {
                     Text(
                         msg.senderModelKey.substringAfter('/'),
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = coder.muted,
                         maxLines = 1,
                     )
@@ -1035,7 +1035,7 @@ internal fun KonseyVerdictCard(
                                     )
                                     Text(
                                         String.format(Locale.US, "ort. %.2f (%d oy)", rank.averageRank, rank.rankingsCount),
-                                        style = Mono.micro,
+                                        style = Plain.micro,
                                         color = muted,
                                     )
                                 }

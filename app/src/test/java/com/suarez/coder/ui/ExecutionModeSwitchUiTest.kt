@@ -6,10 +6,11 @@ import com.suarez.coder.ui.LocalDeveloperTelemetry
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -70,9 +71,9 @@ class ExecutionModeSwitchUiTest {
         compose.waitForIdle()
 
         val expectedModes = listOf(
-            ExecutionMode.ZERO_VPS_ACTIONS to "Sıfır VPS",
+            ExecutionMode.ZERO_VPS_ACTIONS to "Telefon",
             ExecutionMode.HYBRID_PHONE_VPS to "Hibrit",
-            ExecutionMode.VPS_PERSISTENT to "VPS Persistent",
+            ExecutionMode.VPS_PERSISTENT to "Sunucu",
         )
 
         for ((mode, label) in expectedModes) {
@@ -90,16 +91,17 @@ class ExecutionModeSwitchUiTest {
         compose.runOnIdle { stage.intValue = 1 }
         compose.waitForIdle()
         compose.onNodeWithTag("live_status_exec_mode_badge", useUnmergedTree = true)
-            .assertTextEquals("VPS Persistent")
+            .assertTextEquals("Sunucu")
 
         // 3. Switch via SettingsScreen ExecutionPage segmented selector across all 3 modes
         compose.runOnIdle { stage.intValue = 2 }
         compose.waitForIdle()
-        compose.onNodeWithText("Yürütme & Cihaz-İçi Zeka").performScrollTo().performClick()
+        compose.onNodeWithTag("settings_page_SERVER").performScrollTo().performClick()
         compose.waitForIdle()
 
         for ((mode, label) in expectedModes) {
-            compose.onNodeWithText(label).performScrollTo().performClick()
+            // The page itself is called "Sunucu" too; the choice is the one that can be clicked.
+            compose.onNode(hasText(label) and hasClickAction()).performScrollTo().performClick()
             compose.waitForIdle()
 
             assertEquals(mode, vm.settings.executionMode)

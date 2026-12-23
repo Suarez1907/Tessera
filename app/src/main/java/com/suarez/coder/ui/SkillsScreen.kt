@@ -78,7 +78,6 @@ import com.suarez.coder.skills.SkillImporter
 import com.suarez.coder.skills.SkillRanker
 import com.suarez.coder.skills.SkillSafety
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import java.io.File
 
 /** Outlined "extension" (puzzle piece); drawn here because material-icons-core does not ship it. */
@@ -249,7 +248,6 @@ private fun SkillRow(
         TesseraFacetSwitch(
             checked = s.enabled,
             onCheckedChange = onSwitch,
-            activeColor = TesseraSpatialPalette.NpuFg,
             contentDescription = s.name,
         )
     }

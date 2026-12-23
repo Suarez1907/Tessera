@@ -121,17 +121,16 @@ fun AutopilotCard(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Otopilot İyileştirici",
+                        "Kırılan CI'ı onar",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "Taslak PR · Oto-Merge Kapalı",
-                        style = Mono.micro,
-                        color = TesseraSpatialPalette.CockpitFg,
-                        maxLines = 1,
+                        "Düzeltmeyi taslak PR olarak açar, kendisi birleştirmez",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = coder.muted,
                     )
                 }
                 AutopilotPill(snapshot = snapshot, vpsConfigured = vpsConfigured)
@@ -162,7 +161,7 @@ fun AutopilotCard(
             }
             if (!vpsConfigured) {
                 Text(
-                    "VPS bağlı değil. Ayarlar'dan sandbox adresini yapılandırın.",
+                    "Sunucu bağlı değil. Ayarlar > Sunucu bölümünden bağlayabilirsin.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -170,7 +169,7 @@ fun AutopilotCard(
             snapshot?.pauseReason?.takeIf { it.isNotBlank() }?.let { reason ->
                 Text(
                     "Duraklatma nedeni: $reason",
-                    style = Mono.micro,
+                    style = Plain.micro,
                     color = coder.muted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -206,7 +205,7 @@ fun AutopilotCard(
                         if (paused) Icons.Outlined.PlayCircleOutline else Icons.Outlined.PauseCircleOutline,
                         contentDescription = null,
                     )
-                    Text(if (paused) "Devam Et" else "Duraklat")
+                    Text(if (paused) "Sürdür" else "Duraklat")
                 }
                 TextButton(
                     onClick = {
@@ -235,14 +234,14 @@ fun AutopilotCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         AutopilotChip(diagnosis.category.name, TesseraSpatialPalette.CockpitFg)
                         AutopilotChip(
-                            if (diagnosis.healable) "İyileştirilebilir" else "İyileştirilemez",
+                            if (diagnosis.healable) "Onarılabilir" else "Onarılamaz",
                             if (diagnosis.healable) TesseraSpatialPalette.SuccessEmerald else TesseraSpatialPalette.AlertCoral,
                         )
                         AutopilotChip("fp:${diagnosis.fingerprint.take(16)}", coder.muted)
                     }
                     Text(
                         diagnosis.summary,
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = coder.muted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -290,7 +289,7 @@ fun AutopilotCard(
             val entries = snapshot?.entries.orEmpty()
             if (entries.isNotEmpty()) {
                 Text(
-                    "Son iyileştirmeler",
+                    "Son onarımlar",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -303,7 +302,7 @@ fun AutopilotCard(
                         AutopilotChip(entry.fingerprint.take(8), coder.muted)
                         Text(
                             entry.status,
-                            style = Mono.micro,
+                            style = Plain.micro,
                             color = coder.muted,
                             maxLines = 1,
                         )

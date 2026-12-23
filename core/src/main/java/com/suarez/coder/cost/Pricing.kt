@@ -541,6 +541,8 @@ object Pricing {
     fun formatUsd(v: Double): String = when {
         v == 0.0 -> "$0"
         v < 0.01 -> String.format(Locale.US, "$%.5f", v)
+        // "$4.932" reads as almost five thousand where the dot groups thousands.
+        v >= 1.0 -> String.format(Locale.US, "$%.2f", v)
         else -> String.format(Locale.US, "$%.3f", v)
     }
 

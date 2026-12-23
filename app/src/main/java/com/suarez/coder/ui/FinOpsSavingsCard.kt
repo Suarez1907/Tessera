@@ -46,13 +46,13 @@ fun FinOpsSavingsCard(summary: FinOpsReport.Summary) {
                 )
                 Text(stringResource(R.string.ui_finops_tasarruflari), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             }
-            RowLine(Icons.Outlined.Analytics, TesseraTone.CHAT, "Turn-0 Paketleyici",
+            RowLine(Icons.Outlined.Analytics, TesseraTone.CHAT, "Hazır gelen bağlam",
                 "${summary.turn0Runs} görev · ${summary.turn0SavedTurns} tur · ${Pricing.formatTokens(summary.turn0SavedTokens)}", money = false)
-            RowLine(Icons.Outlined.PauseCircle, TesseraTone.NPU, "Akış Devre Kesicisi",
+            RowLine(Icons.Outlined.PauseCircle, TesseraTone.NPU, "Kesilen boşa yazım",
                 "${summary.watchdogCuts} kesinti · ${Pricing.formatUsd(summary.watchdogSavedUsd)}", money = true)
-            RowLine(Icons.Outlined.DriveFileRenameOutline, TesseraTone.BOTS, "Sıfır-Token Code-Mod",
+            RowLine(Icons.Outlined.DriveFileRenameOutline, TesseraTone.BOTS, "Modelsiz düzenleme",
                 "${summary.codeModFiles} dosya", money = false)
-            RowLine(Icons.Outlined.Layers, TesseraTone.COCKPIT, "Flex/Önbellek", Pricing.formatUsd(summary.flexSavedUsd), money = true)
+            RowLine(Icons.Outlined.Layers, TesseraTone.COCKPIT, "İndirimli kuyruk", Pricing.formatUsd(summary.flexSavedUsd), money = true)
         }
     }
 }
