@@ -67,6 +67,53 @@ class TolerantBlockMatcherTest {
     }
 
     @Test
+    fun oneSpaceDroppedFromIndentedLinesOnlyIsPutBack() {
+        val file = "    a = 1\n<<<<<<< HEAD\n    b = 2\n=======\n    b = 3\n>>>>>>> main\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "<<<<<<< HEAD\n   b = 2\n=======\n   b = 3\n>>>>>>> main\n", "   b = 2\n   if b:\n       c()\n"))
+        assertEquals(Strategy.UNEVEN_INDENTATION, r.strategy)
+        assertEquals("    a = 1\n    b = 2\n    if b:\n        c()\n", r.text)
+    }
+
+    @Test
+    fun linesAtTheMarginStayThere() {
+        val file = "def f():\n    a()\n    b()\n"
+        val new = "   a()\n   c()\n\ndef g():\n   d()\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "   a()\n   b()\n", new))
+        assertEquals("def f():\n    a()\n    c()\n\ndef g():\n    d()\n", r.text)
+    }
+
+    @Test
+    fun aFirstLineWithoutItsIndentationDoesNotHideTheDriftBelow() {
+        val file = "class A {\n    fun f() {\n        a()\n    }\n}\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "fun f() {\n       a()\n   }", "fun f() {\n       a()\n       b()\n   }"))
+        assertEquals("class A {\n    fun f() {\n        a()\n        b()\n    }\n}\n", r.text)
+    }
+
+    @Test
+    fun aSingleLineWithTooFewSpacesPassesThemOnToTheNewLines() {
+        val file = "def f():\n    a()\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "   a()", "   a()\n   if x:\n       b()"))
+        assertEquals(Strategy.INDENTATION, r.strategy)
+        assertEquals("def f():\n    a()\n    if x:\n        b()\n", r.text)
+        // Without any indentation in old_block, or with next to none, the new lines have the real one.
+        assertEquals("def f():\n    a()\n    b()\n", applied(TolerantBlockMatcher.replaceOnce(file, "a()", "a()\n    b()")).text)
+        assertEquals("def f():\n    a()\n    b()\n", applied(TolerantBlockMatcher.replaceOnce(file, " a()", " a()\n    b()")).text)
+    }
+
+    @Test
+    fun unevenIndentationIsOnlyOneMissingSpace() {
+        val file = "def f():\n    if x:\n        a()\n"
+
+        fun missed(
+            old: String,
+            content: String = file,
+        ) = assertTrue(old, TolerantBlockMatcher.replaceOnce(content, old, "x") is Result.NotFound)
+        missed("def f():\n  if x:\n    a()")
+        missed("def f():\n   if x:\n        a()")
+        missed("b\na\n   c", content = "b\n a\n    c\n")
+    }
+
+    @Test
     fun looseMatchThatFitsTwoPlacesIsAmbiguous() {
         val file = "  a()\n  b()\n    a()\n    b()\n"
         val r = TolerantBlockMatcher.replaceOnce(file, "a()\nb()", "c()")

@@ -38,6 +38,17 @@ class EditEngineTest {
     }
 
     @Test
+    fun ignoresTheBarAfterTheLineNumber() {
+        val table = "| name | does |\n|---|---|\n| `a` | one |\n"
+        // Shown as "3|| `a` | one |".
+        val row = applied("|| `a` | one |", "|| `a` | one |\n|| `b` | two |", table)
+        assertEquals(table + "| `b` | two |\n", row.content)
+        assertTrue(row.note, "|" in row.note)
+        assertEquals(row.content, applied("|| `a` | one |", "| `a` | one |\n| `b` | two |", table).content)
+        assertTrue("fun one() = 11" in applied("|    fun one() = 1", "|    fun one() = 11").content)
+    }
+
+    @Test
     fun ignoresIndentationDrift() {
         val out = applied("fun two(): Int {\n    return 2\n}", "fun two(): Int {\n    return 3\n}")
         assertTrue(out.content, out.content.contains("    fun two(): Int {\n        return 3\n    }"))
@@ -65,6 +76,8 @@ class EditEngineTest {
         assertTrue(reason, reason.contains("Line 2 has `ile)\\\\s*\\\\(\\s*!\")` where old_string has `ile)\\\\s*\\\\(\\\\s*!\")`."))
         val other = rejected("    fun two(): Long {\n        return something(else)", "x")
         assertTrue(other, other.contains("Line 4 has `fun two(): Int {` where old_string has `fun two(): Long {`."))
+        val flat = rejected("    fun two(): Int {\n    return 2\n    }", "x")
+        assertTrue(flat, flat.contains("Line 5 is indented by 8, in old_string by 4."))
         assertTrue("lines that have little in common are only shown", "where old_string has" !in rejected("fun three(a: String, b: String): Int {\n        return 2", "x"))
     }
 

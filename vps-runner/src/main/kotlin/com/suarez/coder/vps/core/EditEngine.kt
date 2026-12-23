@@ -58,7 +58,10 @@ internal object EditEngine {
             val retry = tolerant(content, plainOld, plainNew)
             if (retry is Outcome.Applied) return retry.copy(note = "ignored the line numbers in old_string")
         }
-        return tolerant(content, oldText, newText)
+        val outcome = tolerant(content, oldText, newText)
+        val withoutBar = if (outcome is Outcome.Rejected) withoutSeparator(oldText, newText) else null
+        val retry = withoutBar?.let { (old, new) -> tolerant(content, old, new) }
+        return if (retry is Outcome.Applied) retry.copy(note = "ignored the | after the line number in old_string") else outcome
     }
 
     private fun tolerant(
@@ -74,7 +77,7 @@ internal object EditEngine {
                         TolerantBlockMatcher.Strategy.EXACT -> ""
                         TolerantBlockMatcher.Strategy.LINE_ENDINGS -> "ignored a line-ending difference"
                         TolerantBlockMatcher.Strategy.TRAILING_WHITESPACE -> "ignored trailing spaces"
-                        TolerantBlockMatcher.Strategy.INDENTATION -> "ignored an indentation difference and indented new_string to match the file"
+                        TolerantBlockMatcher.Strategy.INDENTATION, TolerantBlockMatcher.Strategy.UNEVEN_INDENTATION -> "ignored an indentation difference and indented new_string to match the file"
                     },
                 )
             is TolerantBlockMatcher.Result.Ambiguous -> Outcome.Rejected("old_string fits ${result.count} places. Add lines around it so it fits only one.")
@@ -109,13 +112,25 @@ internal object EditEngine {
         oldText: String,
     ): String? {
         val lines = nearest.map { IndexedValue(it.index, it.value.trim()) }
-        val wanted = (withoutLineNumbers(oldText) ?: oldText).lines().map { it.trim() }.firstOrNull { line -> line.length > 2 && lines.none { it.value == line } } ?: return null
+        val old = (withoutLineNumbers(oldText) ?: oldText).lines()
+        val wanted = old.map { it.trim() }.firstOrNull { line -> line.length > 2 && lines.none { it.value == line } } ?: return indentDifference(nearest, old)
         val (i, there) = lines.maxBy { sharedEnds(it.value, wanted).let { (start, end) -> start + end } }
         val (start, end) = sharedEnds(there, wanted)
         if (start + end < MIN_SHARED * maxOf(there.length, wanted.length)) return null
 
         fun around(text: String): String = text.substring((start - DIFFERENCE_CONTEXT).coerceAtLeast(0), (text.length - end + DIFFERENCE_CONTEXT).coerceAtMost(text.length)).take(MAX_DIFFERENCE)
         return "Line ${i + 1} has `${around(there)}` where old_string has `${around(wanted)}`."
+    }
+
+    private fun indentDifference(
+        nearest: List<IndexedValue<String>>,
+        old: List<String>,
+    ): String? {
+        val wrong = old.drop(1).firstOrNull { line -> line.isNotBlank() && nearest.none { it.value.trimEnd() == line.trimEnd() } } ?: return null
+        val (i, there) = nearest.firstOrNull { it.value.trim() == wrong.trim() } ?: return null
+
+        fun depth(line: String): Int = line.length - line.trimStart().length
+        return "Line ${i + 1} is indented by ${depth(there)}, in old_string by ${depth(wrong)}."
     }
 
     /** How many characters [a] and [b] share at the start, and how many of the others at the end. */
@@ -172,6 +187,22 @@ internal object EditEngine {
         val filled = lines.filter { it.isNotBlank() }
         if (filled.isEmpty() || !filled.all { LINE_NUMBER.containsMatchIn(it) } || filled.none { NUMBERED.containsMatchIn(it) }) return null
         return lines.joinToString("\n") { it.replaceFirst(NUMBERED, "") }
+    }
+
+    /**
+     * Both texts without the `|` that read_file puts between number and line, or null when it is not on every line. In a
+     * table, where `7|| a | b |` shows the row `| a | b |`, a model easily takes it for part of the row.
+     */
+    private fun withoutSeparator(
+        oldText: String,
+        newText: String,
+    ): Pair<String, String>? {
+        val lines = oldText.split("\n").filter { it.isNotBlank() }
+        val copied = if (lines.all { it.startsWith("||") }) "||" else "|"
+        if (lines.isEmpty() || !lines.all { it.startsWith(copied) }) return null
+
+        fun clean(text: String): String = text.split("\n").joinToString("\n") { if (it.startsWith(copied)) it.drop(1) else it }
+        return clean(oldText) to clean(newText)
     }
 
     /** The first placeholder line in [text] that [existing] does not already have. */
