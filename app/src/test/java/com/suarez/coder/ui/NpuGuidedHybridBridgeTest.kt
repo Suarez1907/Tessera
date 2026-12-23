@@ -3,8 +3,6 @@ package com.suarez.coder.ui
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
-import com.suarez.coder.context.HybridCodeRetriever
-import com.suarez.coder.context.NpuSemanticBriefBuilder
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
 import com.suarez.coder.execution.ExecutionMode
@@ -30,8 +28,8 @@ import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * NPU-Guided Hybrid Bridge — Hibrit mod entegrasyonu:
- * - VPS sağlıklıyken `npu_semantic_hints` /v2/jobs gövdesine eklenir ve yürütme VPS'e devredilir.
+ * Hibrit mod:
+ * - VPS sağlıklıyken yürütme VPS'e devredilir.
  * - VPS ulaşılamazsa veya bayrak kapalıysa mevcut telefon-içi Hibrit akışına sessizce geri düşülür.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -44,7 +42,6 @@ class NpuGuidedHybridBridgeTest {
     @After
     fun tearDown() {
         ChatViewModel.testPersistentRunnerFactoryOverride = null
-        ChatViewModel.testNpuSemanticHintsOverride = null
         servers.forEach { runCatching { it.shutdown() } }
         servers.clear()
         v2Bodies.clear()
@@ -144,20 +141,6 @@ class NpuGuidedHybridBridgeTest {
             refreshSettings()
         }
 
-    private fun sampleHints(): NpuSemanticBriefBuilder.NpuSemanticHints =
-        NpuSemanticBriefBuilder.NpuSemanticHints(
-            topFiles = listOf(
-                NpuSemanticBriefBuilder.NpuFileHint(
-                    path = "app/src/Http.kt",
-                    score = 0.031,
-                    matchedLineRanges = listOf(HybridCodeRetriever.LineRange(10, 42)),
-                ),
-            ),
-            semanticCapsule = "NPU-seçimli mimari özet: Http retry",
-            npuBackend = "BM25 + NPU (768-dim RRF)",
-            latencyMs = 42L,
-        )
-
     @Test
     fun npuGuidedVpsExecutionDefaultIsTrue() {
         val app = app()
@@ -165,14 +148,13 @@ class NpuGuidedHybridBridgeTest {
     }
 
     @Test
-    fun healthyVpsReceivesNpuSemanticHintsAndExecutionDelegatesToVps() {
+    fun aServerThatAnswersGetsTheTask() {
         val app = app()
         val llm = llmServer("Telefon-içi akış çalışmamalı")
         val vps = vpsServer(healthOk = true)
         ChatViewModel.testPersistentRunnerFactoryOverride = { baseUrl, token ->
             PersistentVpsRunnerClient(baseUrl, token, http = OkHttpClient(), maxReconnectAttempts = 1, reconnectBackoffMs = 5L)
         }
-        ChatViewModel.testNpuSemanticHintsOverride = { _, _ -> sampleHints() }
         val vm = baseVm(app, llm.url("/").toString()).apply {
             settings.sandboxUrl = vps.url("/").toString().trimEnd('/')
             settings.sandboxToken = "tok-npu-bridge"
@@ -187,18 +169,11 @@ class NpuGuidedHybridBridgeTest {
             assertFalse(vm.running)
             assertEquals("Yürütme VPS'e devredilmeli (tek /v2/jobs çağrısı)", 1, v2Bodies.size)
             val body = JSONObject(v2Bodies.first())
-            assertTrue("npu_semantic_hints gövdede olmalı", body.has("npu_semantic_hints"))
-            val hints = body.getJSONObject("npu_semantic_hints")
-            assertEquals("app/src/Http.kt", hints.getJSONArray("topFiles").getJSONObject(0).getString("path"))
-            assertEquals(42L, hints.getLong("latencyMs"))
+            assertFalse("the server looks for the places in the code itself", body.has("npu_semantic_hints"))
             assertFalse("allowAutoMerge=false korunmalı", body.getJSONObject("redLines").getBoolean("allowAutoMerge"))
             assertTrue(
                 "Telefon-içi LLM akışı çalışmamalı",
                 vm.messages.none { it is ChatMessage.Assistant && it.text.contains("Telefon-içi akış çalışmamalı") },
-            )
-            assertTrue(
-                "Başlatma bildirimi ipucu sayısını içermeli",
-                vm.messages.any { it is ChatMessage.Notice && it.text.contains("NPU-guided VPS görev başlatıldı") },
             )
         } finally {
             vm.settings.sandboxUrl = ""
@@ -211,7 +186,6 @@ class NpuGuidedHybridBridgeTest {
         val app = app()
         val llm = llmServer("Telefon-içi hibrit görev tamamlandı")
         val vps = vpsServer(healthOk = false)
-        ChatViewModel.testNpuSemanticHintsOverride = { _, _ -> sampleHints() }
         val vm = baseVm(app, llm.url("/").toString()).apply {
             settings.sandboxUrl = vps.url("/").toString().trimEnd('/')
             settings.npuGuidedVpsExecution = true
@@ -238,7 +212,6 @@ class NpuGuidedHybridBridgeTest {
         val app = app()
         val llm = llmServer("Bayrak kapalı: telefon akışı")
         val vps = vpsServer(healthOk = true)
-        ChatViewModel.testNpuSemanticHintsOverride = { _, _ -> sampleHints() }
         val vm = baseVm(app, llm.url("/").toString()).apply {
             settings.sandboxUrl = vps.url("/").toString().trimEnd('/')
             settings.npuGuidedVpsExecution = false

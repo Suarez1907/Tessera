@@ -443,9 +443,8 @@ class Settings(
         set(v) = putBool("auto_inject_memory_turn0", v)
 
     /**
-     * NPU-Guided Hybrid Bridge: Hibrit modda VPS sağlıklı ve erişilebilirken yürütmeyi telefondaki
-     * gerçek NPU (EmbeddingGemma 2) semantik ipuçlarıyla (`npu_semantic_hints`) VPS'e devreder.
-     * VPS ulaşılamazsa mevcut telefon-içi Hibrit akışa sessizce geri düşülür.
+     * Hibrit modda VPS erişilebilirken işi VPS'e verir; ulaşılamazsa telefondaki ajan yapar.
+     * Adı, telefonun işe dosya ipucu eklediği eski sürümlerden kalma.
      */
     var npuGuidedVpsExecution: Boolean
         get() = bool("npu_guided_vps_execution", true)

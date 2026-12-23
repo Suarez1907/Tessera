@@ -231,6 +231,12 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         unshown.forEach { runCatching { it.file.delete() } }
     }
 
+    /** What the user wrote in a session, oldest first. Only reads: [written] stays what the open chat knows of its log. */
+    fun saidIn(id: String): List<String> {
+        val messages = log(id).takeIf { it.exists() }?.let(::readLog) ?: runCatching { MessageJson.fromJson(legacy(id).readText()) }.getOrDefault(emptyList())
+        return messages.filterIsInstance<ChatMessage.User>().filter { !it.isHarnessInternal }.map { it.text }
+    }
+
     /** Sessions whose title, repo or text contains [query] (case-insensitive). */
     @Synchronized
     fun search(query: String): List<SessionMeta> {

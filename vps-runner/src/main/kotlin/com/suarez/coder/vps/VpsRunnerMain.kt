@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationStore
+import com.suarez.coder.vps.core.MeaningIndex
 
 /**
  * `./gradlew :vps-runner:installDist` ile üretilen dağıtımın giriş noktası.
@@ -45,6 +46,7 @@ fun main() {
     val checkpointStore = com.suarez.coder.vps.checkpoint.JobCheckpointStore(java.io.File(dataDir, "job-checkpoints.json"))
     val abilities = com.suarez.coder.vps.abilities.Abilities(java.io.File(dataDir, "abilities"))
     val colab = com.suarez.coder.vps.colab.Colab(java.io.File(dataDir, "colab"))
+    val meaning = MeaningIndex.onThisMachine(java.io.File(dataDir, "meaning-index.bin"))
     // A stand-in for GitHub, so that a second runner can be tried out without touching real pull requests.
     val githubApiBase = System.getenv("TESSERA_GITHUB_API")?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: "https://api.github.com"
     val server = VpsHttpServer(
@@ -64,6 +66,7 @@ fun main() {
                 conversations = ConversationStore(java.io.File(dataDir, "conversations")),
                 abilities = abilities,
                 colab = colab,
+                meaning = meaning,
             ),
         githubApiBase = githubApiBase,
         toolWorkspacesRoot = dataDir,
@@ -79,6 +82,7 @@ fun main() {
             server.stop()
             abilities.services.closeAll()
             colab.closeAll()
+            meaning?.close()
         })
     // HttpServer iş parçacıkları süreci canlı tutar.
     Thread.currentThread().join()

@@ -100,19 +100,19 @@ private val NPU_MODEL_COMPARISONS =
         NpuPresetBenchMeta(
             preset = OnDeviceEmbeddingManager.ModelPreset.MINILM_L6_V2,
             shortName = "all-MiniLM-L6-v2",
-            sizeLabel = "~22 MB · en küçüğü, İngilizce ağırlıklı",
+            sizeLabel = "~22 MB · İngilizce · 21/42 sohbet",
             tone = TesseraTone.BOTS,
         ),
         NpuPresetBenchMeta(
             preset = OnDeviceEmbeddingManager.ModelPreset.MULTILINGUAL_E5_SMALL,
             shortName = "multilingual-e5-small",
-            sizeLabel = "~113 MB · Türkçe dahil çok dilli",
+            sizeLabel = "~113 MB · çok dilli · 31/42 sohbet",
             tone = TesseraTone.CHAT,
         ),
         NpuPresetBenchMeta(
             preset = OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2,
             shortName = "EmbeddingGemma 2",
-            sizeLabel = "~330 MB · en büyüğü, çok dilli",
+            sizeLabel = "~330 MB · önerilen · 36/42 sohbet",
             tone = TesseraTone.NPU,
         ),
     )
@@ -123,10 +123,8 @@ internal fun npuPresetSizeLabel(
     targetVectorDim: Int,
     selected: Boolean,
 ): String {
-    if (preset != OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2) return fallbackLabel
-    if (!selected) return fallbackLabel
-    val activeDim = if (targetVectorDim == OnDeviceEmbeddingManager.MATRYOSHKA_DIMS) "hafif 256-dim" else "tam 768-dim"
-    return "~330 MB · çok dilli · $activeDim"
+    val isShortened = selected && preset == OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2 && targetVectorDim == OnDeviceEmbeddingManager.MATRYOSHKA_DIMS
+    return if (isShortened) "$fallbackLabel · hafif ayrıntıda" else fallbackLabel
 }
 
 /**
@@ -262,13 +260,13 @@ fun OnDeviceNpuScreen(
                                 color = Color.White,
                             )
                             Text(
-                                npuRoleLine(s.executionMode, s.npuGuidedVpsExecution),
+                                npuRoleLine(s.executionMode),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color.White.copy(alpha = 0.85f),
                             )
                             if (!isReady) {
                                 Text(
-                                    "Model inene kadar dosyalar kelime aramasıyla bulunur.",
+                                    "Model inene kadar arama yalnızca kelimelere bakar.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.72f),
                                 )
@@ -363,7 +361,7 @@ fun OnDeviceNpuScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        "Seç, indir ve açık bırak. Uygulamanın içinde gelmez, ayrıca iner.",
+                                        "Seç, indir ve açık bırak. Sayılar, başka sözlerle aranan 42 eski sohbetten kaçının bulunduğunu gösterir.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = coder.muted,
                                     )
@@ -401,7 +399,7 @@ fun OnDeviceNpuScreen(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "İşlerde kullan",
+                                        "Aramalarda kullan",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
@@ -421,7 +419,7 @@ fun OnDeviceNpuScreen(
                                 TesseraFacetSwitch(
                                     checked = unified.enabled,
                                     onCheckedChange = { vm.setUnifiedEmbeddingEnabled(it) },
-                                    contentDescription = "Arama modelini işlerde kullan",
+                                    contentDescription = "Arama modelini kullan",
                                 )
                             }
 
@@ -837,19 +835,13 @@ private fun NpuModelComparisonBarRow(
 }
 
 /** What the model on the phone does for the work, in the chosen mode. */
-internal fun npuRoleLine(
-    mode: ExecutionMode,
-    guidesServer: Boolean,
-): String =
-    when {
-        mode == ExecutionMode.HYBRID_PHONE_VPS && guidesServer ->
-            "Hibrit modda, işle ilgili olabilecek dosyaları telefonda arar ve sunucudaki işçiye ipucu olarak verir."
-
-        mode == ExecutionMode.VPS_PERSISTENT ->
-            "Şu anki modda iş tümüyle sunucuda yürür, bu model işe katılmaz. Katılması için Hibrit modu seç."
-
-        else -> "Telefonda yürüyen işlerde ilgili dosyaları ve geçmiş çözümleri arar."
-    }
+internal fun npuRoleLine(mode: ExecutionMode): String =
+    "Eski sohbetleri başka sözlerle yazsan da bulur ve hafızada arar. Her şey telefonda kalır. " +
+        if (mode == ExecutionMode.ZERO_VPS_ACTIONS) {
+            "İşler telefonda yürüdüğü için ilgili dosyaları da o arar."
+        } else {
+            "Koddaki yeri sunucu kendi modeliyle arar, bu model işi yavaşlatmaz."
+        }
 
 @Suppress("ktlint:standard:function-naming")
 @Composable

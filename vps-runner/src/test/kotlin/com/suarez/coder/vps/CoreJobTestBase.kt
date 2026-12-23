@@ -51,6 +51,10 @@ abstract class CoreJobTestBase {
     protected var answer: (JSONObject) -> JSONObject? = { null }
     protected val requests = CopyOnWriteArrayList<JSONObject>()
 
+    /** What the model makes of a request in another language than that of the code, asked beside the scripted calls. */
+    @Volatile protected var words = "-"
+    protected val wordQuestions = CopyOnWriteArrayList<String>()
+
     @Before
     fun setUp() {
         workspaces = tmp.newFolder("worktrees").canonicalFile
@@ -60,6 +64,10 @@ abstract class CoreJobTestBase {
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val body = JSONObject(request.body.readUtf8())
+                    if ("Translate it into plain English" in body.optJSONArray("messages")?.optJSONObject(0)?.optString("content").orEmpty()) {
+                        wordQuestions += body.getJSONArray("messages").getJSONObject(1).getString("content")
+                        return MockResponse().setResponseCode(200).setBody(response(text = words).toString())
+                    }
                     requests += body
                     val reply = answer(body) ?: replies.poll()?.invoke()
                     return if (reply == null) {

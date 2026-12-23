@@ -416,7 +416,7 @@ class AgentBotWorker(
             )
             return false
         }
-        val hints = buildNpuHints(probe, safe, mission, repo)
+        val hints = buildNpuHints(safe, mission, repo)
         val plan =
             BotVpsJobPlanner.plan(
                 profile = safe,
@@ -557,27 +557,13 @@ class AgentBotWorker(
         }
     }
 
+    /** What this bot and the phone's memory know about the task. */
     private suspend fun buildNpuHints(
-        probe: Agent,
         safe: BotProfile,
         mission: BotMission,
         repo: String,
     ): org.json.JSONObject? {
         val query = mission.userIdea
-        val codeFiles =
-            try {
-                val brief =
-                    com.suarez.coder.context
-                        .NpuSemanticBriefBuilder(
-                            retriever = probe.hybridCodeRetriever,
-                            wheelBus = probe.wheelBus,
-                        ).build(repoKey = repo, request = query)
-                brief?.topFiles?.map { it.path to it.score }.orEmpty()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                emptyList()
-            }
         val memory =
             try {
                 MemoryRuntime.semanticMemoryHub(context).searchOffline(query, repoKey = repo, topK = 8)
@@ -601,7 +587,7 @@ class AgentBotWorker(
                 "${hit.record.title}: ${hit.record.summary}".take(240)
             }
         return BotVpsJobPlanner.hintsJson(
-            files = codeFiles + memoryFiles,
+            files = memoryFiles,
             semanticCapsule = capsule,
             lessons = lessons,
         )

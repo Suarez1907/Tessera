@@ -139,6 +139,8 @@ internal class JobConversation(
 
     /** The pull request the chat already has, while it is open: the work of this job goes into it. */
     val openPullRequest: String? get() = stored?.standing?.prUrl?.takeIf { continuesPullRequest }
+    /** True when the model still has what was said before this message. */
+    val goesOn: Boolean get() = stored?.messages?.isNotEmpty() == true
     val continuesPullRequest: Boolean get() = pullRequest == PullRequestState.OPEN
 
     /** True when the open pull request goes on from an earlier point, so what GitHub says about it now is about code that goes. */

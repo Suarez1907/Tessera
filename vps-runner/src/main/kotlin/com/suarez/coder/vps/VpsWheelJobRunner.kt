@@ -93,8 +93,11 @@ import com.suarez.coder.vps.core.CoreToolbox
 import com.suarez.coder.vps.core.JobChange
 import com.suarez.coder.vps.core.LayerCost
 import com.suarez.coder.vps.core.LayerSwitches
+import com.suarez.coder.vps.core.MeaningIndex
 import com.suarez.coder.vps.core.PageView
 import com.suarez.coder.vps.core.PictureWords
+import com.suarez.coder.vps.core.PlaceSearch
+import com.suarez.coder.vps.core.RequestWords
 import com.suarez.coder.vps.core.TaskContract
 import com.suarez.coder.vps.core.TreeState
 import com.suarez.coder.vps.core.WebTools
@@ -265,6 +268,8 @@ class VpsWheelJobRunner(
     private val abilities: Abilities? = null,
     /** The user's Google Colab. Null on a runner that cannot reach it. */
     private val colab: Colab? = null,
+    /** What the files of the repositories are about. Null on a machine without the model for it. */
+    private val meaning: MeaningIndex? = null,
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -876,6 +881,71 @@ class VpsWheelJobRunner(
             ciNow = CoroutineScope(currentCoroutineContext()).async(Dispatchers.IO) { ciReport.of(spec.repo, commit, token, CiReport.LOOK_MS) }
         }
 
+        /** [task] in the words of the code, for a search. Asked for while the worktree is made. */
+        private var requestWords: Deferred<String>? = null
+
+        private suspend fun askForWords() {
+            val worker = roles.outer
+            if (!coreSwitches(worker).isOn("places", LayerCost.FREE) || spec.conversation?.goesBackOnly == true || !RequestWords.isWorthASearch(task)) return
+            val question = RequestWords.question(task, goesOn = chat?.goesOn == true)
+            requestWords =
+                CoroutineScope(currentCoroutineContext()).async(Dispatchers.IO) {
+                    if (question == null) return@async task
+                    try {
+                        withTimeoutOrNull(RequestWords.LIMIT_MS) { inWordsOfTheCode(question, worker) }.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // The search only helps. What is wrong with the model shows at the first real call.
+                        ""
+                    }
+                }
+        }
+
+        private suspend fun inWordsOfTheCode(
+            question: List<JSONObject>,
+            worker: VpsModelBinding,
+        ): String {
+            val resp =
+                callLlmMessages(
+                    watchdog = watchdog,
+                    binding = worker,
+                    messages = question,
+                    decision = gearCtl.resolveTurnEffort(WheelGearAndThinkingController.TurnEffortContext(modelId = worker.model, roleEffortOverride = "low")),
+                    secretMasker = secretMasker,
+                    immutablePrefixCount = 1,
+                    allowEmptyResponse = true,
+                    maxOutputTokens = RequestWords.MAX_TOKENS,
+                )
+            telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: worker, resp.usage, roleOverride = RequestWords.ROLE)
+            return RequestWords.read(resp.text)
+        }
+
+        /** Where in the code [task] belongs, when it does not say so itself; blank when nothing fits. */
+        private suspend fun placesOfTheTask(): String {
+            val words = requestWords?.await().orEmpty()
+            requestWords = null
+            if (words.isEmpty()) return ""
+            val startedAt = watchdogClock()
+            val git = { args: List<String> -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }
+            val tree = TreeState(workdir, git = git)
+            val search = PlaceSearch(workdir, tree::files, git, meaning?.takeUnless { spec.evalOnly }?.of(workdir, tree::contents))
+            val found = runCatching { search.find(words) }.getOrNull() ?: return ""
+            val text = search.describe(words, found)
+            if (text.isEmpty()) return ""
+            val names = found.files.take(PlaceSearch.FILES_SHOWN)
+            ctx.emit(
+                "places",
+                JSONObject()
+                    .put("files", JSONArray(names))
+                    .put("words", tools.redactSensitiveText(words, sensitiveValues))
+                    .put("byMeaning", found.usedMeaning)
+                    .put("durationMs", watchdogClock() - startedAt)
+                    .put("message", "İsteğin koddaki yeri arandı: ${names.take(3).joinToString(", ") { it.substringAfterLast('/') }}"),
+            )
+            return text
+        }
+
         /** What the user may ask for next about the open pull request: whether it still fits the base branch, and what its checks say. */
         private suspend fun howThePullRequestStands(): String {
             val base = spec.baseBranch
@@ -1245,6 +1315,7 @@ class VpsWheelJobRunner(
                     spec.newBranch = it
                     if (newestSeen.isNotBlank() && !chat.takesBack) lookAtCi(newestSeen)
                 }
+                if (coreChosen) askForWords()
                 tools.prepareWorktree(
                     repo = spec.repo,
                     baseBranch = spec.baseBranch,
@@ -5747,7 +5818,7 @@ class VpsWheelJobRunner(
                 host = JobCoreHost(gear)
                 core = newCore(host)
                 val standing = if (inPullRequest.isEmpty() || spec.resumeHeadSha.isNotBlank()) "" else howThePullRequestStands()
-                val context = listOf(picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
+                val context = listOf(placesOfTheTask(), picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
                 session =
                     if (opening == null || opening.earlier.isEmpty()) {
                         core.newSession(context.joinToString("\n\n"))

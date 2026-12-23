@@ -162,7 +162,6 @@ abstract class VpsChatTestBase {
         ChatViewModel.testPersistentRunnerFactoryOverride = { baseUrl, token ->
             PersistentVpsRunnerClient(baseUrl, token, http = OkHttpClient(), maxReconnectAttempts = 3, reconnectBackoffMs = 5L)
         }
-        ChatViewModel.testNpuSemanticHintsOverride = { _, _ -> null }
         val app = ApplicationProvider.getApplicationContext<Application>()
         vm =
             ChatViewModel(app).apply {
@@ -190,7 +189,6 @@ abstract class VpsChatTestBase {
         vm.settings.sandboxToken = ""
         vm.settings.autoMergeOnGreenCi = false
         ChatViewModel.testPersistentRunnerFactoryOverride = null
-        ChatViewModel.testNpuSemanticHintsOverride = null
         server.shutdown()
     }
 }

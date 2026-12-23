@@ -226,6 +226,17 @@ internal class TaskMap(
 
         /** `camelCase`, `TwoWords`, `snake_case`, `CONSTANT_NAME`. */
         private val CODE_LIKE = Regex("""[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|[A-Z]{2}[a-z]""")
+
+        private val CALL = Regex("""\w\(\)""")
+
+        /** Written like a name in the code, but people mean the product. */
+        private val PRODUCTS = setOf("GitHub", "GitLab", "YouTube", "JavaScript", "TypeScript", "WhatsApp", "OpenAI", "DeepSeek", "ChatGPT", "MacOS", "macOS", "iPhone")
+
+        /** True when [task] spells out a file or a name of the code, so that nobody has to guess its places. */
+        fun namesCode(task: String): Boolean =
+            TaskContract.extract(task).files.isNotEmpty() || QUOTED.containsMatchIn(task) || CALL.containsMatchIn(task) ||
+                WORD.findAll(task).any { it.value.length in NAME_LENGTH && it.value !in PRODUCTS && CODE_LIKE.containsMatchIn(it.value) }
+
         private val NOT_CODE = listOf("//", "*", "/*", "#", "import ", "package ")
         private val OVERRIDE = Regex("""\boverride\b""")
         private val PROPERTY = Regex("""^(\s*)((?:(?:public|private|protected|internal|lateinit|const|static|final|abstract|open|export|pub|readonly)\s+)*)(?:val|var|const|let|static)\s+(?:<[^>]*>\s*)?(?:[\w.<>?]+\.)?(\w+)""")

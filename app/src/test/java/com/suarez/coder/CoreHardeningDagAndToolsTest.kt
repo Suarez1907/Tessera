@@ -767,7 +767,7 @@ class CoreHardeningDagAndToolsTest {
             targetVectorDim = OnDeviceEmbeddingManager.NATIVE_DIMS,
             selected = true,
         )
-        assertEquals("~330 MB · çok dilli · tam 768-dim", selected768)
+        assertEquals("~330 MB · 768-dim / 256-dim MRL", selected768)
 
         val selected256 = npuPresetSizeLabel(
             preset = OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2,
@@ -775,7 +775,7 @@ class CoreHardeningDagAndToolsTest {
             targetVectorDim = OnDeviceEmbeddingManager.MATRYOSHKA_DIMS,
             selected = true,
         )
-        assertEquals("~330 MB · çok dilli · hafif 256-dim", selected256)
+        assertEquals("~330 MB · 768-dim / 256-dim MRL · hafif ayrıntıda", selected256)
 
         val other = npuPresetSizeLabel(
             preset = OnDeviceEmbeddingManager.ModelPreset.MINILM_L6_V2,
