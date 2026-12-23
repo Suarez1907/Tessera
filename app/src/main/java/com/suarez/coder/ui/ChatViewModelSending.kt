@@ -95,6 +95,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -106,6 +107,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Collections
 import kotlin.coroutines.coroutineContext
@@ -886,6 +888,8 @@ private fun ChatViewModel.refreshInstalledToolsLater(client: PersistentVpsRunner
     viewModelScope.launch(Dispatchers.IO) { runCatching { client.refreshInstalledTools() } }
 }
 
+private const val NPU_PATIENCE_MS = 2_500L
+
 /**
  * NPU-Guided Hybrid Bridge: Hibrit modda VPS sağlıklı ve erişilebilirken telefondaki gerçek NPU
  * (EmbeddingGemma 2 + HybridCodeRetriever + SemanticWheelBus) ile `npu_semantic_hints` üretip
@@ -948,8 +952,14 @@ private suspend fun ChatViewModel.runNpuGuidedHybridVps(
                 .normalizeRepo(
                     target.repo,
                 ).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
-        val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
-        val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
+        // Asked at once. The hints only save the worker a search, so nobody waits for a model that is still loading.
+        val search = viewModelScope.async(Dispatchers.IO) { buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty()) }
+        val (baseBranch, hints) =
+            try {
+                resolveVpsBaseBranch(a, repo, target.branch) to withTimeoutOrNull(NPU_PATIENCE_MS) { search.await() }
+            } finally {
+                search.cancel()
+            }
         val client = buildPersistentRunnerClient(targetUrl)
         refreshInstalledToolsLater(client)
         if (conversation == null || conversation.history.isEmpty()) noteDuplicateVpsJob(promptText, work)

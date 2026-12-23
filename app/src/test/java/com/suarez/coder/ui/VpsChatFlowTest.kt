@@ -2,6 +2,7 @@ package com.suarez.coder.ui
 
 import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.llm.ChatMessage
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -203,5 +204,24 @@ class VpsChatFlowTest : VpsChatTestBase() {
         assertEquals("merhaba", runner.created.single().getJSONObject("conversation").getString("message"))
         assertEquals(listOf("U: merhaba", "A: Merhaba!"), said())
         assertEquals(emptyList<String>(), notices())
+    }
+
+    @Test
+    fun aMessageDoesNotWaitForAPhoneThatIsStillLoadingItsModel() {
+        var given: String? = "no answer yet"
+        ChatViewModel.testNpuSemanticHintsOverride = { _, _ ->
+            try {
+                awaitCancellation()
+            } finally {
+                given = null
+            }
+        }
+        runner.script += listOf(answered("Selam!"))
+        vm.send("Selam")
+        pump { !vm.running && said().size == 2 }
+
+        assertEquals(listOf("U: Selam", "A: Selam!"), said())
+        assertFalse(runner.created.single().has("npuSemanticHints") || runner.created.single().has("npu_semantic_hints"))
+        assertNull("nobody needs the search any more", given)
     }
 }
