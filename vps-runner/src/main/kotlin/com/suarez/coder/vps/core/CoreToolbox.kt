@@ -222,7 +222,7 @@ internal class CoreToolbox(
     ): String {
         val sb = StringBuilder("FILE $path (lines $from-$to of ${lines.size})\n")
         for (i in from..to) {
-            val text = "$i|${lines[i - 1]}\n"
+            val text = "$i|${shown(lines[i - 1])}\n"
             if (sb.length + text.length > MAX_READ_CHARS) {
                 sb.append("... [stopped here; pass start_line=$i to go on]")
                 return sb.toString()
@@ -232,6 +232,10 @@ internal class CoreToolbox(
         if (more && to < lines.size) sb.append("... [${lines.size - to} more lines; pass start_line=${to + 1} to go on]\n")
         return sb.toString().trimEnd('\n')
     }
+
+    /** One line of a generated file can be longer than a whole answer may be. */
+    private fun shown(line: String): String =
+        if (line.length <= MAX_LINE_CHARS) line else "${line.take(MAX_LINE_CHARS)}... [${line.length - MAX_LINE_CHARS} more characters in this line${if (readOnly) "" else "; cut -c in run_shell shows them"}]"
 
     private fun listDirectory(
         path: String,
@@ -510,6 +514,7 @@ internal class CoreToolbox(
         private const val MAX_PAGE_WIDTH = 2_560
         private const val NO_WEB = "ERROR: this job has no access to the internet."
         private const val MAX_READ_CHARS = 32_000
+        private const val MAX_LINE_CHARS = 10_000
         private const val MAX_OUTLINE_CHARS = 12_000
         private const val MAX_SEARCH_CHARS = 9_000
         private const val MAX_LISTED_FILES = 15

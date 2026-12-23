@@ -118,6 +118,13 @@ class CoreToolboxTest {
     }
 
     @Test
+    fun aLineLongerThanAWholeAnswerDoesNotHideTheLinesAfterIt() {
+        repo.write("bundle.js", "var a=1;" + "x".repeat(50_000) + "\nlast()\n")
+        val text = repo.call(repo.session(), "read_file", "path" to "bundle.js")
+        assertTrue(text.takeLast(200), text.length < 11_000 && text.endsWith("... [40008 more characters in this line; cut -c in run_shell shows them]\n2|last()"))
+    }
+
+    @Test
     fun aLongFileIsNotOverwrittenWithAStub() {
         repo.write("Big.kt", bigKotlinFile())
         val session = repo.session()
