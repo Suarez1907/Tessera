@@ -46,7 +46,11 @@ internal class JobTranscript(
             val json = end.json
             if (json == null || end.answer.isEmpty()) return@synchronized false
             val delivery = deliveryOf(json)
-            if (end.isAnswer || !delivery.isWorthShowing) say(end.answer, model) else deliver(end.answer, delivery, model)
+            when {
+                delivery.closed -> withdraw(end.answer, delivery, model)
+                end.isAnswer || !delivery.isWorthShowing -> say(end.answer, model)
+                else -> deliver(end.answer, delivery, model)
+            }
         }
 
     /** The job is over although a step was still running. */
@@ -189,6 +193,21 @@ internal class JobTranscript(
         return true
     }
 
+    /** The user took the change back, so the job closed its pull request. No card of it may offer to merge it any more. */
+    private fun withdraw(
+        text: String,
+        delivery: Delivery,
+        model: String,
+    ): Boolean {
+        for (i in work.indices) {
+            val m = work[i] as? ChatMessage.Assistant ?: continue
+            if (m.delivery?.prUrl == delivery.prUrl) work[i] = m.copy(delivery = m.delivery?.copy(closed = true))
+        }
+        takeBack(text)
+        work += ChatMessage.Assistant(text, model = model, delivery = delivery)
+        return true
+    }
+
     /** The model often says its closing words just before it ends the job. They belong at the end, once. */
     private fun takeBack(text: String) {
         val at = work.indexOfLast { it is ChatMessage.User || it is ChatMessage.Assistant }
@@ -222,6 +241,7 @@ internal class JobTranscript(
                 ci = event.text("ciStatus"),
                 failingChecks = event.optJSONArray("failingChecks")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
                 merged = event.optBoolean("merged"),
+                closed = event.optBoolean("prClosed"),
                 files = Delivery.filesFrom(event.optJSONArray("files")),
                 checks = Delivery.checksFrom(event.optJSONArray("checks")),
                 durationMs = event.optLong("durationMs"),

@@ -114,6 +114,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -145,6 +146,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.suarez.coder.R
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.DurationFormatter
@@ -153,6 +157,7 @@ import com.suarez.coder.apk.ApkLinks
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.execution.JobTranscript
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.Delivery
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.ToolCall
 import com.suarez.coder.media.ImagePrep
@@ -200,6 +205,7 @@ import com.suarez.coder.ui.theme.TesseraTone
 import com.suarez.coder.wheel.NpuImpactTelemetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -1754,22 +1760,40 @@ private fun AnswerView(
         if (words.isNotBlank()) MarkdownText(words)
         ApkActions(vm, message.text)
         message.delivery?.let { delivery ->
-            var asked by rememberSaveable(delivery.prUrl) { mutableStateOf(false) }
-            LaunchedEffect(vm.running, asked) {
-                if (!item.isNewestDelivery || vm.running || asked || ciWords(delivery).second != CiTone.OPEN) return@LaunchedEffect
-                asked = true
-                vm.refreshDelivery(delivery)
-            }
+            if (item.isNewestDelivery && delivery.isOpen && !vm.running) KeepCurrent(vm, delivery)
             DeliveryCard(
                 delivery = delivery,
                 newest = item.isNewestDelivery,
                 loadDiff = { vm.diffOf(delivery) },
                 onRefresh = { vm.refreshDelivery(delivery) },
                 onMerge = { vm.mergeDelivery(delivery) },
+                onSay = if (vm.running) null else vm::sendForTap,
             )
         }
         item.impact?.let { AutonomousImpactReportBlock(it) }
         if (words.isNotBlank()) AnswerFoot(words, item.meta)
+    }
+}
+
+private const val ASK_GITHUB_AGAIN_MS = 30_000L
+
+/** Asks GitHub how the pull request stands when its card comes into sight, and again and again while its checks run. */
+@Composable
+private fun KeepCurrent(
+    vm: ChatViewModel,
+    delivery: Delivery,
+) {
+    val owner = LocalLifecycleOwner.current
+    var askedAt by rememberSaveable(delivery.prUrl) { mutableLongStateOf(0L) }
+    LaunchedEffect(delivery.prUrl) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var now = delivery
+            do {
+                delay(askedAt + ASK_GITHUB_AGAIN_MS - System.currentTimeMillis())
+                askedAt = System.currentTimeMillis()
+                now = vm.refreshDelivery(now)
+            } while (now.isOpen && ciWords(now).second == CiTone.OPEN)
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.suarez.coder.execution
 
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.Delivery
 import com.suarez.coder.llm.WorkStep
 import org.json.JSONArray
 import org.json.JSONObject
@@ -153,6 +154,20 @@ class JobTranscriptTest {
         assertEquals(listOf("", "FAILED"), last.map { it.ci })
         assertEquals(listOf("test"), last.last().failingChecks)
         assertEquals(2, chat.count { it is ChatMessage.Assistant })
+    }
+
+    @Test
+    fun aChangeThatWasTakenBackClosesItsCards() {
+        transcript.take("delivered", json("message" to "Süzme eklendi.", "ciStatus" to "PENDING", *delivered))
+        chat += ChatMessage.User("vazgeçtim, geri al")
+        chat += ChatMessage.Assistant("Geri aldım.")
+        assertTrue(transcript.finish(end("answered" to true, "answer" to "Geri aldım.", "prUrl" to pr, "prClosed" to true), "ergo"))
+
+        val said = chat.filterIsInstance<ChatMessage.Assistant>()
+        assertEquals(listOf("Süzme eklendi.\n\nPR: $pr", "Geri aldım."), said.map { it.text })
+        assertEquals(listOf(true, true), said.map { it.delivery!!.closed })
+        assertFalse(said.first().delivery!!.isOpen)
+        assertEquals(said.map { it.delivery }, said.map { Delivery.from(it.delivery!!.toJson()) })
     }
 
     @Test

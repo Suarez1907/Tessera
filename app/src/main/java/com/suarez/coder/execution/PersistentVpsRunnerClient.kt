@@ -134,6 +134,8 @@ class PersistentVpsRunnerClient(
         val autoRebase: Boolean = true,
         /** Poll GitHub Actions after the Draft PR. */
         val waitForCi: Boolean = true,
+        /** False when the CI result decides what happens next, as with merging on green CI: the job then ends with that result. */
+        val ciInBackground: Boolean = true,
         /** Run an independent adversarial Critic review before commit/push. */
         val enableCriticReview: Boolean = true,
         /** Maximum Worker repair cycles after HIGH/CRITICAL Critic findings (clamped 0..3). */
@@ -464,6 +466,7 @@ class PersistentVpsRunnerClient(
         req.maxWorkerTurns?.takeIf { it > 0 }?.let { payload.put("maxWorkerTurns", it) }
         payload.put("autoRebase", req.autoRebase)
         payload.put("waitForCi", req.waitForCi)
+        if (!req.ciInBackground) payload.put("ciInBackground", false)
         payload.put("enableCriticReview", req.enableCriticReview)
         payload.put("maxCriticReviewCycles", req.maxCriticReviewCycles.coerceIn(0, 3))
         payload.put("maxCiRepairCycles", req.maxCiRepairCycles.coerceIn(0, 5))

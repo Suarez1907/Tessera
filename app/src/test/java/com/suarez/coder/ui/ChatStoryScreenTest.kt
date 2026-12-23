@@ -56,6 +56,7 @@ class ChatStoryScreenTest {
         var checks = """[{"name":"test","status":"completed","conclusion":"success"}]"""
         var mergeAnswer: MockResponse = MockResponse().setBody("""{"ok":true,"merged":true,"prNumber":7}""")
         var merge = JSONObject()
+        var pull = """{"merged":false,"state":"open","head":{"sha":"abc"}}"""
         var picture = ByteArray(0)
 
         override fun dispatch(request: RecordedRequest): MockResponse {
@@ -67,7 +68,7 @@ class ChatStoryScreenTest {
                 path.contains("/check-runs") -> MockResponse().setBody("""{"check_runs":$checks}""")
                 path.contains("/pulls/7/files") ->
                     MockResponse().setBody("""[{"filename":"src/a.py","patch":"@@ -1 +1 @@\n-eski satır\n\\ No newline at end of file\n+yeni satır"}]""")
-                path.endsWith("/pulls/7") -> MockResponse().setBody("""{"merged":false,"state":"open","head":{"sha":"abc"}}""")
+                path.endsWith("/pulls/7") -> MockResponse().setBody(pull)
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -221,6 +222,76 @@ class ChatStoryScreenTest {
         assertEquals(7, outside.merge.getInt("prNumber"))
         assertTrue((vm.messages.last() as ChatMessage.Assistant).delivery!!.merged)
         compose.onAllNodesWithText("Birleştir").assertCountEquals(0)
+    }
+
+    private fun said() = vm.messages.filterIsInstance<ChatMessage.User>().map { it.text }
+
+    @Test
+    fun aConflictIsHandedToTheAgentWithOneTap() {
+        outside.pull = """{"merged":false,"state":"open","mergeable":false,"head":{"sha":"abc"}}"""
+        open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery))
+        settle { shows("Çakışıyor") }
+        compose.onAllNodesWithTag("delivery_merge").assertCountEquals(0)
+        vm.send("birleştir")
+        settle { shows("PR #7 hedef dalla çakışıyor") }
+        assertEquals("nothing is merged and no job starts", emptyList<String>(), outside.asked.filter { it.startsWith("POST") })
+
+        vm.attachments += "/tmp/draft.jpg"
+        compose.onNodeWithTag("delivery_wish").performClick()
+        settle { said().size == 3 }
+        assertEquals(listOf("Düzelt", "birleştir", "Çakışmayı çöz."), said())
+        assertEquals("what waits in the composer stays there", listOf("/tmp/draft.jpg"), vm.attachments.toList())
+        assertEquals(emptyList<String>(), vm.messages.filterIsInstance<ChatMessage.User>().last().images)
+    }
+
+    @Test
+    fun redChecksAreHandedToTheAgentWithOneTap() {
+        outside.checks = """[{"name":"test-app","status":"completed","conclusion":"failure"}]"""
+        open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery.copy(ci = "PENDING")))
+        settle { shows("CI geçmedi") }
+        compose.onNodeWithText("Hatayı düzelt").performClick()
+        settle { said().size == 2 }
+        assertEquals("CI neden geçmedi? Düzelt.", said().last())
+    }
+
+    @Test
+    fun theCardFollowsTheChecksWhileTheyRun() {
+        outside.checks = """[{"name":"test","status":"in_progress"}]"""
+        open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery.copy(ci = "BACKGROUND")))
+        settle { outside.asked.any { "/check-runs" in it } }
+        assertTrue(shows("CI çalışıyor"))
+        outside.checks = """[{"name":"test","status":"completed","conclusion":"success"}]"""
+        compose.mainClock.advanceTimeBy(31_000)
+        settle { shows("CI geçti") }
+        val asked = outside.asked.size
+        compose.mainClock.advanceTimeBy(120_000)
+        settle()
+        assertEquals("a result is not asked for again", asked, outside.asked.size)
+    }
+
+    @Test
+    fun askedInWordsThePullRequestIsMergedAfterTheSameQuestion() {
+        open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery))
+        vm.send("Tamam, PR'ı birleştir")
+        settle { shows("PR #7 birleştirilsin mi?") }
+        assertTrue(shows("Kontroller geçti"))
+        assertEquals(emptyList<String>(), outside.asked.filter { it.startsWith("POST") })
+        vm.pending!!.answer.complete(true)
+        settle { shows("PR #7 birleştirildi.") }
+        assertEquals("o/r", outside.merge.getString("repo"))
+        assertTrue(shows("Birleştirildi"))
+
+        vm.send("merge et")
+        settle { shows("PR #7 zaten birleştirilmiş.") }
+    }
+
+    @Test
+    fun aClosedPullRequestOffersNothingToMerge() {
+        val closed = delivery.copy(closed = true)
+        open(ChatMessage.User("Vazgeçtim, geri al"), step(1, "run_shell", "git checkout main -- ."), ChatMessage.Assistant("Geri aldım.", delivery = closed))
+        assertTrue(shows("Kapatıldı"))
+        compose.onAllNodesWithTag("delivery_merge").assertCountEquals(0)
+        assertEquals("nobody has to be asked about it", emptyList<String>(), outside.asked.filter { "/repos/" in it })
     }
 
     @Test

@@ -68,6 +68,8 @@ internal enum class CiTone { GOOD, BAD, OPEN, NONE }
 internal fun ciWords(delivery: Delivery): Pair<String, CiTone> =
     when {
         delivery.merged -> "Birleştirildi" to CiTone.GOOD
+        delivery.closed -> "Kapatıldı" to CiTone.NONE
+        delivery.conflict -> "Çakışıyor" to CiTone.BAD
         delivery.ci == "GREEN" -> "CI geçti" to CiTone.GOOD
         delivery.ci == "FAILED" -> "CI geçmedi" to CiTone.BAD
         delivery.ci == "PENDING" || delivery.ci == "BACKGROUND" -> "CI çalışıyor" to CiTone.OPEN
@@ -76,9 +78,32 @@ internal fun ciWords(delivery: Delivery): Pair<String, CiTone> =
         else -> "" to CiTone.NONE
     }
 
+/** What merging means as the checks stand, and the word to agree with. */
+internal fun mergeQuestion(delivery: Delivery): Pair<String, String> =
+    when (ciWords(delivery).second) {
+        CiTone.GOOD -> "Kontroller geçti. Değişiklikler hedef dala girer." to "Birleştir"
+        CiTone.BAD -> "Kontroller geçmedi. Yine de birleştirirsen hata hedef dala girer." to "Yine de birleştir"
+        CiTone.OPEN -> "Kontroller henüz bitmedi. Şimdi birleştirirsen sonuçları beklenmez." to "Beklemeden birleştir"
+        CiTone.NONE -> "Bu PR için GitHub'da kontrol görünmüyor. Değişiklikler hedef dala girer." to "Birleştir"
+    }
+
+internal const val SOLVE_CONFLICT = "Çakışmayı çöz"
+
+/** The next thing to say to the agent when the pull request cannot go in as it is: the words on the button, and the message. */
+private fun nextWish(delivery: Delivery): Pair<String, String>? =
+    when {
+        !delivery.isOpen -> null
+        delivery.conflict -> SOLVE_CONFLICT to "Çakışmayı çöz."
+        delivery.ci == "FAILED" -> "Hatayı düzelt" to "CI neden geçmedi? Düzelt."
+        else -> null
+    }
+
 /**
  * What a job delivered: the pull request with the state of its checks, the changed files and what was tested. Everything
  * that the user would open GitHub for starts here. Only the newest delivery of a pull request has the buttons.
+ *
+ * @param onRefresh asks GitHub how the pull request stands now
+ * @param onSay sends a message of the user to the agent; null while it works
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -86,8 +111,9 @@ internal fun DeliveryCard(
     delivery: Delivery,
     newest: Boolean,
     loadDiff: suspend () -> List<DiffFile>,
-    onRefresh: suspend () -> Unit,
+    onRefresh: suspend () -> Delivery,
     onMerge: suspend () -> Unit,
+    onSay: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val isDark = LocalIsDark.current
@@ -113,7 +139,7 @@ internal fun DeliveryCard(
     }
 
     diff?.let { files -> DiffViewer(files) { diff = null } }
-    if (asksMerge && !delivery.merged) {
+    if (asksMerge) {
         MergeDialog(delivery, onDismiss = { asksMerge = false }) {
             asksMerge = false
             work("merge", onMerge)
@@ -145,7 +171,7 @@ internal fun DeliveryCard(
                 }
                 CiBadge(delivery)
                 if (newest && delivery.prUrl.isNotEmpty() && !delivery.merged) {
-                    IconButton(onClick = { work("refresh", onRefresh) }, modifier = Modifier.size(36.dp).testTag("delivery_refresh")) {
+                    IconButton(onClick = { work("refresh") { onRefresh() } }, modifier = Modifier.size(36.dp).testTag("delivery_refresh")) {
                         if (busy == "refresh") Busy() else Icon(Icons.Outlined.Refresh, "Durumu yenile", tint = coder.muted, modifier = Modifier.size(17.dp))
                     }
                 } else {
@@ -169,13 +195,16 @@ internal fun DeliveryCard(
                     FilledTonalButton(onClick = { work("diff") { diff = loadDiff().ifEmpty { null } } }, contentPadding = BUTTON) {
                         if (busy == "diff") Busy() else Text("Değişiklikler", style = MaterialTheme.typography.labelLarge)
                     }
+                    val wish = nextWish(delivery)
+                    if (wish != null && onSay != null) {
+                        Button(onClick = { onSay(wish.second) }, contentPadding = BUTTON, modifier = Modifier.testTag("delivery_wish")) {
+                            Text(wish.first, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                     if (delivery.prUrl.isNotEmpty()) {
-                        if (!delivery.merged) MergeButton(ready = delivery.ci == "GREEN", busy = busy == "merge") {
-                            // The card may be old. The question has to rest on how the checks stand now.
-                            work("merge") {
-                                onRefresh()
-                                asksMerge = true
-                            }
+                        if (delivery.isOpen && !delivery.conflict) MergeButton(ready = delivery.ci == "GREEN", busy = busy == "merge") {
+                            // The card may be old. The question has to rest on how the pull request stands now.
+                            work("merge") { asksMerge = onRefresh().let { it.isOpen && !it.conflict } }
                         }
                         TextButton(onClick = { runCatching { browser.openUri(delivery.prUrl) } }, contentPadding = BUTTON) {
                             Text("GitHub'da aç", style = MaterialTheme.typography.labelLarge)
@@ -214,13 +243,7 @@ private fun MergeDialog(
     onDismiss: () -> Unit,
     onMerge: () -> Unit,
 ) {
-    val (words, confirm) =
-        when (ciWords(delivery).second) {
-            CiTone.GOOD -> "Kontroller geçti. Değişiklikler hedef dala girer." to "Birleştir"
-            CiTone.BAD -> "Kontroller geçmedi. Yine de birleştirirsen hata hedef dala girer." to "Yine de birleştir"
-            CiTone.OPEN -> "Kontroller henüz bitmedi. Şimdi birleştirirsen sonuçları beklenmez." to "Beklemeden birleştir"
-            CiTone.NONE -> "Bu PR için GitHub'da kontrol görünmüyor. Değişiklikler hedef dala girer." to "Birleştir"
-        }
+    val (words, confirm) = mergeQuestion(delivery)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("PR #${delivery.prNumber ?: ""} birleştirilsin mi?") },

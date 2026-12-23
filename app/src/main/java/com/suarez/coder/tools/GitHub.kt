@@ -779,6 +779,10 @@ class GitHub(private val token: () -> String) {
         val merged: Boolean,
         val ci: String,
         val failing: List<String>,
+        /** Closed without being merged. */
+        val closed: Boolean = false,
+        /** The target branch has changed the same places. GitHub takes a moment to find out and says nothing until then. */
+        val conflict: Boolean = false,
     )
 
     /** How a pull request stands right now: whether it is merged, and the checks on its newest commit. Null when GitHub does not say. */
@@ -787,7 +791,7 @@ class GitHub(private val token: () -> String) {
         if (pr.optBoolean("merged")) return PullRequestState(merged = true, ci = "", failing = emptyList())
         val sha = pr.optJSONObject("head")?.optString("sha").orEmpty()
         val checks = call("GET", "/repos/$repo/commits/$sha/check-runs?per_page=100").takeIf { it.code in 200..299 }?.let { JSONObject(it.body).optJSONArray("check_runs") }
-        return stateOfChecks(checks ?: JSONArray())
+        return stateOfChecks(checks ?: JSONArray()).copy(closed = pr.optString("state") == "closed", conflict = pr.opt("mergeable") == false)
     }
 
     /** P35b: every changed file name of a pull request, all pages (read-only). */

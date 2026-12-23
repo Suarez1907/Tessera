@@ -106,6 +106,10 @@ data class Delivery(
     val ci: String = "",
     val failingChecks: List<String> = emptyList(),
     val merged: Boolean = false,
+    /** Closed without being merged, because the user took the change back or closed it on GitHub. */
+    val closed: Boolean = false,
+    /** GitHub cannot merge it, because the target branch has changed the same places since. */
+    val conflict: Boolean = false,
     val files: List<ChangedFile> = emptyList(),
     val checks: List<Check> = emptyList(),
     val durationMs: Long = 0,
@@ -123,6 +127,8 @@ data class Delivery(
         val passed: Boolean,
     )
 
+    val isOpen: Boolean get() = prUrl.isNotEmpty() && !merged && !closed
+
     val prNumber: Int? get() = Regex("/pull/(\\d+)").find(prUrl)?.groupValues?.get(1)?.toIntOrNull()
 
     fun toJson(): JSONObject =
@@ -132,6 +138,8 @@ data class Delivery(
             .put("ci", ci)
             .put("red", JSONArray(failingChecks))
             .put("merged", merged)
+            .put("closed", closed)
+            .put("conflict", conflict)
             .put("files", JSONArray(files.map { JSONObject().put("path", it.path).put("added", it.added).put("removed", it.removed) }))
             .put("checks", JSONArray(checks.map { JSONObject().put("command", it.command).put("passed", it.passed) }))
             .put("ms", durationMs)
@@ -145,6 +153,8 @@ data class Delivery(
                 ci = o.optString("ci"),
                 failingChecks = o.optJSONArray("red").strings(),
                 merged = o.optBoolean("merged"),
+                closed = o.optBoolean("closed"),
+                conflict = o.optBoolean("conflict"),
                 files = filesFrom(o.optJSONArray("files")),
                 checks = checksFrom(o.optJSONArray("checks")),
                 durationMs = o.optLong("ms"),

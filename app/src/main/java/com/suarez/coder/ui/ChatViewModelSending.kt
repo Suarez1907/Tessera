@@ -687,6 +687,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
         // Locked red line: allowAutoMerge stays false (never forwarded as true);
         // autoRelease only fires when the prompt queue is drained.
         allowAutoMerge = false,
+        ciInBackground = !settings.autoMergeOnGreenCi,
         autoRelease = settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty(),
         // The measured champion: only values evolution moved off the default, so defaults never override settings.
         tuning =
@@ -1811,7 +1812,9 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
     val failed = terminal == null || terminal.isFailed || terminal.isCancelled || terminal.isStalled
     viewModelScope.launch(Dispatchers.IO) {
         var mergedVerified = alreadyMerged
-        if (!failed && settings.autoMergeOnGreenCi && !mergedVerified) {
+        // The setting says "on green CI", and the runner's merge call does not look at the checks.
+        val green = terminal?.json?.optString("ciStatus") == "GREEN"
+        if (!failed && green && settings.autoMergeOnGreenCi && !mergedVerified) {
             // Only this job's own PR in this repo (never a number left over from another session).
             val n = snap?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.takeIf { it.first.equals(repo, true) }?.second ?: 0
             if (n > 0 && repo.isNotBlank() && settings.githubToken.isNotBlank()) {
