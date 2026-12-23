@@ -2,6 +2,7 @@ package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
 import com.suarez.coder.vps.core.CoreLoop
+import com.suarez.coder.vps.core.pictureOf
 import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.UserMessage
 import org.json.JSONArray
@@ -10,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Base64
 
 /** Messages of a chat with pictures. A worker that can see gets them as they are, any other one gets them in words. */
 class PictureJobTest : CoreJobTestBase() {
@@ -117,6 +119,44 @@ class PictureJobTest : CoreJobTestBase() {
 
         assertEquals(job.trace(), "completed", job.status)
         assertTrue(requests[1].hasPicture() && "Şuna da bak." in lastMessage(requests[1]).toString())
+    }
+
+    /** The worker makes a picture, as a screenshot test would, and opens it. */
+    private fun opensItsOwnPicture() {
+        val file = Base64.getEncoder().encodeToString(pictureOf(30, 20))
+        reply(call("run_shell", "command" to "echo $file | base64 -d > \$TMPDIR/shot.png"))
+        reply(call("read_file", "path" to ".tessera/tmp/shot.png"))
+    }
+
+    @Test
+    fun aWorkerThatSeesLooksAtItsOwnPictures() {
+        opensItsOwnPicture()
+        reply(text = "Solda kırmızı, sağda mavi.")
+
+        val job = say("Ekran görüntüsü al ve bak", sees, pictures = emptyList())
+
+        assertEquals(job.trace(), "completed", job.status)
+        val parts = lastMessage(requests[2]) as JSONArray
+        assertEquals("[harness] The picture you opened: .tessera/tmp/shot.png", parts.getJSONObject(0).getString("text"))
+        assertTrue(parts.getJSONObject(1).getJSONObject("image_url").getString("url").startsWith("data:image/png;base64,"))
+        assertFalse("the picture is in one place only", "base64," in requests[2].getJSONArray("messages").let { it.getJSONObject(it.length() - 2) }.toString())
+    }
+
+    @Test
+    fun aBlindWorkerIsToldWhatItsOwnPictureShows() {
+        opensItsOwnPicture()
+        reply(text = "Left half red, right half blue.")
+        reply(text = "Solda kırmızı, sağda mavi.")
+
+        val job = say("Ekran görüntüsü al ve bak", blind, binding("critic", "grok-4-1-fast-reasoning"), pictures = emptyList())
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals("grok-4-1-fast-reasoning", requests[2].getString("model"))
+        val question = lastMessage(requests[2]).toString()
+        assertTrue(question, "The agent opened this picture" in question && "shot.png" in question && "Ekran görüntüsü al ve bak" in question)
+        val told = lastMessage(requests[3]).toString()
+        assertTrue(told, "The picture you opened: .tessera/tmp/shot.png" in told && "Left half red" in told && "The user attached" !in told)
+        assertEquals("grok-4-1-fast-reasoning", job.payloads("pictures").single().getString("model"))
     }
 
     @Test

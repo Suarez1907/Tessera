@@ -2,7 +2,10 @@ package com.suarez.coder.vps.core
 
 import com.suarez.coder.vps.VpsModelBinding
 import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.PictureParts
 import com.suarez.coder.vps.llm.UserMessage
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -14,7 +17,6 @@ import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.IOException
 
 /** Plays a fixed list of model replies and records what the loop sent and emitted. */
 internal class ScriptedHost(
@@ -568,5 +570,37 @@ class CoreLoopTest {
         assertEquals("1\ntwo\n", repo.read("a.txt"))
         val names = session.messages.filter { it.optString("role") == "tool" }.map { it.getString("name") }
         assertEquals("results keep the name the model used", listOf("str_replace", "bash", "submit"), names)
+    }
+
+    @Test
+    fun picturesTheWorkerOpenedFollowTheResults() =
+        runBlocking {
+            File(repo.root, "a.png").writeBytes(pictureOf(4, 4))
+            File(repo.root, "b.png").writeBytes(pictureOf(8, 4))
+            val host = ScriptedHost(reply(call("read_file", "path" to "a.png"), call("read_file", "path" to "b.png")), reply(call("finish", "summary" to "ok")))
+            loop(host).run(repo.session())
+
+            val sent = host.requests[1].map { JSONObject(it) }
+            assertEquals(listOf("system", "user", "assistant", "tool", "tool", "user"), sent.map { it.getString("role") })
+            val parts = sent.last().getJSONArray("content")
+            assertEquals("[harness] The pictures you opened, in this order: a.png, b.png", parts.getJSONObject(0).getString("text"))
+            assertEquals(3, parts.length())
+        }
+
+    @Test
+    fun openedPicturesGiveWayToNewerOnesAndThoseOfTheUserStay() {
+        val ofUser = Picture("image/png", "dXNlcg==")
+        val session = CoreSession("system", "task", pictures = listOf(ofUser))
+
+        fun open(number: Int) = session.show(UserMessage(PictureWords.opened(listOf("$number.png")), listOf(Picture("image/png", "shot$number"))))
+
+        fun shown() = session.messages.filter { PictureParts.isPictured(it) }.map { PictureParts.read(it).pictures.single().data }
+        (1..12).forEach(::open)
+        assertEquals(13, shown().size)
+        open(13)
+        assertEquals(listOf(ofUser.data, "shot13"), shown())
+        assertTrue(session.messages[2].getString("content"), session.messages[2].getString("content").contains("1.png") && session.messages[2].getString("content").contains("Open it again"))
+        open(14)
+        assertEquals("the next ones stay again", listOf(ofUser.data, "shot13", "shot14"), shown())
     }
 }

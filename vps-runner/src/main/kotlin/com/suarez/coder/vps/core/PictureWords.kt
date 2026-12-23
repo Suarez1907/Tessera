@@ -13,6 +13,8 @@ import org.json.JSONObject
 internal object PictureWords {
     const val ROLE = "eyes"
     const val LIMIT_MS = 45_000L
+    private const val OPENED = "[harness] The picture"
+    private const val MAX_TASK_CHARS = 2_000
 
     /** Room for a full page of text, and for a model that thinks before it writes. */
     const val MAX_TOKENS = 8_000
@@ -29,9 +31,19 @@ internal object PictureWords {
         Say so where you cannot read something. Do not guess at causes and do not suggest changes.
         """.trimIndent()
 
-    fun question(message: UserMessage): List<JSONObject> {
+    /** What stands above pictures that the worker opened itself. */
+    fun opened(names: Collection<String>): String = "$OPENED${if (names.size > 1) "s you opened, in this order" else " you opened"}: ${names.joinToString(", ")}"
+
+    /** [task] is what the job is about, for pictures that come without words of the user. */
+    fun question(
+        message: UserMessage,
+        task: String,
+    ): List<JSONObject> {
         val several = message.pictures.size > 1
-        val text = "The user sent ${if (several) "these ${message.pictures.size} pictures" else "this picture"} with the message below. ${if (several) "Describe them one by one. " else ""}Look closest at what the message is about.\n\n${message.text}"
+        val which = if (several) "these ${message.pictures.size} pictures" else "this picture"
+        val source = if (isOpened(message)) "The agent opened $which while it worked on the task below." else "The user sent $which with the message below."
+        val words = if (isOpened(message)) "${message.text.removePrefix(OPENED)}\n\nTask:\n${task.take(MAX_TASK_CHARS)}" else message.text
+        val text = "$source ${if (several) "Describe them one by one. " else ""}Look closest at what it is about.\n\n$words"
         return listOf(
             JSONObject().put("role", "system").put("content", SYSTEM),
             JSONObject().put("role", "user").put("content", UserMessage(text, message.pictures).content()),
@@ -54,13 +66,25 @@ internal object PictureWords {
             .distinctBy { it.baseUrl to it.model }
     }
 
+    /** Puts [words] in the place of the pictures of [message]. */
     fun note(
         words: String,
-        count: Int,
-    ): String = "[harness] The user attached ${amount(count)}. You cannot see ${them(count)}, so another model looked at ${them(count)} and wrote down what ${if (count > 1) "they show" else "it shows"}:\n${words.trim()}"
+        message: UserMessage,
+    ): String {
+        val count = message.pictures.size
+        return "[harness] ${attached(message)}You cannot see ${them(count)}, so another model looked at ${them(count)} and wrote down what ${if (count > 1) "they show" else "it shows"}:\n${words.trim()}"
+    }
 
-    fun unseen(count: Int): String =
-        "[harness] The user attached ${amount(count)}. You cannot see ${them(count)}, and no other model of this job could look at ${them(count)}. Tell the user so, and ask for what you need to know in words."
+    fun unseen(message: UserMessage): String {
+        val count = message.pictures.size
+        val then = if (isOpened(message)) "Work without ${them(count)}, and say in the end that nobody looked." else "Tell the user so, and ask for what you need to know in words."
+        return "[harness] ${attached(message)}You cannot see ${them(count)}, and no other model of this job could look at ${them(count)}. $then"
+    }
+
+    /** True for pictures the worker opened itself, false for those of the user. */
+    fun isOpened(message: UserMessage): Boolean = message.text.startsWith(OPENED)
+
+    private fun attached(message: UserMessage) = if (isOpened(message)) "" else "The user attached ${amount(message.pictures.size)}. "
 
     private fun amount(count: Int) = if (count > 1) "$count pictures" else "a picture"
 

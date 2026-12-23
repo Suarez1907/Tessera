@@ -165,8 +165,11 @@ internal interface CoreHost {
     /** Messages the user sent since the last call. */
     suspend fun userMessages(): List<UserMessage> = emptyList()
 
+    /** [message] as the worker can take it: with words in the place of pictures when it cannot see. */
+    suspend fun forWorker(message: UserMessage): UserMessage = message
+
     /** What the pictures of [message] show, for a worker that turned out not to see them. */
-    suspend fun inWords(message: UserMessage): String = PictureWords.unseen(message.pictures.size)
+    suspend fun inWords(message: UserMessage): String = PictureWords.unseen(message)
 
     /** Money the whole job has spent, or null when only the loop's own calls count. */
     fun spentUsd(): Double? = null
@@ -222,6 +225,17 @@ internal class CoreSession private constructor(
         messages += message("user", UserMessage(text, pictures).content())
     }
 
+    /**
+     * Shows the worker pictures that it opened itself. When they get too many for one request, those from before give way,
+     * all at once, because each time costs the provider's cache. The worker can open them again; the user's pictures stay.
+     */
+    fun show(opened: UserMessage) {
+        val before = messages.indices.filter { PictureParts.isPictured(messages[it]) && PictureWords.isOpened(PictureParts.read(messages[it])) }
+        val chars = before.sumOf { PictureParts.charsIn(messages[it]) } + opened.pictures.sumOf { it.data.length }
+        if (before.size >= MAX_SHOWN || chars > MAX_SHOWN_CHARS) for (i in before) messages[i] = PictureParts.inWords(messages[i], SHOWN_BEFORE)
+        addUserMessage(opened.text, opened.pictures)
+    }
+
     /** What the user said while the work was going on. */
     fun hear(message: UserMessage) = addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + message.text, message.pictures)
 
@@ -240,6 +254,10 @@ internal class CoreSession private constructor(
     }
 
     companion object {
+        private const val MAX_SHOWN = 12
+        private const val MAX_SHOWN_CHARS = 8_000_000L
+        private const val SHOWN_BEFORE = "[No longer shown, to make room for newer ones. Open it again if you need it.]"
+
         /** Goes on with the [earlier] messages of a chat; [task] is what the user says now. */
         fun continuing(
             earlier: List<JSONObject>,

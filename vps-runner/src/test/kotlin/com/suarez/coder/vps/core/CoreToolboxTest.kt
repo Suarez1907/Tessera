@@ -1,6 +1,8 @@
 package com.suarez.coder.vps.core
 
 import com.suarez.coder.prompt.InMemorySecretMasker
+import com.suarez.coder.vps.web.OpenWebSearch
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -9,7 +11,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
 
 class CoreToolboxTest {
     @get:Rule
@@ -231,6 +232,33 @@ class CoreToolboxTest {
         val names = (0 until toolbox.definitions.length()).map { toolbox.definitions.getJSONObject(it).getJSONObject("function").getString("name") }
         assertEquals(listOf("read_file", "rg_search", "finish"), names)
         assertTrue(toolbox.execute(CoreToolCall("1", "run_shell", JSONObject().put("command", "touch x")), session).text.contains("only reads"))
+    }
+
+    @Test
+    fun theInternetAndTheBrowserAreOfferedOnlyWhereTheyExist() {
+        val web = WebTools(OpenWebSearch({ error("no source is asked here") }))
+        val pages = PageView(repo.root, repo.tools)
+        assertEquals(setOf("web_search", "web_fetch", "view_page"), CoreToolbox(repo.root, repo.tools, web = web, pages = pages).names - repo.toolbox.names)
+        assertEquals(setOf("read_file", "rg_search", "web_search", "web_fetch", "finish"), CoreToolbox(repo.root, repo.tools, readOnly = true, web = web, pages = pages).names)
+
+        val session = repo.session()
+        assertTrue(repo.call(session, "web_search", "query" to "x").contains("no access to the internet"))
+        assertTrue(repo.call(session, "web_fetch", "url" to "https://example.com").contains("no access to the internet"))
+        assertTrue(repo.call(session, "view_page", "target" to "a.html").contains("no browser"))
+    }
+
+    @Test
+    fun aPictureIsShownAndNotReadAsText() {
+        File(repo.root, "shot.png").writeBytes(pictureOf(40, 60))
+        repo.write("not.png", "just text\n")
+
+        val shot = repo.toolbox.execute(CoreToolCall("c", "view_image", JSONObject().put("file_path", "shot.png")).let(ToolCallNormalizer::normalize), repo.session())
+        assertEquals("PICTURE shot.png (40 x 60, 1 KB)", shot.text)
+        assertEquals("image/png", shot.picture!!.mime)
+
+        val text = repo.toolbox.execute(CoreToolCall("c", "read_file", JSONObject().put("path", "not.png")), repo.session())
+        assertTrue(text.text, text.text.contains("just text"))
+        assertEquals(null, text.picture)
     }
 
     @Test

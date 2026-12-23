@@ -2,6 +2,8 @@ package com.suarez.coder.vps.core
 
 import com.suarez.coder.diff.UnifiedDiff
 import com.suarez.coder.vps.llm.ClaudeMessagesClient
+import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.UserMessage
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
@@ -152,6 +154,7 @@ internal class CoreLoop(
         var failedCheck = false
         val results = ArrayList<JSONObject>(reply.toolCalls.size)
         val seen = ArrayList<CoreToolResult>(reply.toolCalls.size)
+        val pictures = LinkedHashMap<String, Picture>()
         for (raw in reply.toolCalls) {
             val call = ToolCallNormalizer.normalize(raw)
             host.checkpoint()
@@ -188,6 +191,7 @@ internal class CoreLoop(
                 }
             emitToolResult(session, call, text, outcome?.changes.orEmpty(), startedNs)
             seen += CoreToolResult(call, text)
+            outcome?.picture?.let { pictures[toolbox.targetOf(call)] = it }
             results +=
                 JSONObject()
                     .put("role", "tool")
@@ -205,6 +209,9 @@ internal class CoreLoop(
             }
         }
         session.messages += results
+        if (pictures.isNotEmpty() && !accepted) {
+            session.show(host.forWorker(UserMessage(PictureWords.opened(pictures.keys), pictures.values.toList())))
+        }
         return accepted
     }
 

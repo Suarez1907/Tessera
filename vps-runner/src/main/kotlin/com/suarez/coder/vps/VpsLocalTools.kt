@@ -1462,6 +1462,9 @@ class VpsLocalTools(
         return "exit=${raw.exitCode} duration_ms=$elapsedMs action=$act\n$body"
     }
 
+    /** True when [verifyWebUi] has something to open pages with. */
+    val hasBrowser: Boolean get() = toolLookup("playwright")
+
     /**
      * Headless Chromium (Playwright) ile worktree içindeki bir HTML dosyasını veya
      * `http://127.0.0.1` / `http://localhost` adresini açar.
@@ -1474,6 +1477,9 @@ class VpsLocalTools(
         waitMs: Int = 1_500,
         captureOcr: Boolean = false,
         toolLookup: (String) -> Boolean = this.toolLookup,
+        width: Int = 1_280,
+        /** Gets the picture of the page, a PNG. */
+        onShot: ((ByteArray) -> Unit)? = null,
     ): String {
         val normalized = normalizedVerifyTarget(target, waitMs)
         if (!toolLookup("playwright")) return PLAYWRIGHT_ABSENT_MESSAGE
@@ -1490,7 +1496,8 @@ class VpsLocalTools(
                             script.absolutePath,
                             normalized,
                             waitMs.toString(),
-                            if (captureOcr) shot.absolutePath else "",
+                            if (captureOcr || onShot != null) shot.absolutePath else "",
+                            width.toString(),
                         ),
                         root,
                     )
@@ -1516,6 +1523,7 @@ class VpsLocalTools(
             val report =
                 extractJsonObject(output)
                     ?: return "verify_web_ui UNAVAILABLE: Playwright çıktısı okunamadı."
+            if (onShot != null && shot.isFile) onShot(shot.readBytes())
             val ocr = captureOcrText(captureOcr, shot, toolLookup)
             return formatVerifyReport(target.trim(), waitMs, captureOcr, report, ocr)
         } finally {
@@ -1764,8 +1772,8 @@ class VpsLocalTools(
         val file = resolve(trimmed)
         require(file.isFile) { "verify_web_ui: HTML dosyası bulunamadı: $trimmed" }
         val name = file.name.lowercase()
-        require(name.endsWith(".html") || name.endsWith(".htm")) {
-            "verify_web_ui: yalnızca .html/.htm dosyaları açılır"
+        require(name.endsWith(".html") || name.endsWith(".htm") || name.endsWith(".svg")) {
+            "verify_web_ui: yalnızca .html/.htm/.svg dosyaları açılır"
         }
         return file.canonicalFile.toURI().toASCIIString()
     }
@@ -3928,6 +3936,7 @@ class VpsLocalTools(
                 target = sys.argv[1]
                 wait_ms = int(sys.argv[2]) if len(sys.argv) > 2 else 1500
                 shot = sys.argv[3] if len(sys.argv) > 3 else ""
+                width = int(sys.argv[4]) if len(sys.argv) > 4 else 1280
                 try:
                     from playwright.sync_api import sync_playwright
                 except Exception as exc:
@@ -3940,7 +3949,7 @@ class VpsLocalTools(
                     with sync_playwright() as p:
                         browser = p.chromium.launch(headless=True)
                         try:
-                            page = browser.new_page(viewport={"width": 1280, "height": 720})
+                            page = browser.new_page(viewport={"width": width, "height": 844 if width < 600 else 720})
                             page.on("console", lambda msg: console_errors.append(str(getattr(msg, "text", msg))[:300]) if getattr(msg, "type", "") == "error" else None)
                             page.on("pageerror", lambda err: page_errors.append(str(err)[:300]))
                             def on_response(resp):

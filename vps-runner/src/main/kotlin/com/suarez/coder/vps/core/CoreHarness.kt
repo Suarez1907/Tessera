@@ -14,7 +14,7 @@ internal class CoreHarness(
     private val tools: VpsLocalTools,
     private val setup: Setup,
     private val host: CoreHost,
-    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal),
+    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages),
 ) {
     data class Setup(
         val task: String,
@@ -37,6 +37,10 @@ internal class CoreHarness(
         val reveal: (String) -> String = { it },
         /** What the user attached to [task], for a worker that can see. */
         val pictures: List<Picture> = emptyList(),
+        /** Null when the job may not use the internet. */
+        val web: WebTools? = null,
+        /** Null when this machine has no browser. */
+        val pages: PageView? = null,
     )
 
     private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }
@@ -65,7 +69,7 @@ internal class CoreHarness(
 
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
-        val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + setup.lessons
+        val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.lessons
         return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk), setup.task, withNotes(context), setup.pictures)
     }
 

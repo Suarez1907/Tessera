@@ -11,11 +11,14 @@ internal object ToolCallNormalizer {
     private val TOOL_ALIASES =
         mapOf(
             "run_shell" to listOf("bash", "shell", "sh", "execute", "exec", "run_command", "execute_command", "terminal", "run_gradle"),
-            "read_file" to listOf("cat", "view", "view_file", "open_file", "read", "list_dir", "list_files", "ls"),
+            "read_file" to listOf("cat", "view", "view_file", "view_image", "open_file", "read", "read_image", "list_dir", "list_files", "ls"),
             "rg_search" to listOf("grep", "rg", "search", "ripgrep", "grep_search", "search_files", "search_code"),
             "edit_file" to listOf("str_replace", "str_replace_editor", "replace", "edit", "patch_file", "search_replace", "replace_in_file"),
             "write_file" to listOf("create_file", "write", "create", "write_to_file"),
             "finish" to listOf("done", "complete", "submit", "attempt_completion"),
+            WebTools.SEARCH to listOf("websearch", "search_web", "google_search", "internet_search"),
+            WebTools.FETCH to listOf("webfetch", "fetch", "fetch_url", "open_url", "read_url", "browse"),
+            CoreToolbox.VIEW_PAGE to listOf("verify_web_ui", "screenshot", "view_web_page"),
         ).flatMap { (name, aliases) -> aliases.map { it to name } }.toMap()
 
     private val ARG_ALIASES =
@@ -31,6 +34,9 @@ internal object ToolCallNormalizer {
             "timeout_sec" to listOf("timeout", "timeout_seconds"),
             "summary" to listOf("result", "message", "answer"),
             "edits" to listOf("changes", "replacements"),
+            "query" to listOf("q", "search_term", "search", "keywords"),
+            "url" to listOf("uri", "link", "address"),
+            "target" to listOf("url", "path", "file", "address"),
         )
 
     private val EDIT_ARGS = setOf("path", "old_string", "new_string", "replace_all")
@@ -43,6 +49,9 @@ internal object ToolCallNormalizer {
             "write_file" to setOf("path", "content", "overwrite"),
             "run_shell" to setOf("command", "timeout_sec"),
             "finish" to setOf("summary"),
+            WebTools.SEARCH to setOf("query"),
+            WebTools.FETCH to setOf("url", "find", "start"),
+            CoreToolbox.VIEW_PAGE to setOf("target", "serve", "width"),
         )
 
     fun normalize(call: CoreToolCall): CoreToolCall {

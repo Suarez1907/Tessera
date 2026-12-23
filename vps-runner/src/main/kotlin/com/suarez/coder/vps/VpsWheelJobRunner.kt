@@ -86,9 +86,11 @@ import com.suarez.coder.vps.core.CoreToolCall
 import com.suarez.coder.vps.core.CoreToolbox
 import com.suarez.coder.vps.core.LayerCost
 import com.suarez.coder.vps.core.LayerSwitches
+import com.suarez.coder.vps.core.PageView
 import com.suarez.coder.vps.core.PictureWords
 import com.suarez.coder.vps.core.TaskContract
 import com.suarez.coder.vps.core.TreeState
+import com.suarez.coder.vps.core.WebTools
 import com.suarez.coder.vps.critic.CriticVerifierContext
 import com.suarez.coder.vps.decision.Decision2Client
 import com.suarez.coder.vps.decision.Decision2Config
@@ -136,6 +138,7 @@ import com.suarez.coder.vps.verify.RootCauseFeedback
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.TestFailureClassifier
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
+import com.suarez.coder.vps.web.OpenWebSearch
 import com.suarez.coder.vps.web.VpsWebTools
 import com.suarez.coder.vps.web.render
 import kotlinx.coroutines.CancellationException
@@ -2076,7 +2079,7 @@ class VpsWheelJobRunner(
                             callLlmMessages(
                                 watchdog = watchdog,
                                 binding = eyes,
-                                messages = PictureWords.question(message),
+                                messages = PictureWords.question(message, task),
                                 decision = gearCtl.resolveTurnEffort(WheelGearAndThinkingController.TurnEffortContext(modelId = eyes.model, roleEffortOverride = "low")),
                                 secretMasker = secretMasker,
                                 immutablePrefixCount = 1,
@@ -2101,11 +2104,11 @@ class VpsWheelJobRunner(
                         .put("words", words.take(MAX_ANSWER_CHARS))
                         .put("message", "${blind.model} görsel göremiyor; ${if (count > 1) "görselleri" else "görseli"} ona ${eyes.model} anlattı"),
                 )
-                return PictureWords.note(words, count)
+                return PictureWords.note(words, message)
             }
             val why = if (candidates.isEmpty()) "bu işte görebilen başka bir model yok" else "görebilen modeller yanıt vermedi (${candidates.joinToString { it.model }})"
             ctx.emit("pictures", JSONObject().put("count", count).put("message", "${blind.model} görsel göremiyor ve $why"))
-            return PictureWords.unseen(count)
+            return PictureWords.unseen(message)
         }
 
         private fun endsJob(t: Throwable): Boolean =
@@ -3433,7 +3436,7 @@ class VpsWheelJobRunner(
                 workerMessages += JSONObject().put("role", "user").put(
                     "content",
                     "Kullanıcı iş sürerken şunu yazdı (asıl görev geçerli; bunu da dikkate al):\n${secretMasker.mask(message.text)}" +
-                        if (message.pictures.isEmpty()) "" else "\n\n" + PictureWords.unseen(message.pictures.size),
+                        if (message.pictures.isEmpty()) "" else "\n\n" + PictureWords.unseen(message),
                 )
                 handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${secretMasker.mask(message.text).take(160)}")
             }
@@ -5379,6 +5382,8 @@ class VpsWheelJobRunner(
                 return messages
             }
 
+            override suspend fun forWorker(message: UserMessage): UserMessage = forWorker(message, worker)
+
             override suspend fun inWords(message: UserMessage): String = inWords(message, worker)
 
             override fun spentUsd(): Double =
@@ -5477,8 +5482,15 @@ class VpsWheelJobRunner(
                     base = base,
                     reveal = ::revealSecret,
                     pictures = if (VisionModels.canSee(worker.model)) pictures else emptyList(),
+                    web = webTools,
+                    pages = if (tools.hasBrowser) PageView(workdir, tools) else null,
                 )
             return CoreHarness(workdir, tools, setup, host)
+        }
+
+        /** The answer to an evaluation task is public, so its job has no internet. */
+        private val webTools: WebTools? by lazy {
+            if (tools.networkClosed) null else WebTools(OpenWebSearch(githubToken = spec.githubToken, githubApi = githubApiBase))
         }
 
         /**
@@ -5534,6 +5546,7 @@ class VpsWheelJobRunner(
                     switches = coreSwitches(worker),
                     sections = listOf(repoRulesBlock),
                     reviewedLater = true,
+                    web = webTools,
                 )
             val toolbox =
                 CoreToolbox(
@@ -5545,6 +5558,7 @@ class VpsWheelJobRunner(
                     },
                     commandBlock = SwarmCommandGuard::setUpReason,
                     reveal = ::revealSecret,
+                    web = webTools,
                 )
             val core = CoreHarness(branch.worktreeDir, branch.tools, setup, host, toolbox)
             val session = core.newSession(BranchTask.context(branch))
@@ -8909,8 +8923,7 @@ class VpsWheelJobRunner(
                 } else if (tools.networkClosed) {
                     VpsLocalTools.NO_NETWORK_NOTE
                 } else {
-                    val maxResults = a.optInt("max_results", a.optInt("maxResults", 5)).coerceIn(1, 10)
-                    VpsWebTools.webSearch(query, maxResults).render()
+                    WebTools().search(a)
                 }
             }
 
