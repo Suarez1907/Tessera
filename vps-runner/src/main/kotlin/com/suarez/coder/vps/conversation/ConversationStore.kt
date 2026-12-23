@@ -10,36 +10,85 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 
-/** Where a chat stood when its last job ended. */
-internal data class StoredConversation(
-    val repo: String,
+/** Where a chat stood at one moment: what it had delivered, what it had not, and how long the conversation was. */
+internal data class Standing(
     /** The branch with the work of the chat; blank while nothing was delivered. */
     val branch: String,
     val prUrl: String,
-    /** Endpoint and model that wrote the replies. Another one cannot read the private reasoning in them. */
-    val worker: String,
-    /** The conversation as the provider saw it, with stand-ins in the place of secrets. */
-    val messages: List<JSONObject>,
-    val contextTokens: Long,
     /** The commit whose files the model has seen. */
     val head: String,
     /** A git tree with changes to [head] that were never delivered; blank when there are none. */
     val unfinished: String,
-    /** [fingerprint]s of what the user said, oldest first. */
-    val said: List<String>,
-    val savedAtMs: Long,
+    /** How many messages the conversation had, and what the provider counted for them. Both 0 when it began anew since. */
+    val messages: Int,
+    val contextTokens: Long,
+    /** The chat itself closed [prUrl], because the user took back all of it. */
+    val withdrawn: Boolean = false,
 ) {
+    /** The same code, but nothing is left of the conversation as it was then. */
+    fun withoutPlace(): Standing = copy(messages = 0, contextTokens = 0L)
+
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("branch", branch)
+            .put("prUrl", prUrl)
+            .put("head", head)
+            .put("unfinished", unfinished)
+            .put("messages", messages)
+            .put("contextTokens", contextTokens)
+            .put("withdrawn", withdrawn)
+
+    companion object {
+        fun fromJson(o: JSONObject) =
+            Standing(
+                branch = o.optString("branch"),
+                prUrl = o.optString("prUrl"),
+                head = o.optString("head"),
+                unfinished = o.optString("unfinished"),
+                messages = o.optInt("messages"),
+                contextTokens = o.optLong("contextTokens"),
+                withdrawn = o.optBoolean("withdrawn"),
+            )
+    }
+}
+
+/** Something that the user said in a chat. */
+internal data class Said(
+    /** The [StoredConversation.fingerprint] of it. */
+    val text: String,
+    /** Where the chat stood just before it. Null when git could not tell. */
+    val before: Standing?,
+)
+
+/** A chat between two of its jobs. */
+internal data class StoredConversation(
+    val repo: String,
+    /** Endpoint and model that wrote the replies. Another one cannot read the private reasoning in them. */
+    val worker: String,
+    /** The conversation as the provider saw it, with stand-ins in the place of secrets. */
+    val messages: List<JSONObject>,
+    val standing: Standing,
+    /** What the user said, oldest first. */
+    val said: List<Said>,
+    /** When the provider last read the conversation. */
+    val savedAtMs: Long,
+    /** What the model still has to be told with the next message. */
+    val pending: String = "",
+) {
+    /** The conversation as it was when only the first [count] things had been said. The code stands as it did last. */
+    fun cutTo(count: Int): StoredConversation {
+        val place = if (count < said.size) said[count].before else standing
+        return copy(messages = messages.take(place?.messages ?: 0), standing = standing.copy(messages = place?.messages ?: 0, contextTokens = place?.contextTokens ?: 0L), said = said.take(count))
+    }
+
     fun toJson(): JSONObject =
         JSONObject()
             .put("version", VERSION)
             .put("repo", repo)
-            .put("branch", branch)
-            .put("prUrl", prUrl)
             .put("worker", worker)
-            .put("contextTokens", contextTokens)
-            .put("head", head)
-            .put("unfinished", unfinished)
-            .put("said", JSONArray(said))
+            .put("standing", standing.toJson())
+            .put("pending", pending)
+            .put("said", JSONArray(said.map { JSONObject().put("text", it.text).putOpt("before", it.before?.toJson()) }))
             .put("savedAtMs", savedAtMs)
             .put("messages", JSONArray(messages))
 
@@ -47,20 +96,17 @@ internal data class StoredConversation(
         private const val VERSION = 1
 
         fun fromJson(o: JSONObject): StoredConversation? {
-            val messages = o.optJSONArray("messages") ?: return null
-            if (o.optInt("version") != VERSION || messages.length() < 2) return null
-            val said = o.optJSONArray("said") ?: JSONArray()
+            if (o.optInt("version") != VERSION) return null
+            val messages = o.getJSONArray("messages")
+            val said = o.getJSONArray("said")
             return StoredConversation(
                 repo = o.optString("repo"),
-                branch = o.optString("branch"),
-                prUrl = o.optString("prUrl"),
                 worker = o.optString("worker"),
                 messages = (0 until messages.length()).map { messages.getJSONObject(it) },
-                contextTokens = o.optLong("contextTokens"),
-                head = o.optString("head"),
-                unfinished = o.optString("unfinished"),
-                said = (0 until said.length()).map { said.getString(it) },
+                standing = Standing.fromJson(o.getJSONObject("standing")),
+                said = (0 until said.length()).map { said.getJSONObject(it) }.map { Said(it.getString("text"), it.optJSONObject("before")?.let(Standing::fromJson)) },
                 savedAtMs = o.optLong("savedAtMs"),
+                pending = o.optString("pending"),
             )
         }
 

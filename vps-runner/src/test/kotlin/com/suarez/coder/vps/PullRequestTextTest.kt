@@ -2,6 +2,7 @@ package com.suarez.coder.vps
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,6 +43,27 @@ class PullRequestTextTest {
             assertFalse(mark in PullRequestText.withEarlierWork(text("Second", "Two."), before))
             assertTrue(mark in PullRequestText.withEarlierWork(text("Second", "Two.") + mark, before))
         }
+    }
+
+    @Test
+    fun theTextGoesBackToWhatItSaidAtAnEarlierCommit() {
+        fun marked(
+            asked: String,
+            summary: String,
+            commit: String,
+        ) = "${text(asked, summary)}\n${PullRequestText.mark(commit)}\n"
+        val second = PullRequestText.withEarlierWork(marked("Second", "Two.", "c2"), marked("First", "One.", "c1"))
+        val third = PullRequestText.withEarlierWork(marked("Third", "Three.", "c3"), second)
+
+        val first = "#### First\n\nOne.\n\n"
+        assertEquals(first + PullRequestText.mark("new"), PullRequestText.backTo("c1", "new", third))
+        val back = PullRequestText.backTo("c2", "new", third)!!
+        assertEquals("#### Second\n\nTwo.\n\n${PullRequestText.mark("new")}\n\n<details>\n<summary>Earlier in this pull request</summary>\n\n$first${PullRequestText.mark("c1")}\n\n</details>", back)
+        assertNull(PullRequestText.backTo("unknown", "new", third))
+
+        val another = PullRequestText.withEarlierWork(marked("Another", "Four.", "c4"), back)
+        assertTrue(another, another.endsWith("$first${PullRequestText.mark("c1")}\n\n#### Second\n\nTwo.\n\n${PullRequestText.mark("new")}\n\n</details>"))
+        assertEquals(back, PullRequestText.backTo("new", "new", another))
     }
 
     @Test

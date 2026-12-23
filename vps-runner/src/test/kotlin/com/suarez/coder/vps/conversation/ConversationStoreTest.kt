@@ -27,22 +27,21 @@ class ConversationStoreTest {
     private fun conversation(text: String = "hi") =
         StoredConversation(
             repo = "o/r",
-            branch = "feat/x",
-            prUrl = "https://github.com/o/r/pull/1",
             worker = "w",
             messages = listOf(JSONObject().put("role", "system").put("content", "sys"), JSONObject().put("role", "user").put("content", text)),
-            contextTokens = 42,
-            head = "abc",
-            unfinished = "",
-            said = listOf(StoredConversation.fingerprint(text)),
+            standing = Standing("feat/x", "https://github.com/o/r/pull/1", head = "abc", unfinished = "def", messages = 2, contextTokens = 42, withdrawn = true),
+            said = listOf(Said("unknown", null), Said(StoredConversation.fingerprint(text), Standing("", "", head = "ab", unfinished = "", messages = 1, contextTokens = 7))),
             savedAtMs = now,
+            pending = "[harness] note",
         )
 
     @Test
     fun aChatComesBackAsItWasAndOnlyItsOwnerCanReadIt() {
         store.save("c1", conversation("merhaba"))
         val back = store.load("c1")!!
-        assertEquals(conversation("merhaba").toJson().toString(), back.toJson().toString())
+        val saved = conversation("merhaba")
+        assertEquals(saved.copy(messages = emptyList()), back.copy(messages = emptyList()))
+        assertEquals(saved.messages.map { it.toString() }, back.messages.map { it.toString() })
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(File(dir, "c1.json").toPath())))
         assertEquals("nothing half written is left", listOf("c1.json"), dir.list()!!.toList())
         assertNull(store.load("c2"))

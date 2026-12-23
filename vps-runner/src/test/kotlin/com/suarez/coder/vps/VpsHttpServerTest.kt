@@ -82,6 +82,27 @@ class VpsHttpServerTest {
     }
 
     @Test
+    fun aChatGoesBackOnARouteOfItsOwn() {
+        val specs = CopyOnWriteArrayList<VpsJobSpec>()
+        val s =
+            start(
+                object : VpsJobEngine {
+                    override suspend fun run(ctx: VpsJobContext) {
+                        specs += ctx.spec
+                    }
+                },
+            )
+        val chat = """{"id":"c1","message":"","history":[{"role":"user","text":"hi"}],"wentBack":{"at":1}}"""
+        val (code, response) = post(s, "/v2/jobs/go-back", JSONObject(jobBody("main")).put("newBranch", "feat/back").put("conversation", JSONObject(chat)).toString())
+        assertEquals(response, 200, code)
+        awaitTerminal(s, JSONObject(response).getString("jobId"))
+        assertTrue(specs.single().conversation!!.goesBackOnly)
+
+        assertEquals("there is no chat to go back in", 400, post(s, "/v2/jobs/go-back", jobBody("main")).first)
+        assertEquals(1, specs.size)
+    }
+
+    @Test
     fun terminal_failure_is_available_to_the_next_job_at_start() {
         val root = java.nio.file.Files.createTempDirectory("vps-lessons-").toFile()
         val received = CopyOnWriteArrayList<LessonCategory>()

@@ -90,6 +90,8 @@ internal class TreeState(
         val target = File(root.canonicalFile, "$LOG_DIR/snapshot.index")
         target.parentFile.mkdirs()
         if (source.isFile) source.copyTo(target, overwrite = true) else target.delete()
+        // Git reads a file again when it may have changed in the second in which the index was written. A younger copy would hide such a change.
+        target.setLastModified(source.lastModified())
         return target
     }
 

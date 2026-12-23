@@ -71,6 +71,7 @@ class VpsHttpScopedTokenTest {
                 Triple("GET", "/v2/rooms/status", TokenScope.READ),
                 Triple("GET", "/health", TokenScope.READ),
                 Triple("POST", "/v2/jobs", TokenScope.JOBS),
+                Triple("POST", "/v2/jobs/go-back", TokenScope.JOBS),
                 Triple("POST", "/v2/jobs/abc/control", TokenScope.JOBS),
                 Triple("POST", "/v2/jobs/abc/messages", TokenScope.JOBS),
                 Triple("POST", "/v2/jobs/abc/resume", TokenScope.JOBS),

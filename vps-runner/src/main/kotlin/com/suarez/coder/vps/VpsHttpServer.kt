@@ -339,6 +339,11 @@ class VpsHttpServer(
                 createJob(exchange)
             }
 
+            // A path of its own, so that a runner that does not know it starts no work.
+            path == "/v2/jobs/go-back" && exchange.requestMethod == "POST" -> {
+                createJob(exchange, goesBackOnly = true)
+            }
+
             path == "/v2/chat/sessions" && exchange.requestMethod == "POST" -> {
                 createChatSession(exchange)
             }
@@ -954,8 +959,13 @@ class VpsHttpServer(
         return ResumeOutcome.Started(newJobId, spec.newBranch, checkpoint?.headSha.orEmpty())
     }
 
-    private fun createJob(exchange: HttpExchange) {
+    /** Starts the job of a request. With [goesBackOnly] it takes a chat back to an earlier point and asks no model. */
+    private fun createJob(
+        exchange: HttpExchange,
+        goesBackOnly: Boolean = false,
+    ) {
         val obj = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
+        if (goesBackOnly) obj.optJSONObject("conversation")?.put("goesBackOnly", true)
         val jobId =
             "job-" +
                 UUID
@@ -964,9 +974,9 @@ class VpsHttpServer(
                     .replace("-", "")
                     .take(12)
         val spec = VpsJobSpec.fromJson(obj, jobId, envProvider)
-        if (spec.repo.isBlank()) {
+        if (spec.repo.isBlank() || goesBackOnly && spec.conversation == null) {
             spec.wipeSecrets()
-            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "repo alanı zorunlu"))
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", if (spec.repo.isBlank()) "repo alanı zorunlu" else "conversation alanı zorunlu"))
             return
         }
         // Same rules as the tool routes: a job's repo and branches are validated before anything touches git.
@@ -2235,7 +2245,7 @@ class VpsHttpServer(
                 return TokenScope.ADMIN
             }
             if (method == "POST") {
-                if (path == "/v2/jobs") return TokenScope.JOBS
+                if (path == "/v2/jobs" || path == "/v2/jobs/go-back") return TokenScope.JOBS
                 if (CONTROL_PATH.matches(path) || MESSAGES_PATH.matches(path) || RESUME_PATH.matches(path)) return TokenScope.JOBS
             }
             return TokenScope.ADMIN

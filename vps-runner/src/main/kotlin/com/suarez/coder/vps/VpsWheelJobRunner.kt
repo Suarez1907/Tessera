@@ -68,6 +68,7 @@ import com.suarez.coder.vps.context.L2RecalledPage
 import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.isStaleFilePage
 import com.suarez.coder.vps.context.TurnEntry
+import com.suarez.coder.vps.conversation.ChatPullRequests
 import com.suarez.coder.vps.conversation.ConversationStore
 import com.suarez.coder.vps.conversation.JobConversation
 import com.suarez.coder.vps.conversation.PullRequestState
@@ -820,8 +821,24 @@ class VpsWheelJobRunner(
         private val chat =
             spec.conversation?.takeIf { coreChosen && !spec.evalOnly && !spec.readOnly }?.let { conversation ->
                 val git = gitOf(tools)
-                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = git), git, ::withoutSecrets, watchdogClock, change::fork)
+                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = git), git, OnGitHub(), ::withoutSecrets, watchdogClock, resumed = spec.resumeHeadSha.isNotBlank(), change::fork)
             }
+
+        private inner class OnGitHub : ChatPullRequests {
+            override suspend fun stateOf(url: String): PullRequestState? = tools.pullRequest(spec.repo, url, spec.githubToken)?.also { newestSeen = it.head }?.state
+
+            override suspend fun close(url: String): Boolean = tools.setPullRequestOpen(spec.repo, url, open = false, spec.githubToken)
+
+            override suspend fun reopen(url: String): Boolean = tools.setPullRequestOpen(spec.repo, url, open = true, spec.githubToken)
+
+            override suspend fun sendBack(
+                branch: String,
+                then: String,
+            ): Boolean = tools.pushEarlierState(spec.repo, branch, then, spec.githubToken)
+        }
+
+        /** The newest commit of the pull request that GitHub was last asked for. */
+        private var newestSeen = ""
 
         /** What the user asks for. The prompt of a chat message also tells what came before, for the loops that keep no conversation. */
         private val task = if (chat == null) spec.prompt else spec.conversation!!.message
@@ -1200,7 +1217,10 @@ class VpsWheelJobRunner(
                     )
                 }
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
-                chat?.begin { url -> tools.pullRequest(spec.repo, url, spec.githubToken)?.also { if (it.state == PullRequestState.OPEN) lookAtCi(it.head) }?.state }?.let { spec.newBranch = it }
+                chat?.begin()?.let {
+                    spec.newBranch = it
+                    if (newestSeen.isNotBlank() && !chat.takesBack) lookAtCi(newestSeen)
+                }
                 tools.prepareWorktree(
                     repo = spec.repo,
                     baseBranch = spec.baseBranch,
@@ -1210,6 +1230,10 @@ class VpsWheelJobRunner(
                 baseCommitSha =
                     tools.runCommand(listOf("git", "rev-parse", "--verify", "refs/heads/${spec.baseBranch}^{commit}"))
                         .takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
+                if (spec.conversation?.goesBackOnly == true) {
+                    goBackOnly()
+                    return
+                }
                 if (spec.resumeHeadSha.isNotBlank()) {
                     require(spec.resumeHeadSha.matches(Regex("[0-9a-fA-F]{7,64}"))) { "Resume checkpoint SHA geçersiz" }
                     val resumed = tools.runCommand(listOf("git", "checkout", "-B", spec.newBranch, spec.resumeHeadSha))
@@ -2091,14 +2115,18 @@ class VpsWheelJobRunner(
                 }
             }
 
-        /** What the user wrote while the job ran, as the client sent it. The next job of the chat compares it with the client's history. */
-        private val heard = ArrayList<String>()
-
+        /** The chat keeps what the user wrote while the job ran as the client sent it, because the next job compares it with the client's history. */
         private suspend fun hearUser(): List<UserMessage> {
             val messages = ctx.drainUserMessages()
-            heard += messages.map { it.text }
+            val before = mainSession
+            messages.forEachIndexed { i, message -> chat?.hear(message.text, (before?.messages?.size ?: 0) + i, before?.contextTokens ?: 0L, delivered()) }
             return messages.map { forWorker(it.copy(text = secretMasker.mask(it.text)), roles.outer) }
         }
+
+        /** The conversation that the user's messages go to. */
+        private var mainSession: CoreSession? = null
+
+        private fun delivered() = JobConversation.Delivered(spec.newBranch, heldPrUrl.orEmpty(), heldSha)
 
         /** [message] as [worker] can take it: with words in the place of pictures that it cannot see. */
         private suspend fun forWorker(
@@ -5641,11 +5669,18 @@ class VpsWheelJobRunner(
             return fork.ifEmpty { git("rev-parse", TreeState.HEAD) }.ifEmpty { TreeState.HEAD }
         }
 
-        /** The newest commit of the pull request that the chat goes on with. A resumed job has checkpoints of its own on top of it. */
-        private fun headOfPullRequest(): String =
-            tools.runCommand(listOf("git", "log", "-n", "100", "--format=%H %s")).output.lineSequence()
-                .firstOrNull { spec.resumeHeadSha.isBlank() || !it.substringAfter(' ').startsWith(JobResumeService.CHECKPOINT_PREFIX) }
-                ?.substringBefore(' ').orEmpty()
+        /** The user took the chat back and says nothing yet, so there is no work for a model. */
+        private suspend fun goBackOnly() {
+            val news = if (chat == null) JobConversation.CodeNews("Kod olduğu gibi kaldı: bu işçi sohbet geçmişi tutmuyor", failed = true) else chat.goBack()
+            news?.let(::tellOfCode)
+            val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
+            completeLoopJob(CoreHarness.NAME, elapsedMs, news?.text.orEmpty(), turns = 0, toolCalls = 0, CoreStop.ANSWERED.wire, emptyList(), answer = news?.text.orEmpty())
+            runCatching { tools.cleanupJobWorktree(spec.repo) }
+        }
+
+        /** Tells the user what going back did to the code. */
+        private fun tellOfCode(news: JobConversation.CodeNews) =
+            ctx.emit("code_back", JSONObject().put("message", news.text).put("details", JSONArray(news.details.map { tools.redactSensitiveText(it, sensitiveValues) })).put("failed", news.failed))
 
         /** Runs the job on the core. Returns false when that could not be set up; the caller then takes the plain loop. */
         private suspend fun executeCore(): Boolean {
@@ -5654,9 +5689,10 @@ class VpsWheelJobRunner(
             var session: CoreSession
             try {
                 val gear = coreGear()
-                val opening = chat?.open(idOf(roles.outer), CoreLimits.cacheLifetimeMsOf(roles.outer), resumed = spec.resumeHeadSha.isNotBlank())
+                val opening = chat?.open(idOf(roles.outer), CoreLimits.cacheLifetimeMsOf(roles.outer))
+                opening?.news?.let(::tellOfCode)
                 val before = commitBeforeJob()
-                val inPullRequest = if (chat?.continuesPullRequest == true) headOfPullRequest() else ""
+                val inPullRequest = if (chat?.continuesPullRequest == true) chat.startHead else ""
                 val fromBranches = coreSwarm(gear)
                 change.begin(earlier = if (fromBranches.isBlank() && spec.resumeHeadSha.isBlank()) "" else before, delivered = inPullRequest)
                 host = JobCoreHost(gear)
@@ -5702,6 +5738,7 @@ class VpsWheelJobRunner(
                 val packet = coreHandoff(core, session)
                 emitHandoff(from, roles.outer.model, packet)
                 core = newCore(host)
+                chat?.beginAnew()
                 session = core.newSession(listOf(picturesInWords(host.worker), HandoffRenderer.render(packet), chat?.transcript().orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n"))
                 read = mailbox.size
                 return true
@@ -5710,6 +5747,7 @@ class VpsWheelJobRunner(
             suspend fun work(): CoreOutcome {
                 while (true) {
                     host.session = session
+                    mainSession = session
                     val outcome = core.work(session)
                     change.takeIn()
                     turn = session.turns
@@ -5736,7 +5774,7 @@ class VpsWheelJobRunner(
 
             /** Keeps the chat for its next message. */
             fun keep() {
-                runCatching { chat?.save(session.messages, heard, session.contextTokens, idOf(host.worker), spec.newBranch, pushed = heldSha, prUrl = heldPrUrl.orEmpty()) }
+                runCatching { chat?.save(session.messages, session.contextTokens, idOf(host.worker), delivered()) }
                     .onFailure { ctx.emit("status", JSONObject().put("message", "Sohbet kaydedilemedi (${it.javaClass.simpleName}); sonraki mesaj yazışmanın metninden sürecek")) }
             }
 
@@ -5867,7 +5905,7 @@ class VpsWheelJobRunner(
         private suspend fun withdrawPullRequest(): String? {
             val url = heldPrUrl ?: chat?.openPullRequest ?: return null
             val fork = change.fork() ?: return null
-            if (!tools.closePullRequest(spec.repo, url, spec.githubToken)) return null
+            if (!tools.setPullRequestOpen(spec.repo, url, open = false, spec.githubToken)) return null
             // The files are those of the base branch already. Only the commits of the closed pull request go.
             tools.runCommand(listOf("git", "reset", "-q", "--hard", fork))
             chat?.startOver()

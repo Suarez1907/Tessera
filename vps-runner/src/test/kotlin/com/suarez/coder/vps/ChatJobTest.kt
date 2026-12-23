@@ -13,47 +13,7 @@ import java.io.File
 import kotlin.concurrent.thread
 
 /** A chat on the core harness: every message is a job, and the model decides what the message needs. */
-class ChatJobTest : CoreJobTestBase() {
-    private val said = ArrayList<ConversationSpec.Turn>()
-    private var sent = 0
-
-    /** Sends [message] as the app does: a job of its own on a branch of its own, with what the user sees above it. */
-    private fun say(
-        message: String,
-        vararg bindings: VpsModelBinding,
-        history: List<ConversationSpec.Turn> = said.toList(),
-        waitForCi: Boolean = false,
-        during: (VpsJobRegistry.Job) -> Unit = {},
-    ): VpsJobRegistry.Job {
-        sent++
-        val job =
-            run(
-                spec(*bindings, prompt = "As one text, for runners without chats: $message")
-                    .copy(newBranch = "feat/chat-$sent", waitForCi = waitForCi, conversation = ConversationSpec("chat-1", message, history)),
-                jobId = "job-$sent",
-                during = during,
-            )
-        said += ConversationSpec.Turn(true, message)
-        said += ConversationSpec.Turn(false, job.end().let { it.optString("answer").ifBlank { it.optString("message") } })
-        return job
-    }
-
-    private fun VpsJobRegistry.Job.end() = JSONObject(events.last().data)
-
-    private fun on(
-        branch: String,
-        file: String,
-    ): String? = runCatching { git(origin, "show", "$branch:src/main/kotlin/demo/$file.kt") }.getOrNull()
-
-    private fun remoteBranches() = git(origin, "branch", "--format=%(refname:short)").trim().lines()
-
-    private fun builds() = File(workspaces, "gradle.log").takeIf { it.exists() }?.readLines().orEmpty()
-
-    /** Without the compiling that every job starts early. */
-    private fun testRuns() = builds().filter { "test" in it.lowercase() && "testClasses" !in it }
-
-    private fun lastSeen() = messages(requests.last())
-
+class ChatJobTest : ChatJobTestBase() {
     @Test
     fun talkIsAnsweredAndNothingElseHappens() {
         reply(text = "Merhaba! Ne yapalım?")

@@ -12,20 +12,43 @@ internal object PullRequestText {
     private const val END = "\n\n</details>"
     private const val MAX_CHARS = 24_000
 
+    /** A line that no reader sees. It names the [commit] with which the pull request had a step in it, so that [backTo] finds the step. */
+    fun mark(commit: String): String = "<!-- tessera:commit $commit -->"
+
     /** [newest] tells of the work that was just added. The steps [before] it are folded below, in the order they were made. */
     fun withEarlierWork(
         newest: String,
         before: String,
+    ): String = if (before.isBlank()) newest else withFold(newest, stepsIn(before))
+
+    /** What the [text] said when the pull request ended with the commit [then]. The commit [now] has the same work. Null when no step names [then]. */
+    fun backTo(
+        then: String,
+        now: String,
+        text: String,
+    ): String? {
+        val steps = stepsIn(text)
+        val at = steps.indexOfLast { mark(then) in it }
+        return if (at < 0) null else withFold(steps[at].replace(mark(then), mark(now)), steps.take(at))
+    }
+
+    private fun withFold(
+        newest: String,
+        earlier: List<String>,
     ): String {
-        if (before.isBlank()) return newest
-        // Text that was edited in the browser comes back with other line endings. The mark speaks for the newest commit alone.
-        val text = before.replace("\r\n", "\n").replace(CiParityLedger.LOCAL_VERIFIED_MARKER, "")
-        val folded = text.substringAfter(FOLD, "").substringBeforeLast(END)
-        val last = if (FOLD in text) text.substringBefore(FOLD) + text.substringAfterLast(END, "") else text
-        val steps = ArrayDeque(folded.split("\n\n$STEP").mapIndexed { i, step -> if (i == 0) step else STEP + step }.filter { it.isNotBlank() })
-        steps += step(last)
+        if (earlier.isEmpty()) return newest
+        val steps = ArrayDeque(earlier)
         while (steps.size > 1 && steps.sumOf { it.length } > MAX_CHARS) steps.removeFirst()
         return newest.trimEnd() + "\n\n" + FOLD + steps.joinToString("\n\n").take(MAX_CHARS) + END
+    }
+
+    /** All steps that a pull request tells of, oldest first. */
+    private fun stepsIn(body: String): List<String> {
+        // Text that was edited in the browser comes back with other line endings. The mark speaks for the newest commit alone.
+        val text = body.replace("\r\n", "\n").replace(CiParityLedger.LOCAL_VERIFIED_MARKER, "")
+        val folded = text.substringAfter(FOLD, "").substringBeforeLast(END)
+        val last = if (FOLD in text) text.substringBefore(FOLD) + text.substringAfterLast(END, "") else text
+        return folded.split("\n\n$STEP").mapIndexed { i, step -> if (i == 0) step else STEP + step }.filter { it.isNotBlank() } + step(last)
     }
 
     /** What was asked and what came of it. The checks of a step say nothing any more once there is a newer one. Text of another make stays whole. */

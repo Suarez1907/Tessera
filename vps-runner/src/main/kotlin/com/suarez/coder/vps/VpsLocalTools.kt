@@ -2628,6 +2628,8 @@ class VpsLocalTools(
                 } else {
                     appendLine("${PullRequestText.RULES}true · blockMain=true · Ready PR (5 kapı sonrası squash auto-merge)")
                 }
+                appendLine()
+                appendLine(PullRequestText.mark(lastHeadSha))
             }
         val prDescriptionFinal =
             if (visualProofMarkdown.isNotBlank()) {
@@ -3098,10 +3100,11 @@ class VpsLocalTools(
         return PullRequest(state, pr.optJSONObject("head")?.optString("sha").orEmpty())
     }
 
-    /** Closes the pull request at [url] without merging it. False when GitHub did not do it. */
-    internal suspend fun closePullRequest(
+    /** Closes the pull request at [url] without merging it, or [open]s it again. False when GitHub did not do it. */
+    internal suspend fun setPullRequestOpen(
         repo: String,
         url: String,
+        open: Boolean,
         githubToken: String,
     ): Boolean {
         val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
@@ -3113,17 +3116,44 @@ class VpsLocalTools(
                 .url("$githubApiBase/repos/$repo/pulls/$number")
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "application/vnd.github+json")
-                .patch(JSONObject().put("state", "closed").toString().toRequestBody(Http.JSON))
+                .patch(JSONObject().put("state", if (open) "open" else "closed").toString().toRequestBody(Http.JSON))
                 .build()
         val response =
             try {
-                Http.execute(request, httpClient)
+                withTimeoutOrNull(GITHUB_PATIENCE_MS) { Http.execute(request, httpClient) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                return false
+                null
             }
-        return response.code in 200..299
+        return response != null && response.code in 200..299
+    }
+
+    /**
+     * Sends HEAD to the [branch] of an open pull request. Its files are those that the pull request had at its commit [then],
+     * so its text goes back to what it said at that time too. The branch only moves forward: false when GitHub has a commit
+     * there that HEAD does not have.
+     */
+    internal suspend fun pushEarlierState(
+        repo: String,
+        branch: String,
+        then: String,
+        githubToken: String,
+    ): Boolean {
+        require(isSafeBranch(branch) && !branch.equals("main", ignoreCase = true) && !branch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: $branch dalına push yasak" }
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+        val target = if (token.isBlank()) "origin" else "https://github.com/$repo.git"
+        val push = commandRunner.run(listOf("git", "push", target, "HEAD:refs/heads/$branch"), root, authenticatedGitEnvironment(token))
+        if (push.exitCode != 0) return false
+        val now = shaOf("HEAD")
+        seenOnGitHub = now
+        withTimeoutOrNull(GITHUB_PATIENCE_MS) {
+            val pr = findOpenPullRequestInfo(repo, branch, token)
+            val text = pr?.let { PullRequestText.backTo(then, now, it.body) }
+            if (text != null) updateOpenPullRequestBody(repo, pr.number, pr.title, text, token)
+        }
+        return true
     }
 
     fun hasCommitsAheadOf(baseBranch: String): Boolean {
@@ -3736,7 +3766,7 @@ class VpsLocalTools(
         private const val FETCH_HEAD = "FETCH_HEAD"
         private const val SHORT_SHA = 12
         private const val COMMITTER_NAME = "Tessera VPS"
-        private const val COMMITTER_EMAIL = "vps@tessera.local"
+        internal const val COMMITTER_EMAIL = "vps@tessera.local"
         internal val GIT_IDENTITY = listOf("-c", "user.name=$COMMITTER_NAME", "-c", "user.email=$COMMITTER_EMAIL")
         private val COMMITTER = mapOf("GIT_COMMITTER_NAME" to COMMITTER_NAME, "GIT_COMMITTER_EMAIL" to COMMITTER_EMAIL)
         const val DEFAULT_SHELL_TIMEOUT_SEC = 60
