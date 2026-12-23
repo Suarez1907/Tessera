@@ -75,6 +75,40 @@ class CoreLayersTest {
             assertEquals("the same failure is not raised twice", 0, layer.onFinish(session, "done").size)
         }
 
+    @Test
+    fun aCheckThatCannotRunHereDoesNotHoldTheJob() =
+        runBlocking {
+            repo.program("python3", "case \"\$*\" in *pytest*) echo \"/usr/bin/python3: No module named pytest\"; exit 1 ;; *unittest*) echo 'FAILED (failures=1)'; exit 1 ;; esac")
+            repo.write("tools/calc.py", "def f(): pass\n")
+            repo.write("tools/test_calc.py", "from calc import f\n")
+            repo.commit()
+            repo.write("tools/calc.py", "def f(): return 1\n")
+            val session = repo.session()
+            val layer = VerifyLayer(repo.toolbox, affected, ScriptedHost())
+            assertEquals(emptyList<String>(), layer.onFinish(session, "done"))
+
+            // Then what the model ran itself is what counts.
+            repo.call(session, "write_file", "path" to "tools/calc.py", "content" to "def f(): return 2\n")
+            repo.call(session, "run_shell", "command" to "python3 -m unittest tools/test_calc.py")
+            val gap = layer.onFinish(session, "done").single()
+            assertTrue(gap, "The last check failed: python3 -m unittest" in gap)
+        }
+
+    @Test
+    fun everyBuildToolOfTheChangeHasItsSay() =
+        runBlocking {
+            repo.program("python3", "echo 'FAILED tools/test_calc.py::test_f - assert 1 == 2'; exit 1")
+            repo.write("tools/calc.py", "def f(): pass\n")
+            repo.write("tools/test_calc.py", "from calc import f\n")
+            repo.commit()
+            val session = repo.session()
+            edit(session, "good")
+            repo.call(session, "write_file", "path" to "tools/calc.py", "content" to "def f(): return 1\n")
+            val gap = VerifyLayer(repo.toolbox, affected, ScriptedHost()).onFinish(session, "done").single()
+            assertTrue(gap, "python3 -m pytest -q 'tools/test_calc.py'" in gap)
+            assertEquals("the Gradle tests ran too", 1, builds())
+        }
+
     /** Tests that write reports. `SlowTest` fails in the first run and passes from then on. */
     private fun flakyTests() {
         repo.write(".gitignore", "build/\n")

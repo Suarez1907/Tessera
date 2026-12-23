@@ -88,7 +88,9 @@ internal class VerifyLayer(
 ) : CoreLayer {
     override val id = "verify"
     override val cost = LayerCost.FREE
-    private var lastFailures: List<String>? = null
+
+    /** The newest failures of each build tool. */
+    private val lastFailures = HashMap<String, List<String>>()
     private var rejections = 0
     private var pass = 0
 
@@ -98,30 +100,43 @@ internal class VerifyLayer(
     ): List<String> {
         if (pass != session.passes) {
             pass = session.passes
-            lastFailures = null
+            lastFailures.clear()
             rejections = 0
         }
         if (rejections >= MAX_REJECTIONS) return emptyList()
         val changed = toolbox.changedPaths()
         if (changed.isEmpty()) return emptyList()
-        val plan = affected.plan(changed)
-        val command = plan?.let { open(it, session) }
-        if (command == null) {
-            val last = session.work.lastCheck
-            // No test runner is known here, so the newest result of the model's own check is what counts.
-            if (plan != null || last == null || last.passed || last.editSeq != session.work.editSeq) return emptyList()
-            return reject(last.failures, "The last check failed: ${last.command.take(200)}")
+        var checked = false
+        for (plan in affected.plans(changed)) {
+            val command = open(plan, session)
+            if (command != null) {
+                val run = checkedRun(command, plan, changed, session)
+                val check = run.check ?: continue
+                // Too slow to run here, or nothing to run: the delivery gate and CI still look at the change.
+                val failed = !check.passed && run.exitCode != TIMED_OUT && !run.text.contains(NO_TESTS)
+                val open = if (failed) reject(plan.runner, check.failures, "This check fails on your change: $command\n${run.text.takeLast(MAX_OUTPUT_CHARS)}") else emptyList()
+                if (open.isNotEmpty()) return open
+            }
+            checked = true
         }
-        var run = check(command, session)
+        // Nothing here knows or has the tool that tests this change, so the newest result of the model's own check is what counts.
+        val last = session.work.lastCheck
+        if (checked || last == null || last.passed || last.editSeq != session.work.editSeq) return emptyList()
+        return reject("own", last.failures, "The last check failed: ${last.command.take(200)}")
+    }
+
+    private suspend fun checkedRun(
+        command: String,
+        plan: AffectedTests.Plan,
+        changed: List<String>,
+        session: CoreSession,
+    ): CoreShell.Run {
+        val run = check(command, session)
         // One or two failures among tests that passed, in classes that have nothing to do with the changed files by name:
         // on a busy machine that is often a test that ran out of time, so it gets a second run of its own.
         val again = open(plan, session)
-        if (run.check?.passed == false && again != null && again != command && seemsUnrelated(run.check?.failures.orEmpty(), changed)) run = check(again, session)
-        val check = run.check
-        if (check?.passed == true) return emptyList()
-        // Too slow to run here, or nothing to run: the delivery gate and CI still look at the change.
-        if (run.exitCode == TIMED_OUT || run.text.contains(NO_TESTS)) return emptyList()
-        return reject(check?.failures.orEmpty(), "This check fails on your change: $command\n${run.text.takeLast(MAX_OUTPUT_CHARS)}")
+        val retry = run.check?.passed == false && again != null && again != command && seemsUnrelated(run.check.failures, changed)
+        return if (retry && again != null) check(again, session) else run
     }
 
     /** What [plan] still has to run after everything that passed on the current files. */
@@ -154,12 +169,13 @@ internal class VerifyLayer(
     }
 
     private fun reject(
+        tool: String,
         failures: List<String>,
         message: String,
     ): List<String> {
+        val before = lastFailures.put(tool, failures)
         // The same failures after another round of work: the model can do no more about them.
-        if (failures.isNotEmpty() && failures == lastFailures) return emptyList()
-        lastFailures = failures
+        if (failures.isNotEmpty() && failures == before) return emptyList()
         rejections++
         return listOf("$message\nFix the cause. If a failure has nothing to do with your change, say so in the summary and call finish again.")
     }
@@ -457,10 +473,11 @@ internal class CheckpointLayer(
     ) {
         val tree = savedTree ?: return
         if (session.work.editSeq == savedAt || session.work.green) return
-        val command = affected.plan(toolbox.changedPaths())?.commandFor(emptyList()) ?: return
-        val run = toolbox.runForHarness(command, session)
         // Code that builds stays, even with a failing test: it is further along than the saved state.
-        val broken = run.check?.passed == false && run.check.failures.any { COMPILE_FAILURE.containsMatchIn(it) }
+        val broken =
+            affected.plans(toolbox.changedPaths()).mapNotNull { it.commandFor(emptyList()) }.any { command ->
+                toolbox.runForHarness(command, session).check?.let { !it.passed && it.failures.any(::isCompileFailure) } == true
+            }
         if (!broken) return
         val restored = toolbox.tree.restore(tree) ?: return
         toolbox.sync(session)
@@ -471,6 +488,9 @@ internal class CheckpointLayer(
     }
 
     companion object {
-        private val COMPILE_FAILURE = Regex("""\.\w{1,4}:\d+""")
+        private val PLACE = Regex("""\.\w{1,4}:\d+""")
+
+        /** A compiler names a place in a file. So does a Rust test that failed, but that one has been compiled. */
+        private fun isCompileFailure(line: String): Boolean = PLACE.containsMatchIn(line) && " panicked at " !in line
     }
 }

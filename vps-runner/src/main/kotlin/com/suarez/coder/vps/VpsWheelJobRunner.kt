@@ -1272,6 +1272,7 @@ class VpsWheelJobRunner(
                 if (!spec.evalOnly && !coreChosen) tools.codeGraph.startIndexInBackground()
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
+                setUpCargoIfNeeded()
                 tools.networkClosed = spec.evalOnly && envProvider(EVAL_NETWORK_FLAG) != "1"
 
                 if (coreChosen && executeCore()) return
@@ -1684,6 +1685,7 @@ class VpsWheelJobRunner(
                 failJob(t)
             } finally {
                 runCatching { speculativeEditGuard.pruneAll() }
+                runCatching { tools.cargoBuild?.giveBack() }
                 if (cleanCompletedWithDraftPr) {
                     runCatching { tools.cleanupJobWorktree(spec.repo) }
                 }
@@ -3569,6 +3571,19 @@ class VpsWheelJobRunner(
             }
         }
 
+        /**
+         * A Rust workspace. Its first build in a new worktree compiles every crate it uses, so the build folder goes from job to
+         * job. Without debug information it takes a quarter of the space; a failed test names its line all the same.
+         */
+        fun setUpCargoIfNeeded() {
+            val workspace = BuildRootDetector.cargoRoot(workdir) ?: return
+            val folder = workspace.relativeTo(workdir).path
+            GitExclude.add(workdir, listOf(if (folder.isEmpty()) "/target/" else "/$folder/target/"))
+            if (envProvider(CARGO_DEBUG_INFO) == null) tools.shellEnvironment += CARGO_DEBUG_INFO to "0"
+            val store = File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "cargo-build/${"${spec.repo}/$folder".trimEnd('/').replace(Regex("[^A-Za-z0-9._-]+"), "-")}")
+            tools.cargoBuild = com.suarez.coder.vps.rust.KeptCargoBuild(workdir, File(workspace, "target"), store)
+        }
+
         /** Godot checks as a Gradle-shaped result, so the repair / spin-breaker path stays one. */
         fun runGodotChecks(plan: GodotToolchain.Plan): VpsLocalTools.GradleResult {
             val r =
@@ -3586,7 +3601,15 @@ class VpsWheelJobRunner(
             return VpsLocalTools.GradleResult(r.exitCode, r.output)
         }
 
-        fun runCargoChecks(): VpsLocalTools.GradleResult {
+        /** [changed] are all files of the job's change. */
+        fun runCargoChecks(
+            workspace: File,
+            changed: List<String>,
+        ): VpsLocalTools.GradleResult {
+            if (tools.hasTool("cargo")) {
+                // The core has already run the tests that the change concerns.
+                return com.suarez.coder.vps.rust.CargoGate(workdir, workspace) { tools.runRawShell(it, CARGO_TIMEOUT_SEC) }.check(changed.toSet(), withTests = !coreRuns)
+            }
             val result = com.suarez.coder.vps.rust.RustDockerVerifier().verify(workdir)
             return VpsLocalTools.GradleResult(result.exitCode, result.log.ifBlank { result.message })
         }
@@ -3657,7 +3680,7 @@ class VpsWheelJobRunner(
             workerMessages: AppendOnlyTail,
             changedPaths: List<String>,
         ): TurnResult {
-            val python3 = runCatching { tools.runShell("command -v python3").exitCode == 0 }.getOrDefault(false)
+            val python3 = runCatching { tools.runShell("python3 -c 'import pytest'").exitCode == 0 }.getOrDefault(false)
             val pytest = VpsLocalTools.pythonVerifyCommand(changedPaths, python3)
             if (pytest == null) {
                 val note = "Gradle modülü değişmedi; Gradle doğrulaması atlandı"
@@ -3807,9 +3830,25 @@ class VpsWheelJobRunner(
         private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {
             // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
             // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
-            val hasGradle = tools.hasGradleWrapper()
-            val godot = if (hasGradle) null else godotPlan
-            val cargoRoot = BuildRootDetector.cargoRoot(workdir)
+            val gradleHere = tools.hasGradleWrapper()
+            val godot = if (gradleHere) null else godotPlan
+            val cargoHere = BuildRootDetector.cargoRoot(workdir)
+            val changedForFinal =
+                if (godot == null && (gradleHere || cargoHere != null)) {
+                    currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get)
+                } else {
+                    emptyList()
+                }
+            // A build runs when the change touches what it is made of. With no list of changed files, every build runs.
+            val forCargo = if (cargoHere == null) emptyList() else BuildRootDetector.cargoPart(workdir, cargoHere, changedForFinal, alone = !gradleHere)
+            val forGradle = changedForFinal - forCargo.toSet()
+            val cargoRoot = cargoHere?.takeIf { changedForFinal.isEmpty() || forCargo.isNotEmpty() }
+            // X1: the change touches no Gradle module (bench scripts, docs, a Rust backend): the module suite is not run at all.
+            val gradleUntouched =
+                gradleHere && changedForFinal.isNotEmpty() && gradleTask.trim() == DEFAULT_GRADLE_TASK &&
+                    (forGradle.isEmpty() || VpsLocalTools.resolveAffectedGradleTask(forGradle, DEFAULT_GRADLE_TASK, spec.evalOnly) == VpsLocalTools.NO_GRADLE_MODULE_TASK)
+            if (gradleUntouched && cargoRoot == null) return verifyWithoutGradleModule(workerMessages, changedForFinal)
+            val hasGradle = gradleHere && !gradleUntouched
             if (!hasGradle && godot == null && cargoRoot == null) {
                 if (!requireVerificationEvidence(workerMessages)) return TurnResult.NEXT
                 ctx.emit(
@@ -3825,20 +3864,8 @@ class VpsWheelJobRunner(
                 gradleSummary = "SKIPPED — repoda gradlew yok; koşucu ayrıca derleme/test çalıştırmadı, doğrulama CI'da."
                 return TurnResult.NEXT
             }
-            // X1: the change touches no Gradle module (bench scripts, docs): the module suite is not run at all.
-            val changedForFinal =
-                if (hasGradle && godot == null) {
-                    currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get)
-                } else {
-                    emptyList()
-                }
-            if (changedForFinal.isNotEmpty() && gradleTask.trim() == DEFAULT_GRADLE_TASK &&
-                VpsLocalTools.resolveAffectedGradleTask(changedForFinal, DEFAULT_GRADLE_TASK, spec.evalOnly) ==
-                VpsLocalTools.NO_GRADLE_MODULE_TASK
-            ) {
-                return verifyWithoutGradleModule(workerMessages, changedForFinal)
-            }
             startSpeculativeCritic()
+            val cargoTask = if (coreRuns && tools.hasTool("cargo")) "cargo fmt && cargo clippy" else "cargo fmt --check && cargo clippy -- -D warnings && cargo test"
             // ---- Kör Denetçi: Gradle doğrulaması ----
             val finalGradleTask =
                 if (godot != null) {
@@ -3846,7 +3873,7 @@ class VpsWheelJobRunner(
                 } else if (hasGradle) {
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = gradleTask,
-                        changedPaths = changedForFinal,
+                        changedPaths = forGradle,
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
                             resolveFinalGradleTask(task, paths, spec.evalOnly, this.task, workdir)
@@ -3854,7 +3881,7 @@ class VpsWheelJobRunner(
                         repoRoot = workdir,
                     ).task
                 } else {
-                    "cargo fmt --check && cargo clippy -- -D warnings && cargo test"
+                    cargoTask
                 }
             val verifierName =
                 when {
@@ -3900,11 +3927,11 @@ class VpsWheelJobRunner(
                     output = rawGradle.output,
                 )
             }
-            val rawCargo = cargoRoot?.let { runCargoChecks() }
+            val rawCargo = cargoRoot?.let { runCargoChecks(it, changedForFinal) }
             if (rawCargo != null) {
                 emitVerifierResult(
                     tool = "cargo",
-                    command = "cargo fmt --check && cargo clippy -- -D warnings && cargo test",
+                    command = cargoTask,
                     buildRoot = cargoRoot,
                     exitCode = rawCargo.exitCode,
                     output = rawCargo.output,
@@ -4048,7 +4075,7 @@ class VpsWheelJobRunner(
                     when {
                         godot != null -> "godot --headless"
                         hasGradle && rawGradle.exitCode != 0 -> "./gradlew $finalGradleTask"
-                        rawCargo != null -> "cargo fmt --check && cargo clippy -- -D warnings && cargo test"
+                        rawCargo != null -> cargoTask
                         else -> finalGradleTask
                     }
                 val failureOutput =
@@ -5820,10 +5847,10 @@ class VpsWheelJobRunner(
         private fun checksJson(): JSONArray =
             JSONArray(listedChecks().map { JSONObject().put("command", it.command).put("kind", it.kind.name.lowercase()).put("passed", it.passed) })
 
-        /** Where the runner has no check of its own for a repository, the reader learns what the worker ran. */
+        /** Where the runner has no tests of its own for a repository, the reader learns what the worker ran. */
         private fun testsForPullRequest(): String {
             val checks = listedChecks()
-            if (!gradleSummary.startsWith("SKIPPED") || checks.isEmpty()) return gradleSummary
+            if (checks.isEmpty() || !(gradleSummary.startsWith("SKIPPED") || gradleSummary.startsWith("Cargo"))) return gradleSummary
             return checks.joinToString("\n", prefix = "$gradleSummary\nİşçinin teslim edilen dosyalarla çalıştırdıkları:\n") { "- `${it.command.replace('`', '\'')}`: ${if (it.passed) "geçti" else "geçmedi"}" }
         }
 
@@ -9523,6 +9550,8 @@ class VpsWheelJobRunner(
 
         /** Core passes in a row that may end with a red check and no change before delivery gives up. */
         private const val MAX_IDLE_CORE_PASSES = 2
+        private const val CARGO_DEBUG_INFO = "CARGO_PROFILE_DEV_DEBUG"
+        private const val CARGO_TIMEOUT_SEC = 900
         private val CORE_PREVIEW_KEYS = listOf("argsPreview", "target", "preview", "tail", "diff", "advice")
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
 

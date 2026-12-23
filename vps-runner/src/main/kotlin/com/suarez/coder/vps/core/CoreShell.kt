@@ -16,7 +16,7 @@ internal class CoreShell(
     private val tools: VpsLocalTools,
     private val hangWatch: TestHangWatch = TestHangWatch(worktreeRoot),
 ) {
-    /** Result of one command. [check] is set when the command built or tested something. */
+    /** Result of one command. [check] is set when the command built or tested something, and not when it could not even start. */
     data class Run(
         val exitCode: Int,
         val text: String,
@@ -109,9 +109,17 @@ internal class CoreShell(
             }
         statusFile.delete()
         if (log.isFile && log.length() == 0L) log.delete()
+        if (!passed && couldNotRun(shownCode, statuses.firstOrNull { it.code != 0 }?.command ?: command, full)) return Run(shownCode, text + "\n[harness] $NOT_RUN_NOTE")
         val good = suites.filter { it.failed == 0 }.mapTo(HashSet()) { "${it.task} ${it.testClass.substringAfterLast('.')}" }
         return Run(shownCode, text, Check(kind, passed, failures.map { it.line }, good))
     }
+
+    /** The tool is not on this machine, or there was no test to run. That says nothing about the code, so it is no failed check. */
+    private fun couldNotRun(
+        exitCode: Int,
+        command: String,
+        output: String,
+    ): Boolean = exitCode == NOT_FOUND || exitCode == NOT_EXECUTABLE || (exitCode == PYTEST_FOUND_NO_TEST && "pytest" in command) || TOOL_MISSING.containsMatchIn(output)
 
     /** One thing that failed. [line] names it; [at] is where in the project it happened and shifts with every edit. */
     private data class Failure(
@@ -165,7 +173,7 @@ internal class CoreShell(
                 .getOrDefault(emptyList())
                 .map { Failure("${it.testClass}.${it.test}: ${it.message}", it.frames) }
         val compile =
-            output.lineSequence()
+            output.replace(RUST_ERROR, "$2: $1").lineSequence()
                 .map { it.trim() }
                 .filter { line -> COMPILE_ERROR.containsMatchIn(line) }
                 .map { Failure(it.replace("file://", "").replace(rootPrefix, "").removePrefix("e: ").take(300)) }
@@ -173,7 +181,7 @@ internal class CoreShell(
                 .take(MAX_COMPILE_ERRORS)
                 .toList()
         if (tests.isNotEmpty() || compile.isNotEmpty()) return compile + tests
-        val generic = output.lineSequence().map { it.trim() }.filter { GENERIC_FAILURE.containsMatchIn(it) }.distinct().take(6).map { Failure(it.take(300)) }.toList()
+        val generic = output.lineSequence().map { it.trim().replace(RUST_THREAD, "$1") }.filter { GENERIC_FAILURE.containsMatchIn(it) }.distinct().take(6).map { Failure(it.take(300)) }.toList()
         if (generic.isNotEmpty()) return generic
         // Gradle's own reason, e.g. a wrong task name or no matching test.
         val lines = output.lines()
@@ -208,6 +216,12 @@ internal class CoreShell(
         const val CHECK_TIMEOUT_SEC = 600
         const val MAX_TIMEOUT_SEC = 900
         private const val TIMED_OUT = 124
+        private const val NOT_EXECUTABLE = 126
+        private const val NOT_FOUND = 127
+        private const val PYTEST_FOUND_NO_TEST = 5
+        private val TOOL_MISSING =
+            Regex("""(?m)^\S*python[\d.]*: No module named pytest$|^error: .* is not installed for the (?:custom )?toolchain|^error: no such command: |^error: rustup could not choose a version""")
+        private const val NOT_RUN_NOTE = "Nothing was tested: this machine has no such tool, or there was no test to run. That says nothing about the code."
         private const val HEAD_CHARS = 5_000
         private const val TAIL_CHARS = 11_000
         private const val MAX_LOG_CHARS = 2_000_000
@@ -220,7 +234,13 @@ internal class CoreShell(
 
         /** Compiler errors of Kotlin, Java, Rust and TypeScript with a file and a line. */
         private val COMPILE_ERROR =
-            Regex("""^e: \S|^\S+\.(?:java|kts?):\d+:(?:\d+:)? error\b|^error\[E\d+]|^\S+\.tsx?[:(]\d+.*\berror TS\d+|^\S+\.go:\d+:\d+: """)
+            Regex("""^e: \S|^\S+\.(?:java|kts?|rs):\d+:(?:\d+:)? error\b|^error\[E\d+]|^\S+\.tsx?[:(]\d+.*\berror TS\d+|^\S+\.go:\d+:\d+: """)
+
+        /** rustc names the place of an error one line below it. */
+        private val RUST_ERROR = Regex("""(?m)^(error(?:\[E\d+])?: .+)\n\s*--> (\S+:\d+:\d+)$""")
+
+        /** Newer versions of Rust print the number of the thread, which is another one in every run. */
+        private val RUST_THREAD = Regex("""^(thread '.*') \(\d+\)(?= panicked)""")
         private val GENERIC_FAILURE = Regex("""^FAILED\b|^E\s{2,}\S|\bFAILED$|^\s*●\s|^--- FAIL|^test .* FAILED$|^thread '.*' panicked|^\S*Error: |^error: """)
         private val REDIRECT = Regex("""(?<![0-9&])(?:&|1)?>{1,2}\s*([^\s&|;<>]+)""")
 

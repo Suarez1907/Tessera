@@ -159,6 +159,47 @@ class CoreShellTest {
     }
 
     @Test
+    fun aCheckThatCouldNotRunIsNoFailedCheck() {
+        repo.program("python3", "case \"\$*\" in *pytest*) echo \"/usr/bin/python3: No module named pytest\"; exit 1 ;; esac")
+        val withoutPytest = shell.run("python3 -m pytest -q test_a.py", null)
+        assertEquals(1, withoutPytest.exitCode)
+        assertNull(withoutPytest.check)
+        assertTrue(withoutPytest.text, "says nothing about the code" in withoutPytest.text)
+
+        assertNull("a program that is not there", shell.run("flutter test", null).check)
+
+        repo.program("cargo", "echo \"error: 'cargo-clippy' is not installed for the toolchain 'stable-x86_64-unknown-linux-gnu'\" >&2; exit 1")
+        assertNull(shell.run("cargo clippy", null).check)
+
+        repo.program("pytest", "echo 'no tests ran in 0.01s'; exit 5")
+        assertNull("no test to run", shell.run("pytest -q", null).check)
+        repo.program("pytest", "echo 'FAILED test_a.py::test_adds - assert 3 == 4'; exit 1")
+        val failed = shell.run("pytest -q", null)
+        assertEquals(listOf("FAILED test_a.py::test_adds - assert 3 == 4"), failed.check!!.failures)
+        assertFalse("says nothing about the code" in failed.text)
+    }
+
+    @Test
+    fun rustErrorsNameTheirPlaceAndFailuresLookTheSameInEveryRun() {
+        repo.program(
+            "cargo",
+            """
+            echo "error[E0308]: mismatched types"
+            echo "  --> crates/api/src/lib.rs:2:18"
+            echo "   |"
+            echo "error: could not compile \`api\` (lib) due to 1 previous error"
+            exit 101
+            """.trimIndent(),
+        )
+        assertEquals(listOf("crates/api/src/lib.rs:2:18: error[E0308]: mismatched types"), shell.run("cargo test", null).check!!.failures)
+
+        repo.program("cargo", "echo \"thread 'price::tests::adds' (\$\$) panicked at crates/core/src/price.rs:11:9:\"; exit 101")
+        val failures = List(2) { shell.run("cargo test", null).check!!.failures }
+        assertEquals(listOf("thread 'price::tests::adds' panicked at crates/core/src/price.rs:11:9:"), failures[0])
+        assertEquals("the number of the thread is another one in every run", failures[0], failures[1])
+    }
+
+    @Test
     fun plainCommandsKeepTheirExitCode() {
         val run = shell.run("echo hi; exit 3", null)
         assertEquals(3, run.exitCode)

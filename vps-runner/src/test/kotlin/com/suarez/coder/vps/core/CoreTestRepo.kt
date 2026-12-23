@@ -39,10 +39,27 @@ internal class CoreTestRepo(
         return out
     }
 
-    /** The body of the fake build. It is written by `cp` from a text file, so no test process ever runs a half-written script. */
-    fun gradlew(body: String) {
-        val source = write(".tessera/gradlew.txt", "#!/bin/bash\n$body\n")
-        val copy = ProcessBuilder("bash", "-c", "cp '${source.path}' '${root.path}/gradlew' && chmod +x '${root.path}/gradlew'").start()
+    /** The body of the fake build. */
+    fun gradlew(body: String) = script(File(root, "gradlew"), body)
+
+    /** A program called [name] that the commands of the job find before the one of this machine. */
+    fun program(
+        name: String,
+        body: String,
+    ) {
+        val folder = File(root, ".tessera/programs")
+        script(File(folder, name), body)
+        tools.shellEnvironment += "PATH" to "${folder.path}:${System.getenv("PATH")}"
+    }
+
+    /** Written by `cp` from a text file, so no test process ever runs a half-written script. */
+    private fun script(
+        file: File,
+        body: String,
+    ) {
+        val source = write(".tessera/${file.name}.txt", "#!/bin/bash\n$body\n")
+        file.parentFile.mkdirs()
+        val copy = ProcessBuilder("bash", "-c", "cp '${source.path}' '${file.path}' && chmod +x '${file.path}'").start()
         check(copy.waitFor() == 0)
     }
 

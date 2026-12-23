@@ -116,6 +116,18 @@ Repoda Gradle sarmalayıcısı yoksa ve bir `project.godot` varsa (kökte ya da 
 | `TESSERA_GODOT_HOME` | Motor ve içe aktarma önbelleğinin klasörü (varsayılan `~/.tessera/godot`). |
 | `TESSERA_GODOT_BIN` | VPS'te zaten kurulu bir Godot. Verilirse indirme yapılmaz ve tüm projeler bunu kullanır. |
 
+# Rust projeleri
+
+`Cargo.toml` kökte ya da `backend/` altındaysa ve makinede cargo varsa Rust kodu yerelde, Docker'sız denetlenir. Bir değişiklik hem Rust'a hem Gradle'a dokunuyorsa ikisi de koşar, yalnız birine dokunuyorsa öteki koşmaz.
+
+- **`finish` sırasında** yalnız değişikliğin ilgilendirdiği testler koşar: değişen modüllerin birim testleri, aynı crate'te ve onu kullanan crate'lerde değişen adları anan testler. Böyle bir testi olmayan crate yalnızca derlenir.
+- **Teslimden önce** `cargo fmt` ve `cargo clippy --all-targets` koşar. Biçim, reponun öteki dosyaları da biçimliyse düzeltilir. Derleme hatası her dosyada, uyarı ise yalnız değişen dosyada ve öteki dosyalar uyarısızsa engeldir.
+- **Derleme klasörü işten işe geçer** (`/opt/workspaces/cargo-build/<repo>`; en çok üç depo, depo başına 6 GB, 14 gün). Aynı anda tek işin olur. Taşınan klasörde projenin kendi kodu her zaman yeniden derlenir, yalnız kütüphaneler hazır gelir: cargo yalnızca dosya saatlerine baktığından, eski saatli bir çalışma kopyasında başka işin kodunu "geçti" diye gösterebilir.
+- **Hata ayıklama bilgisi kapalıdır** (`CARGO_PROFILE_DEV_DEBUG=0`, ortamda başka bir değer yoksa). TaktikX'in backend'inde, dört çekirdekli bir makinede ölçüldü: ilk derleme 101 s yerine 84 s, klasör 7,6 GB yerine 2,1 GB; devralınan klasörle sonraki işin ilk derlemesi 35–41 s.
+- Makinede cargo yoksa eskisi gibi Docker'da `cargo fmt --check`, `clippy` ve `test` koşar.
+
+`~/.cargo/bin`, `~/go/bin`, `~/.bun/bin`, `~/.deno/bin` ve `~/.dotnet` klasörlerindeki araçları, servis onları `PATH`'inde görmese de ajanın komutları bulur. Makinede olmayan bir araç yüzünden başlamayan denetim (örneğin kurulu olmayan pytest) başarısız test sayılmaz ve işi durdurmaz.
+
 # Büyük değişikliklerde eleştirmen
 
 Değişikliğin diff'i tek eleştirmen bağlamına (48.000 karakter) sığmazsa diff dosya ve hunk sınırlarından en fazla 8 parçaya bölünür. Her parça ayrı incelenir, sonuçlar birleştirilir: herhangi bir parçada engelleyici bulgu varsa düzeltme istenir, incelenemeyen bir parça varsa sonuç "tamamlanamadı" olur, asla "geçti" sayılmaz. Her parçanın kendi zaman aşımı vardır. Diff 400.000 karakteri aşarsa inceleme tamamlanamadı olarak raporlanır.

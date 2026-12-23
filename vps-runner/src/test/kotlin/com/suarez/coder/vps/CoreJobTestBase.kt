@@ -199,6 +199,18 @@ abstract class CoreJobTestBase {
             ) = VpsLocalTools.DefaultCommandRunner.run(args.map { if (it == "https://github.com/Suarez1907/Tessera.git") origin.path else it }, workdir, environment)
         }
 
+    private val programs by lazy { tmp.newFolder("programs") }
+
+    /** A program that the commands of a job find before the one of this machine. `cp` writes it, so no test process runs half of it. */
+    protected fun program(
+        name: String,
+        body: String,
+    ) {
+        val source = File(programs, "$name.txt").apply { writeText("#!/bin/bash\n$body\n") }
+        val target = File(programs, name).path
+        check(ProcessBuilder("bash", "-c", "cp '${source.path}' '$target' && chmod +x '$target'").start().waitFor() == 0)
+    }
+
     // ---- the models --------------------------------------------------------------------------------------------------
 
     protected var callId = 0
@@ -306,7 +318,8 @@ abstract class CoreJobTestBase {
                 workspacesRoot = workspaces,
                 githubApiBase = github.url("/").toString().trimEnd('/'),
                 toolsFactory = { _, dir ->
-                    VpsLocalTools(root = dir, commandRunner = localGitHub, githubApiBase = github.url("/").toString().trimEnd('/'), envProvider = { null })
+                    val path = "${programs.path}:${System.getenv("PATH")}"
+                    VpsLocalTools(root = dir, commandRunner = localGitHub, githubApiBase = github.url("/").toString().trimEnd('/'), envProvider = { if (it == "PATH") path else null })
                 },
                 envProvider = { null },
                 ciWatcher = VpsGitHubCiWatcher(githubApiBase = github.url("/").toString().trimEnd('/'), envProvider = { null }, sleeper = { delay(5) }),

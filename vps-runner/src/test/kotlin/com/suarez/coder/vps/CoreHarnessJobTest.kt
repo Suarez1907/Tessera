@@ -56,16 +56,26 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertTrue(job.payloads("job_summary").single().toString().contains("\"tool\":\"edit_file\""))
     }
 
+    /** Puts [files] on main; [withoutGradle] takes the Gradle project away. */
+    private fun onMain(
+        files: Map<String, String>,
+        withoutGradle: Boolean = false,
+    ) {
+        val clone = tmp.newFolder()
+        git(clone, "clone", "-q", origin.path, ".")
+        files.forEach { (path, text) -> File(clone, path).apply { parentFile.mkdirs() }.writeText(text) }
+        if (withoutGradle) git(clone, "rm", "-q", "-r", "gradlew", "src", "settings.gradle.kts", "build.gradle.kts")
+        git(clone, "add", "-A")
+        git(clone, "-c", "user.name=s", "-c", "user.email=s@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "files")
+        git(clone, "push", "-q", "origin", "main")
+    }
+
     @Test
     fun aPullRequestWithoutGradleNamesTheTestsThatTheWorkerRan() {
-        val clone = tmp.newFolder("python")
-        git(clone, "clone", "-q", origin.path, ".")
-        File(clone, "test_hello.py").writeText("import unittest\n\n\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertIn('hello world', open('hello.py').read())\n")
-        File(clone, "hello.py").writeText("def hello():\n    return 'hello'\n")
-        git(clone, "rm", "-q", "-r", "gradlew", "src", "settings.gradle.kts", "build.gradle.kts")
-        git(clone, "add", "-A")
-        git(clone, "-c", "user.name=s", "-c", "user.email=s@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "python")
-        git(clone, "push", "-q", "origin", "main")
+        val test = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertIn('hello world', open('hello.py').read())\n"
+        onMain(mapOf("test_hello.py" to test, "hello.py" to "def hello():\n    return 'hello'\n"), withoutGradle = true)
+        // A machine without pytest: the finish check cannot run there, and that is not the change's fault.
+        program("python3", "case \"\$*\" in *pytest*) echo \"/usr/bin/python3: No module named pytest\" >&2; exit 1 ;; esac\nPATH=\"\${PATH#*:}\" exec python3 \"\$@\"")
 
         reply(call("edit_file", "path" to "hello.py", "old_string" to "'hello'", "new_string" to "'hello world'"), call("run_shell", "command" to "python3 -m unittest -q"))
         reply(call("finish", "summary" to "hello() now greets the world."))
@@ -73,6 +83,51 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertEquals(job.trace(), "completed", job.status)
         val body = pullRequest!!.getString("body")
         assertTrue(body, "## Tests\nSKIPPED" in body && "- `python3 -m unittest -q`: geçti\n" in body)
+    }
+
+    @Test
+    fun aRustChangeIsCheckedWithCargoAndLeavesItsBuildForTheNextJob() {
+        val calls = File(tmp.root, "cargo.log")
+        val packages =
+            """{"packages":[{"name":"kore","manifest_path":"@/backend/Cargo.toml","targets":[{"kind":["lib"],"name":"kore","src_path":"@/backend/src/lib.rs"}],"dependencies":[]}],"workspace_root":"@/backend"}"""
+        onMain(mapOf("backend/Cargo.toml" to "[package]\nname = \"kore\"\n", "backend/src/lib.rs" to "pub fn price() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {}\n"))
+        program(
+            "cargo",
+            """
+            if [ "${'$'}1" = metadata ]; then echo '$packages' | sed "s|@|${'$'}PWD|g"; exit 0; fi
+            echo "${'$'}*" >> '${calls.path}'
+            [ "${'$'}1" = test ] || exit 0
+            [ -d backend/target ] && echo "found a build" >> '${calls.path}'
+            mkdir -p backend/target
+            grep -q '^    2' backend/src/lib.rs && exit 0
+            echo "thread 'tests::two' (17) panicked at src/lib.rs:2:5:"; exit 101
+            """.trimIndent(),
+        )
+
+        fun work(
+            old: String,
+            new: String,
+        ) = reply(call("edit_file", "path" to "backend/src/lib.rs", "old_string" to old, "new_string" to new), call("finish", "summary" to "price() is $new now."))
+        work("    1", "    3")
+        work("    3", "    2")
+        val job = run(spec(prompt = "price() must return 2."))
+        assertEquals(job.trace(), "completed", job.status)
+        val test = "test -q --manifest-path backend/Cargo.toml -p kore --no-fail-fast --lib"
+        assertEquals(
+            listOf(test, test, "found a build", "fmt --manifest-path backend/Cargo.toml -- --check -l", "clippy -q --all-targets --manifest-path backend/Cargo.toml --message-format=short"),
+            calls.readLines(),
+        )
+        assertTrue("the failed finish says why", messages(requests[1]).last().contains("thread 'tests::two' panicked at src/lib.rs:2:5:"))
+        assertTrue("the prompt says how to run one test", "backend/ is a Rust workspace with the crates kore." in messages(requests[0]).first())
+        val body = pullRequest!!.getString("body")
+        assertTrue(body, "## Tests\nCargo doğrulaması geçti" in body && "- `cargo $test`: geçti\n" in body)
+        assertFalse("nothing in the Gradle project changed", File(workspaces, "gradle.log").let { it.isFile && "Test" in it.readText().replace("testClasses", "") })
+
+        calls.delete()
+        pullRequest = null
+        work("    1", "    2")
+        assertEquals("completed", run(spec(prompt = "price() must return 2.").copy(newBranch = "feat/core-job-2"), jobId = "job-core-2").status)
+        assertEquals(listOf(test, "found a build"), calls.readLines().take(2))
     }
 
     @Test

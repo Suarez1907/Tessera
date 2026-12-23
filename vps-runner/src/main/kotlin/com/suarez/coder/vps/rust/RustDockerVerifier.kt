@@ -11,10 +11,12 @@ import java.security.MessageDigest
  * Build cache: persistent named Docker volumes hold the cargo registry and git checkouts
  * (shared by every project: crates are content-addressed) and the target directory (one volume
  * per repository, so projects never share build output). Each run therefore reuses downloaded
- * crates and incremental build artifacts instead of starting from scratch. Concurrent runs of the
- * same repository are safe: cargo locks the target directory. When a volume cannot be created
+ * crates and incremental build artifacts instead of starting from scratch. When a volume cannot be created
  * (or no repository key is known for the target volume), that mount is left out and the run
  * behaves exactly as it did without the cache.
+ *
+ * All worktrees of a repository share the target volume. So the runs of one repository wait for each other, and each one
+ * starts with files that are newer than the last build, see [KeptCargoBuild.renewTimes].
  */
 class RustDockerVerifier(
     private val runner: CommandRunner = CommandRunner { cmd, cwd ->
@@ -62,6 +64,14 @@ class RustDockerVerifier(
         val ws = detectWorkspace(worktree) ?: return RustVerifyResult(skipped = true, message = "not a rust workspace")
         val logs = StringBuilder()
         val cache = if (cacheEnabled) prepareCache(ws, repoKey, logs) else CacheVolumes.NONE
+        val target = cache.target ?: return runChecks(ws, cache, logs)
+        return synchronized(LOCKS.getOrPut(target) { Any() }) {
+            KeptCargoBuild.renewTimes(ws, except = File(ws, "target"))
+            runChecks(ws, cache, logs)
+        }
+    }
+
+    private fun runChecks(ws: File, cache: CacheVolumes, logs: StringBuilder): RustVerifyResult {
         val cmds = dockerVerifyCommands(ws.absolutePath, cache)
         for (cmd in cmds) {
             val outcome = runner.run(cmd, ws)
@@ -127,6 +137,7 @@ class RustDockerVerifier(
         const val TARGET_DIR = "/cargo-target"
         const val REGISTRY_VOLUME = "tessera-cargo-registry"
         const val GIT_VOLUME = "tessera-cargo-git"
+        private val LOCKS = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
         /**
          * Docker-safe, stable target volume name for a repository key or remote URL:

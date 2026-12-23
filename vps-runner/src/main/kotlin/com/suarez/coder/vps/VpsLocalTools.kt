@@ -217,7 +217,23 @@ class VpsLocalTools(
     @Volatile
     var networkClosed: Boolean = false
 
-    private fun commandEnvironment(): Map<String, String> = shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment()
+    private fun commandEnvironment(): Map<String, String> =
+        shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + toolchains()
+
+    private fun toolchains(): Map<String, String> =
+        Toolchains.environment(shellEnvironment["PATH"] ?: envProvider("PATH") ?: System.getenv("PATH") ?: "/usr/bin:/bin", env = envProvider)
+
+    /** True when a shell command of this job finds the program [name]. */
+    internal fun hasTool(name: String): Boolean = toolchains().getValue("PATH").split(File.pathSeparatorChar).any { File(it, name).canExecute() }
+
+    /** The build folder of a Rust workspace, handed on from job to job. */
+    @Volatile
+    internal var cargoBuild: com.suarez.coder.vps.rust.KeptCargoBuild? = null
+
+    /** What the first run of a build tool in a new worktree can take over from an earlier job. */
+    private fun prepareFor(command: String) {
+        if (CARGO_CALL.containsMatchIn(command)) cargoBuild?.take()
+    }
 
     /** Says why a command could not connect, so that the model does not look for the cause. */
     private fun networkNote(output: String): String = if (networkClosed && NO_CONNECTION.containsMatchIn(output)) "\n$NO_NETWORK_NOTE" else ""
@@ -1261,6 +1277,7 @@ class VpsLocalTools(
         val cmd = stripped.ifBlank { original }
         // E10: a `./gradlew` typed into run_shell must not overlap the prewarm compile either.
         if (cmd.contains("gradlew")) gradlePrewarm?.awaitFinished()
+        prepareFor(cmd)
         val timeout = (timeoutSec ?: effectiveShellTimeoutSec(cmd)).coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
         lastShellChangedWorkspace = false
         val cwdNote = if (cmd != original) "note: leading /testbed path removed; actual repo cwd is ${root.canonicalFile.path}\n" else ""
@@ -1314,6 +1331,7 @@ class VpsLocalTools(
         val timeout = timeoutSec.coerceIn(5, 900)
         // Two Gradle builds at once would compile everything twice.
         if (GRADLE_CALL.containsMatchIn(command)) gradlePrewarm?.awaitFinished()
+        prepareFor(command)
         val raw = shellRunner.run(command, root, timeout, commandEnvironment())
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         return CommandResult(raw.exitCode, redacted + networkNote(raw.output))
@@ -1788,7 +1806,8 @@ class VpsLocalTools(
     internal fun runCommand(args: List<String>): CommandResult = commandRunner.run(args, root)
 
     /** Like [runCommand] with all of the output, for lists that a program reads and no model, such as every file of the repository. */
-    internal fun runCommandInFull(args: List<String>): CommandResult = (if (commandRunner === DefaultCommandRunner) FullOutputCommandRunner else commandRunner).run(args, root)
+    internal fun runCommandInFull(args: List<String>): CommandResult =
+        (if (commandRunner === DefaultCommandRunner) FullOutputCommandRunner else commandRunner).run(args, root, toolchains())
 
     internal fun runCommandAt(args: List<String>, directory: File): CommandResult = commandRunner.run(args, directory)
 
@@ -2567,7 +2586,7 @@ class VpsLocalTools(
                 appendLine(PullRequestText.DIFF_STAT)
                 appendLine((if (addsToPr) statOfBranch(baseBranch) else diffStat).take(4_000))
                 appendLine()
-                appendLine(if (hasGradleWrapper()) "## Gradle" else "## Tests")
+                appendLine(if (hasGradleWrapper() && !gradleSummary.startsWith("Cargo")) "## Gradle" else "## Tests")
                 appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(gradleOutputCapChars))
                 appendLine()
                 appendLine(
@@ -3908,7 +3927,7 @@ class VpsLocalTools(
                 append("- Gitleaks: ").appendLine(gitleaks.ifBlank { "not run" })
                 append("- Actionlint: ").appendLine(actionlint.ifBlank { "not run" })
                 append("- KtLint: ").appendLine(ktlint.ifBlank { "not run" })
-                append("- Gradle: ").append(gradle.ifBlank { "not run" })
+                append(if (gradle.startsWith("Cargo") || gradle.startsWith("Godot")) "- Tests: " else "- Gradle: ").append(gradle.ifBlank { "not run" })
             }
 
         private val SECRET_ENV = Regex("TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|APIKEY|PRIVATE_KEY|_KEY$", RegexOption.IGNORE_CASE)
@@ -4925,6 +4944,8 @@ class VpsLocalTools(
         /** Gradle started from a shell line, not a file such as `settings.gradle`. */
         private val GRADLE_CALL = Regex("""(?:^|[\s;&|(])(?:\S*/)?gradlew?\s+(?:-|:|[a-z])""")
 
+        private val CARGO_CALL = Regex("""(?:^|[\s;&|(])(?:\S*/)?cargo\s""")
+
         /** E10: the Gradle tasks the background prewarm compiles so the first real run finds warm caches. */
         const val PREWARM_GRADLE_TASKS = ":core:compileKotlin :vps-runner:compileKotlin"
 
@@ -5275,7 +5296,7 @@ class VpsLocalTools(
                                     writableCacheDirs =
                                         listOfNotNull(
                                             System.getenv("GRADLE_USER_HOME")?.let(::File),
-                                            System.getenv("CARGO_HOME")?.let(::File),
+                                            (environment["CARGO_HOME"] ?: System.getenv("CARGO_HOME"))?.let(::File),
                                         ),
                                 ),
                         )

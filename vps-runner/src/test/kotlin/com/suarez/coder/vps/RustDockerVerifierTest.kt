@@ -213,6 +213,30 @@ class RustDockerVerifierTest {
     }
 
     @Test
+    fun aRunCannotGetTheBuildOfAnotherWorktree() {
+        val root = rustRoot("times")
+        val source = java.io.File(root, "src/target/mod.rs").apply { parentFile.mkdirs() }
+        source.writeText("fn f() {}\n")
+        source.setLastModified(1_000_000_000_000)
+        val started = System.currentTimeMillis()
+        val running = java.util.concurrent.atomic.AtomicInteger()
+        val atOnce = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val v = RustDockerVerifier(image = img, runner = CommandRunner { cmd, _ ->
+            if (cmd.take(2) == listOf("docker", "run")) {
+                atOnce += running.incrementAndGet()
+                assertTrue("cargo sees every file as changed", source.lastModified() >= started - 1_000)
+                Thread.sleep(20)
+                running.decrementAndGet()
+            }
+            CommandOutcome(0, "")
+        })
+        val jobs = List(3) { Thread { v.verify(root, repoKey = "owner/repo") }.apply { start() } }
+        jobs.forEach { it.join() }
+        assertEquals(9, atOnce.size)
+        assertEquals("the runs of one repository wait for each other", setOf(1), atOnce.toSet())
+    }
+
+    @Test
     fun cacheCanBeSwitchedOff() {
         val root = rustRoot("off")
         val calls = mutableListOf<List<String>>()

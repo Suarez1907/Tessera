@@ -22,10 +22,12 @@ internal class AffectedTests(
     data class Step(
         val task: String,
         val testClasses: List<String> = emptyList(),
+        /** True for a command that runs more than this step and with that all of it. */
+        val isPartOf: (String) -> Boolean = { false },
     )
 
     data class Plan(
-        /** Text before the steps, such as `./gradlew`. */
+        /** Text before the steps, such as `./gradlew`. Empty when each step is a command of its own. */
         val runner: String,
         val steps: List<Step>,
     ) {
@@ -40,13 +42,16 @@ internal class AffectedTests(
                     left.takeUnless { (step.testClasses.isNotEmpty() && left.testClasses.isEmpty()) || passed.any { covers(it, left) } }
                 }
             if (open.isEmpty()) return null
-            return (listOf(runner) + open.map { step -> step.task + step.testClasses.joinToString("") { " --tests '*.$it'" } }).joinToString(" ").trim().removePrefix("&& ")
+            val parts = open.map { step -> step.task + step.testClasses.joinToString("") { " --tests '*.$it'" } }
+            return if (runner.isEmpty()) parts.joinToString(" && ") else "$runner ${parts.joinToString(" ")}"
         }
 
         private fun covers(
             command: String,
             step: Step,
         ): Boolean {
+            if (step.isPartOf(command)) return true
+            if (runner.isEmpty()) return step.task in command
             val words = command.split(Regex("""[\s'"]+"""))
             val leaf = step.task.substringAfterLast(':')
             val module = step.task.substringBeforeLast(':', "")
@@ -70,10 +75,11 @@ internal class AffectedTests(
         val maxTestClasses: Int get() = if (android) MAX_ANDROID_TEST_CLASSES else MAX_TEST_CLASSES
     }
 
-    fun plan(changed: List<String>): Plan? {
-        val sources = changed.filter { it.substringAfterLast('.') !in TEXT_ONLY }
-        if (sources.isEmpty()) return null
-        return gradlePlan(sources) ?: cargoPlan(sources) ?: pythonPlan(sources) ?: goPlan(sources) ?: nodePlan(sources)
+    /** What to run for the [changed] files, one plan for each build tool that has something to say about them. */
+    fun plans(changed: List<String>): List<Plan> {
+        val sources = changed.filter { it.substringAfterLast('.') !in TEXT_ONLY || it.endsWith("Cargo.lock") }
+        if (sources.isEmpty()) return emptyList()
+        return listOfNotNull(gradlePlan(sources), cargoPlan(sources), pythonPlan(sources), goPlan(sources), nodePlan(sources))
     }
 
     // ---- Gradle ----------------------------------------------------------------------------------------------------
@@ -90,8 +96,10 @@ internal class AffectedTests(
         return Gradle(root, command)
     }
 
-    /** One line for the system message on how this project is built and tested. Blank when the build tool says it all. */
-    fun describe(): String {
+    /** How this project is built and tested, for the system message. Blank when the build tool says it all. */
+    fun describe(): String = listOf(describeGradle(), describeCargo()).filter { it.isNotEmpty() }.joinToString("\n")
+
+    private fun describeGradle(): String {
         val gradle = gradle() ?: return ""
         val modules = gradleModules(gradle.root).filter { File(it.dir, "src").isDirectory }.sortedBy { it.path }
         if (modules.isEmpty()) return ""
@@ -113,7 +121,8 @@ internal class AffectedTests(
         for (path in changed) {
             val file = File(root, path)
             val module = modules.filter { file.path.startsWith(it.dir.path + File.separator) }.maxByOrNull { it.dir.path.length } ?: continue
-            if (path.contains("src/") || file.name.startsWith("build.gradle")) byModule.getOrPut(module) { ArrayList() } += path
+            // The module at the top of the repository has no part in the sources of a folder with another build tool.
+            if (file.startsWith(module.dir.resolve("src")) || file.name.startsWith("build.gradle")) byModule.getOrPut(module) { ArrayList() } += path
         }
         if (byModule.isEmpty()) return null
 
@@ -249,12 +258,104 @@ internal class AffectedTests(
 
     // ---- other build tools -----------------------------------------------------------------------------------------
 
+    /** `cargo test` compiles everything and takes minutes, so the worker learns how to run one module or one test file. */
+    private fun describeCargo(): String {
+        val folder = BuildRootDetector.cargoRoot(root) ?: return ""
+        val workspace = CargoWorkspace.read(root, folder.resolve(CargoWorkspace.MANIFEST), run) ?: return ""
+        val crate = workspace.crates.firstOrNull { "--lib" in it.units } ?: workspace.crates.firstOrNull() ?: return ""
+        val call = workspace.testCall(crate)
+        return (if (folder == root) "This repository" else folder.relativeTo(root).path + "/") + " is a Rust workspace with the crates ${workspace.crates.joinToString(", ") { it.name }}. " +
+            "Run the unit tests of one module with: $call ${crate.units.firstOrNull() ?: "--lib"} -- module_name::, and one file of a crate's tests folder with: $call --test file_name."
+    }
+
     private fun cargoPlan(changed: List<String>): Plan? {
-        val rust = changed.filter { it.endsWith(".rs") || it.endsWith("Cargo.toml") }
-        if (rust.isEmpty()) return null
-        val manifests = rust.mapNotNull { nearest(it, "Cargo.toml") }.distinct()
+        val manifests = changed.mapNotNull { nearest(it, CargoWorkspace.MANIFEST) }.distinct().take(MAX_MANIFESTS)
         if (manifests.isEmpty()) return null
-        return Plan("", manifests.take(4).mapIndexed { i, manifest -> Step((if (i == 0) "" else "&& ") + "cargo test --quiet --manifest-path ${manifest.relativeTo(root).path}") })
+        val workspaces = manifests.mapNotNull { CargoWorkspace.read(root, it, run) }.distinctBy { it.dir }
+        if (workspaces.isNotEmpty()) return workspaces.flatMap { cargoSteps(it, changed) }.let { if (it.isEmpty()) null else Plan("", it) }
+        val rust = changed.filter { it.endsWith(".rs") || File(it).name in CARGO_FILES }.mapNotNull { nearest(it, CargoWorkspace.MANIFEST) }.distinct()
+        return if (rust.isEmpty()) null else Plan("", rust.take(MAX_MANIFESTS).map { Step("cargo test -q --manifest-path ${it.relativeTo(root).path}") })
+    }
+
+    /** The tests of one crate that a change concerns. */
+    private class CrateTests {
+        /** Modules with unit tests; an empty name stands for the whole crate. */
+        val modules = LinkedHashSet<String>()
+
+        /** Test programs, by name. */
+        val files = LinkedHashSet<String>()
+    }
+
+    /**
+     * The unit tests in the changed modules and in those that use them, and the test files that mention them. A crate that
+     * uses the change and has no test for it is only compiled.
+     */
+    private fun cargoSteps(
+        workspace: CargoWorkspace,
+        changed: List<String>,
+    ): List<Step> {
+        val found = LinkedHashMap<CargoWorkspace.Crate, CrateTests>()
+
+        fun pick(file: File) {
+            val crate = workspace.crateOf(file) ?: return
+            val tests = found.getOrPut(crate) { CrateTests() }
+            val program = crate.testFiles.entries.firstOrNull { it.value == file }
+            if (program != null) tests.files += program.key else crate.moduleOf(file)?.takeIf { file.isFile && RUST_TEST.containsMatchIn(file.readText()) }?.let { tests.modules += it }
+        }
+        val own = ArrayList<String>()
+
+        /** Finds what mentions one of [names] in [crates]. */
+        fun pickUsers(
+            crates: List<CargoWorkspace.Crate>,
+            names: Collection<String>,
+        ) = filesMentioning(crates.map { it.dir }.filter { it.startsWith(root) }, names).filter { it.endsWith(".rs") }.forEach { pick(File(root, it)) }
+        for (path in changed) {
+            val file = File(root, path)
+            if (!workspace.contains(file)) continue
+            val crate = workspace.crateOf(file)
+            when {
+                file.name in CARGO_FILES -> (if (crate == null || file.name != CargoWorkspace.MANIFEST) workspace.crates else listOf(crate)).forEach { found.getOrPut(it) { CrateTests() } }
+                crate == null || file.extension != "rs" -> pickUsers(workspace.crates, listOf(file.name))
+                else -> {
+                    pick(file)
+                    if (file !in crate.testFiles.values) {
+                        own += path
+                        pickUsers(workspace.usersOf(crate), rustNames(path, crate))
+                    }
+                }
+            }
+        }
+        val near = changedNames(own).let { if (it.isEmpty()) emptySet() else filesMentioning(listOf(workspace.dir), it).mapTo(HashSet()) { path -> path.substringAfterLast('/').removeSuffix(".rs") } }
+        return found.entries.sortedBy { it.key.name }.flatMap { (crate, tests) ->
+            val call = workspace.testCall(crate)
+            val whole = { command: String -> workspace.runsAllTestsOf(crate, command) }
+            listOfNotNull(
+                if (tests.modules.isEmpty() || crate.units.isEmpty()) {
+                    null
+                } else {
+                    val filter = if ("" in tests.modules || tests.modules.size > MAX_TEST_CLASSES) "" else tests.modules.sorted().joinToString(" ", " -- ") { "$it::" }
+                    Step("$call --no-fail-fast ${crate.units.joinToString(" ")}$filter", isPartOf = whole)
+                },
+                if (tests.files.isEmpty()) null else Step("$call --no-fail-fast " + ranked(tests.files, own, near).take(MAX_TEST_CLASSES).sorted().joinToString(" ") { "--test $it" }, isPartOf = whole),
+            ).ifEmpty { listOf(Step("$call --no-run", isPartOf = whole)) }
+        }
+    }
+
+    /** What other files call the content of a Rust file: its module and the public items in it. */
+    private fun rustNames(
+        path: String,
+        crate: CargoWorkspace.Crate,
+    ): List<String> {
+        val file = File(root, path)
+        val module = (crate.moduleOf(file) ?: file.name.removeSuffix(".rs").let { if (it == "mod") file.parentFile.name else it }).substringAfterLast("::")
+        // The root of a crate lists its modules, so all of its names would stand for the whole crate.
+        val names = if (module.isEmpty() || file.name == "mod.rs") changedNames(listOf(path)) else publicRustNames(path)
+        return (listOf(module) + names).filter { it.length > 2 && it.matches(IDENTIFIER) }.distinct()
+    }
+
+    private fun publicRustNames(path: String): List<String> {
+        val lines = File(root, path).takeIf { it.isFile }?.readLines().orEmpty()
+        return SourceOutline.topLevelNames(path, lines.filter { it.startsWith("pub") || it.startsWith("macro_rules!") })
     }
 
     private fun pythonPlan(changed: List<String>): Plan? {
@@ -282,7 +383,8 @@ internal class AffectedTests(
         val manifest = nearest(script, "package.json") ?: return null
         val test = runCatching { JSONObject(manifest.readText()).optJSONObject("scripts")?.optString("test") }.getOrNull().orEmpty()
         if (test.isBlank() || test.contains("no test specified") || !File(manifest.parentFile, "node_modules").isDirectory) return null
-        return Plan("npm test --silent", listOf(Step("--prefix ${manifest.parentFile.relativeTo(root).path.ifEmpty { "." }}")))
+        // With CI set, no test runner stays open to watch the files.
+        return Plan("CI=1 npm test --silent", listOf(Step("--prefix ${manifest.parentFile.relativeTo(root).path.ifEmpty { "." }}")))
     }
 
     private fun nearest(
@@ -333,6 +435,9 @@ internal class AffectedTests(
         private const val MAX_TEST_CLASSES = 30
         private const val MAX_ANDROID_TEST_CLASSES = 8
         private const val MAX_MODULE_DEPTH = 4
+        private const val MAX_MANIFESTS = 4
+        private val CARGO_FILES = setOf(CargoWorkspace.MANIFEST, "Cargo.lock")
+        private val RUST_TEST = Regex("""#\[(?:\w+::)*test\b|#\[cfg\(test\)]""")
         private val ANDROID_SUITES = setOf("test", "testDebugUnitTest", "testReleaseUnitTest")
         private val TEXT_ONLY = setOf("md", "txt", "png", "jpg", "svg", "webp", "pdf", "yml", "yaml", "lock")
         private val NODE_FILES = setOf("ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte")
