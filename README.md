@@ -24,13 +24,13 @@ Tessera Spatial UI captures (390×844dp, anonymous demo data), rendered on the J
 
 <table>
   <tr>
-    <td align="center"><b>Chat · Wheel</b></td>
+    <td align="center"><b>Chat</b></td>
     <td align="center"><b>On-Device NPU</b></td>
     <td align="center"><b>Cockpit · FinOps</b></td>
     <td align="center"><b>Role Routing</b></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/chat_wheel.png" width="210" alt="Chat — autonomous wheel telemetry" /></td>
+    <td><img src="docs/screenshots/chat_wheel.png" width="210" alt="Chat — a question gets an answer, a task becomes a pull request" /></td>
     <td><img src="docs/screenshots/npu_core.png" width="210" alt="On-device NPU — EmbeddingGemma 2" /></td>
     <td><img src="docs/screenshots/cockpit.png" width="210" alt="Cockpit — FinOps telemetry" /></td>
     <td><img src="docs/screenshots/settings_routing.png" width="210" alt="Settings — role-based routing" /></td>
