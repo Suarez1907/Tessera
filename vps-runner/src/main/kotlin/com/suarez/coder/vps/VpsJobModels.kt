@@ -1,7 +1,6 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
-import com.suarez.coder.vps.core.Race
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.TaskComplexity
 import org.json.JSONArray
@@ -134,8 +133,6 @@ data class VpsJobSpec(
     val parallelSwarmEnabled: Boolean = false,
     /** Swarm alt-dal üst sınırı; her zaman `2..3` aralığına clamp'lenir. */
     val swarmMaxBranches: Int = DEFAULT_SWARM_MAX_BRANCHES,
-    /** Yarış: bu kadar işçi aynı işi ayrı kopyalarda yapar, ilk iyi sonuç kazanır. 0 ve 1 tek işçi demektir. */
-    val raceRunners: Int = 0,
     /**
      * Mutation Kill Score kapısı (Killer-2). `false` (varsayılan) → VPS runner ve app davranışı
      * %100 değişmez. `true` → teslimat öncesi diff-kapsamlı sentetik mutantlar koşulur.
@@ -370,7 +367,6 @@ data class VpsJobSpec(
                                 o.optBoolean("parallelSwarm", false) ||
                                 redLines.optBoolean("parallelSwarmEnabled", false)
                         ),
-                raceRunners = if (readOnly) 0 else o.optInt("raceRunners", 0).coerceIn(0, Race.MAX_RUNNERS),
                 swarmMaxBranches =
                     o
                         .optInt("swarmMaxBranches", DEFAULT_SWARM_MAX_BRANCHES)

@@ -245,27 +245,6 @@ internal class CoreSession private constructor(
     /** What the user said while the work was going on. */
     fun hear(message: UserMessage) = addUserMessage(CoreLoop.USER_MESSAGE_PREFIX + message.text, message.pictures)
 
-    /** The same conversation for another worker. What the two do from here on stays apart. */
-    fun copy(): CoreSession =
-        CoreSession(messages.toMutableList(), task, taskAt).also {
-            it.contextTokens = contextTokens
-            it.countedMessages = countedMessages
-        }
-
-    /** Leaves out what the model thought to itself; what it said and did stays. */
-    fun forgetThoughts() {
-        val said = HistoryCompactor.withoutReasoning(messages)
-        messages.clear()
-        messages += said
-    }
-
-    /** Makes a conversation whole again that was stopped in the middle of a turn. */
-    fun closeOpenCalls() {
-        val whole = withAnswers(messages, STOPPED)
-        messages.clear()
-        messages += whole
-    }
-
     /** Puts [words] in the place of every picture. False when there are none. */
     suspend fun replacePictures(words: suspend (UserMessage) -> String): Boolean {
         val pictured = messages.indices.filter { PictureParts.isPictured(messages[it]) }
@@ -284,24 +263,6 @@ internal class CoreSession private constructor(
         private const val MAX_SHOWN = 12
         private const val MAX_SHOWN_CHARS = 8_000_000L
         private const val SHOWN_BEFORE = "[No longer shown, to make room for newer ones. Open it again if you need it.]"
-
-        private const val STOPPED = "[harness] Stopped before this ran."
-
-        /** Every call needs an answer, or the provider refuses the conversation: [words] stand for the ones that never ran. */
-        fun withAnswers(
-            messages: List<JSONObject>,
-            words: String,
-        ): List<JSONObject> {
-            val answered = messages.mapNotNullTo(HashSet()) { it.optString("tool_call_id").ifEmpty { null } }
-            return messages.flatMap { message ->
-                val calls = message.optJSONArray("tool_calls") ?: return@flatMap listOf(message)
-                val open = (0 until calls.length()).map { calls.getJSONObject(it) }.filter { it.optString("id") !in answered }
-                listOf(message) +
-                    open.map {
-                        JSONObject().put("role", "tool").put("tool_call_id", it.optString("id")).put("name", it.optJSONObject("function")?.optString("name").orEmpty()).put("content", words)
-                    }
-            }
-        }
 
         /** Goes on with the [earlier] messages of a chat; [task] is what the user says now. */
         fun continuing(

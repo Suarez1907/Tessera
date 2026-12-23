@@ -89,12 +89,6 @@ internal class JobChange(
         if (files.isRebasing()) git(listOf("git", "rebase", "--abort"))
     }
 
-    /** Puts HEAD back to where the harness left it, whatever the worker did since. */
-    fun backToStart() {
-        leaveNothingHalfDone()
-        if (head.isNotEmpty()) git(listOf("git", "reset", "-q", head))
-    }
-
     /** True when the open pull request does not have all of the work yet. */
     fun isUndelivered(): Boolean = commit(TreeState.HEAD) != delivered || files.changedFiles().isNotEmpty()
 
