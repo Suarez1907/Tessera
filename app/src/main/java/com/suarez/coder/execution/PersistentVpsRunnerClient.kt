@@ -587,6 +587,34 @@ class PersistentVpsRunnerClient(
         return ToolResult(tool = endpoint, code = res.code, body = res.body)
     }
 
+    /**
+     * `POST {sandboxUrl}/v2/jobs/warm`: tells the runner that a message about [repo] is being written. True when a runner that
+     * knows this took it, which also means that it is there.
+     */
+    suspend fun warmUp(
+        repo: String,
+        baseBranch: String,
+    ): Boolean {
+        if (cleanBaseUrl.isBlank()) return false
+        val body = JSONObject().put("repo", repo).put("baseBranch", baseBranch)
+        val req =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl/v2/jobs/warm")
+                .header("Accept", "application/json")
+                .withAuth()
+                .post(body.toString().toRequestBody(JSON_MEDIA))
+                .build()
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        return withContext(Dispatchers.IO) { runCatching { Http.execute(req, client).code in 200..299 }.getOrDefault(false) }
+    }
+
     /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */
     suspend fun createJob(req: CreateJobRequest): CreatedJob = postJob("/v2/jobs", req)
 

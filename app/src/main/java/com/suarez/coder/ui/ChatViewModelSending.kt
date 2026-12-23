@@ -209,7 +209,7 @@ private fun ChatViewModel.isReadingDocument(): Boolean {
  * Whether the chat is a conversation on the runner. The runner shows a picture to the model that works, and when that one is
  * blind, another model tells it what is there.
  */
-private fun ChatViewModel.talksOnRunner(): Boolean =
+internal fun ChatViewModel.talksOnRunner(): Boolean =
     settings.sandboxUrl.isNotBlank() && runBackendFor(settings.executionMode, settings.npuGuidedVpsExecution, override = null) != RunBackend.PHONE
 
 /**
@@ -753,6 +753,12 @@ internal fun ChatViewModel.updateEffectiveModeUi(
     }
 }
 
+/** The repository that a job of this chat works on. */
+internal fun ChatViewModel.runnerRepo(
+    a: Agent,
+    target: ChatSessionTarget,
+): String = a.tools.normalizeRepo(target.repo).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+
 /**
  * Uses the configured ref when it is a real branch name. A blank ref asks GitHub for
  * `default_branch` instead of assuming `main` (repos whose default is `develop` or `trunk`).
@@ -764,7 +770,9 @@ internal suspend fun ChatViewModel.resolveVpsBaseBranch(
 ): String {
     VpsBaseBranchResolver.configured(branch, "")?.let { return it }
     if (repo.isBlank() || settings.githubToken.isBlank()) return "main"
-    val remote = runCatchingCancellable { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
+    val known = runnerReadiness.defaultBranches[repo]
+    val remote = known ?: runCatchingCancellable { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
+    if (!remote.isNullOrBlank()) runnerReadiness.defaultBranches[repo] = remote
     return VpsBaseBranchResolver.resolve(branch, "", remote)
 }
 
@@ -803,13 +811,17 @@ private suspend fun ChatViewModel.runVpsPersistent(
     val promptText = lastRequestIn(work)?.text.orEmpty()
     val prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText }
     val resolution =
-        withContext(Dispatchers.IO) {
-            ExecutionModeResolver.resolve(
-                requested = settings.executionMode,
-                sandboxUrl = settings.sandboxUrl,
-                sandboxWakeUrl = settings.sandboxWakeUrl,
-                hotBackend = a.tools.hotBackend(),
-            )
+        if (runnerReadiness.isThere(runnerAddress)) {
+            ExecutionModeResolver.reached(settings.executionMode, runnerAddress)
+        } else {
+            withContext(Dispatchers.IO) {
+                ExecutionModeResolver.resolve(
+                    requested = settings.executionMode,
+                    sandboxUrl = settings.sandboxUrl,
+                    sandboxWakeUrl = settings.sandboxWakeUrl,
+                    hotBackend = a.tools.hotBackend(),
+                )
+            }
         }
     val banner =
         listOfNotNull(resolution.urlUpdateNotice, resolution.notice)
@@ -835,11 +847,7 @@ private suspend fun ChatViewModel.runVpsPersistent(
     if (targetUrl.isNotBlank() && targetUrl != settings.sandboxUrl.trim().trimEnd('/')) {
         settings.sandboxUrl = targetUrl
     }
-    val repo =
-        a.tools
-            .normalizeRepo(
-                target.repo,
-            ).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+    val repo = runnerRepo(a, target)
     val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
     a.wheelController.selectGear(
         com.suarez.coder.wheel.WheelGearAndThinkingController.GearSelectionInput(
@@ -954,9 +962,9 @@ private suspend fun ChatViewModel.runNpuGuidedHybridVps(
     val lastUser = lastRequestIn(work)
     val promptText = lastUser?.text.orEmpty()
     val prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText }
-    val targetUrl = settings.sandboxUrl.trim().trimEnd('/')
+    val targetUrl = runnerAddress
     val vpsHealthy =
-        targetUrl.isNotBlank() &&
+        runnerReadiness.isThere(targetUrl) || targetUrl.isNotBlank() &&
             withContext(Dispatchers.IO) {
                 runCatching {
                     a.tools
@@ -974,11 +982,7 @@ private suspend fun ChatViewModel.runNpuGuidedHybridVps(
     val npuMark = work.size
     a.npuImpact.beginRun()
     try {
-        val repo =
-            a.tools
-                .normalizeRepo(
-                    target.repo,
-                ).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+        val repo = runnerRepo(a, target)
         // Asked at once. The hints only save the worker a search, so nobody waits for a model that is still loading.
         val search = viewModelScope.async(Dispatchers.IO) { buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty()) }
         val (baseBranch, hints) =

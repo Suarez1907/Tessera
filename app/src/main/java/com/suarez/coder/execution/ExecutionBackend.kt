@@ -72,6 +72,12 @@ object ExecutionModeResolver {
     const val BOOT_GRACE_MS = 90_000L
     const val BOOT_POLL_MS = 5_000L
 
+    /** The answer of [resolve] for a runner that was heard at [url] a moment ago. */
+    fun reached(
+        requested: ExecutionMode,
+        url: String,
+    ) = ExecutionModeResolution(requested = requested, effective = requested, resolvedSandboxUrl = url)
+
     fun stepDown(mode: ExecutionMode): ExecutionMode? = when (mode) {
         ExecutionMode.VPS_PERSISTENT -> ExecutionMode.HYBRID_PHONE_VPS
         ExecutionMode.HYBRID_PHONE_VPS -> ExecutionMode.ZERO_VPS_ACTIONS

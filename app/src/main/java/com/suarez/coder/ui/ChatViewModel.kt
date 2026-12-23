@@ -143,6 +143,7 @@ class ChatViewModel(
     internal val prefetcher =
         com.suarez.coder.prefetch
             .SpeculativePrefetcher()
+    internal val runnerReadiness = RunnerReadiness()
     val sharedTaskBoard =
         com.suarez.coder.bots.SharedFileStores
             .get(File(app.filesDir, "bots/taskboard.json")) {

@@ -677,6 +677,21 @@ class VpsWheelJobRunner(
 
     private val activeJobCount = AtomicInteger(0)
 
+    /** Where the last job's model was asked. */
+    @Volatile private var lastModelAddress: okhttp3.HttpUrl? = null
+
+    override fun warmUp(
+        repo: String,
+        baseBranch: String,
+        githubToken: String,
+    ) {
+        // Whatever the server says to this, the connection is open afterwards and the next call goes over it.
+        lastModelAddress?.resolve("/")?.let { address ->
+            runCatching { Http.streamClient(WARM_UP_TIMEOUT_MS, base = httpClient).newCall(Request.Builder().url(address).head().build()).execute().close() }
+        }
+        VpsLocalTools(File(workspacesRoot, "warm-up"), githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider).warmUp(repo, baseBranch, githubToken)
+    }
+
     override suspend fun run(ctx: VpsJobContext) {
         activeJobCount.incrementAndGet()
         try {
@@ -7878,6 +7893,7 @@ class VpsWheelJobRunner(
                             ) { _, freshSocket, heartbeat ->
                                 val client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient)
                                 live?.begin()
+                                lastModelAddress = currentRequest.url
                                 val format =
                                     when {
                                         ClaudeMessagesClient.serves(activeBinding.baseUrl, activeBinding.model) -> ClaudeMessagesClient.streamOf(body)
@@ -9624,6 +9640,7 @@ class VpsWheelJobRunner(
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
         /** SSE keepalive cadence while a non-streaming LLM call is in flight. */
+        private const val WARM_UP_TIMEOUT_MS = 10_000L
         const val LLM_HEARTBEAT_INTERVAL_MS = 20_000L
         const val CRITIC_REVIEW_TIMEOUT_MS = 180_000L
 

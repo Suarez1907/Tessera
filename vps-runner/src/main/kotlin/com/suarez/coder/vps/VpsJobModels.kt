@@ -621,4 +621,11 @@ data class VpsJobSpec(
 /** Sunucunun iş başına çağırdığı motor sözleşmesi (testlerde sahte motor takılabilir). */
 interface VpsJobEngine {
     suspend fun run(ctx: VpsJobContext)
+
+    /** The user is typing: does now what the next job of [repo] would wait for. */
+    fun warmUp(
+        repo: String,
+        baseBranch: String,
+        githubToken: String,
+    ) = Unit
 }

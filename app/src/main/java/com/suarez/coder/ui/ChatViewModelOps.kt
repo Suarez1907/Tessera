@@ -575,9 +575,16 @@ internal fun ChatViewModel.isPowerSaveMode(): Boolean =
         pm?.isPowerSaveMode == true
     }.getOrDefault(false)
 
-/** Debounced, free countTokens preview of what the next request would cost. */
+/** Gets ready for the message that is being written. On the phone that includes a free, debounced preview of what it would cost. */
 fun ChatViewModel.onInputChanged(text: String) {
     previewJob?.cancel()
+    if (talksOnRunner()) {
+        // The worker there finds its files itself, and only the runner knows how long the conversation is.
+        preview = null
+        prefetcher.clear()
+        if (settings.speculativePrefetchEnabled && text.isNotBlank() && !running) getRunnerReady()
+        return
+    }
     if (text.isBlank() || running) {
         preview = null
         prefetcher.clear()

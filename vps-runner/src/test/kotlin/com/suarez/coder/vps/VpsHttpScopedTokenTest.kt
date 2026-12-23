@@ -33,6 +33,7 @@ class VpsHttpScopedTokenTest {
             requestedPort = 0,
             host = "127.0.0.1",
             token = adminToken,
+            toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-tools-").toFile(),
             readToken = readToken,
             jobsToken = jobsToken,
             engine =
@@ -142,6 +143,7 @@ class VpsHttpScopedTokenTest {
                 requestedPort = 0,
                 host = "127.0.0.1",
                 token = adminToken,
+                toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-tools-").toFile(),
                 engine = object : VpsJobEngine { override suspend fun run(ctx: VpsJobContext) {} },
                 keepAliveMs = 100L,
             ).also {

@@ -34,6 +34,12 @@ abstract class VpsChatTestBase {
         /** What the next requests to take the code back are answered with instead of a job. */
         val refusals = CopyOnWriteArrayList<Pair<Int, String>>()
         val stopped = CopyOnWriteArrayList<String>()
+
+        /** What the runner was told while the user typed, or null for one that does not know about it yet. */
+        @Volatile var warmed: CopyOnWriteArrayList<JSONObject>? = CopyOnWriteArrayList()
+
+        /** How often the app asked whether the runner is there. */
+        val healthChecks = AtomicInteger()
         val heard = CopyOnWriteArrayList<String>()
 
         /** How many pictures came with each of [heard]. */
@@ -56,7 +62,11 @@ abstract class VpsChatTestBase {
         override fun dispatch(request: RecordedRequest): MockResponse {
             val path = request.path.orEmpty()
             return when {
-                path == "/health" -> MockResponse().setBody("""{"ok":true,"persistent_runner":true}""")
+                path == "/v2/jobs/warm" && warmed != null -> {
+                    warmed!! += JSONObject(request.body.readUtf8())
+                    MockResponse().setResponseCode(202).setBody("""{"ok":true}""")
+                }
+                path == "/health" -> MockResponse().also { healthChecks.incrementAndGet() }.setBody("""{"ok":true,"persistent_runner":true}""")
                 path == "/v2/jobs" && request.method == "POST" -> {
                     waitFor { accepting }
                     created += JSONObject(request.body.readUtf8())

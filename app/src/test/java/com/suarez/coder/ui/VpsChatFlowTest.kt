@@ -60,6 +60,48 @@ class VpsChatFlowTest : VpsChatTestBase() {
     }
 
     @Test
+    fun theRunnerGetsReadyWhileTheUserTypes() {
+        runner.script += listOf(answered("Merhaba."))
+        listOf("depo", "depoda ne", "depoda ne var?").forEach(vm::onInputChanged)
+        pump { runner.warmed!!.size == 1 && vm.runnerReadiness.isThere(vm.runnerAddress) }
+        val told = runner.warmed!!.single()
+        assertEquals("o/r main", "${told.getString("repo")} ${told.getString("baseBranch")}")
+        assertNull("what the phone would send tells nothing about the runner", vm.preview)
+
+        val before = runner.healthChecks.get()
+        vm.send("depoda ne var?")
+        pump { !vm.running && said().size == 2 }
+        assertEquals("nobody asks again whether the runner is there", before, runner.healthChecks.get())
+    }
+
+    @Test
+    fun aRunnerThatCannotGetReadyIsAskedAsBefore() {
+        runner.warmed = null
+        runner.script += listOf(answered("Merhaba."))
+        vm.onInputChanged("depoda ne var?")
+        vm.send("depoda ne var?")
+        pump { !vm.running && said().size == 2 }
+        assertTrue(runner.healthChecks.get() > 0)
+        assertFalse(vm.runnerReadiness.isThere(vm.runnerAddress))
+    }
+
+    @Test
+    fun readinessIsOnlyBelievedForAMoment() {
+        var now = 0L
+        val readiness = RunnerReadiness { now }
+        assertTrue(readiness.shouldAsk("a"))
+        assertFalse("one question for a stretch of typing", readiness.shouldAsk("a"))
+        readiness.answered("a")
+        assertTrue(readiness.isThere("a"))
+        assertFalse(readiness.isThere("b"))
+        now += 60_000
+        assertFalse(readiness.isThere("a"))
+        assertTrue(readiness.shouldAsk("b"))
+        readiness.answered("a")
+        assertFalse("an answer of the old address says nothing about the new one", readiness.isThere("b"))
+    }
+
+    @Test
     fun theChatKeepsWhatTheAgentSaw() {
         val seen = result(1, "view_page", "index.html").also { it.second.put("picture", 1) }
         val lost = result(2, "view_page", "index.html").also { it.second.put("picture", 2) }
