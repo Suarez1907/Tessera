@@ -425,6 +425,42 @@ internal class BatchLayer(
     }
 }
 
+/**
+ * Reminds the worker of the user's language when a line between its calls is English and [task] is not. The rule stands in
+ * the system message, but now and then a model starts in English and then keeps to its own lines.
+ */
+internal class LanguageLayer(
+    task: String,
+) : CoreLayer {
+    override val id = "language"
+    override val cost = LayerCost.FREE
+    private var left = if (isEnglish(task)) 0 else MAX_NOTES
+
+    override suspend fun afterTurn(session: CoreSession): String {
+        if (left == 0) return ""
+        val said = session.messages.lastOrNull { it.optString("role") == "assistant" }?.opt("content") as? String ?: return ""
+        if (!isEnglish(said)) return ""
+        left--
+        return "What you just wrote is English. The user reads every line of yours, so write in the language of their message from now on, the finish summary too."
+    }
+
+    companion object {
+        private const val MAX_NOTES = 2
+        private const val MIN_WORDS = 3
+        private const val ONE_IN = 6
+        private val CODE = Regex("```.*?(```|$)|`[^`]*`|\\S*[/_.]\\S+", RegexOption.DOT_MATCHES_ALL)
+        private val WORD = Regex("[\\p{L}']+")
+        private val COMMON = "a all and are at be but can for from have i i'll i'm in is it let let's me my need no not now of on or so that the then there this to we will with you".split(" ").toSet()
+
+        /** By the small words, which names and commands do not have. */
+        fun isEnglish(text: String): Boolean {
+            val words = WORD.findAll(CODE.replace(text, " ")).map { it.value.lowercase() }.toList()
+            val small = words.count { it in COMMON }
+            return small >= MIN_WORDS && small * ONE_IN >= words.size
+        }
+    }
+}
+
 /** Speaks up when edit after edit leaves the same failure standing. It never stops the job. */
 internal class StuckLayer : CoreLayer {
     override val id = "stuck"

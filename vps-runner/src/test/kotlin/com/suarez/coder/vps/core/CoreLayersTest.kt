@@ -426,6 +426,28 @@ class CoreLayersTest {
         }
 
     @Test
+    fun aLineInEnglishIsAnsweredWithTheUsersLanguage() =
+        runBlocking {
+            val session = repo.session()
+
+            suspend fun note(
+                layer: LanguageLayer,
+                said: String,
+            ): Boolean {
+                session.messages += JSONObject().put("role", "assistant").put("content", said)
+                session.messages += JSONObject().put("role", "tool").put("content", "This is the output of a tool and it is in English.")
+                return layer.afterTurn(session).isNotEmpty()
+            }
+            val turkish = LanguageLayer("Sepete indirim kuponu ekle, `the total of all` metni kalsın.")
+            assertFalse(note(turkish, "Testleri çalıştırayım: `let me run all of the tests` için cargo test -q"))
+            assertFalse("nothing said", note(turkish, ""))
+            assertTrue(note(turkish, "I'll start by exploring the repository structure to understand the codebase."))
+            assertTrue(note(turkish, "Let me verify the resulting file structure and update the other places that construct `Sepet`."))
+            assertFalse("it does not nag", note(turkish, "Now let me run the full test suite."))
+            assertFalse(note(LanguageLayer("Add a coupon to the cart and write the tests for it."), "Let me look at the cart and the tests."))
+        }
+
+    @Test
     fun batchAsksForAllKnownEditsInOneReply() =
         runBlocking {
             val layer = BatchLayer()

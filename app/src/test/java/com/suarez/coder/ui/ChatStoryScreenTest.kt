@@ -280,10 +280,20 @@ class ChatStoryScreenTest {
     }
 
     @Test
+    fun theWeakSpotOfAGoodDeliveryIsLookedForWithOneTap() {
+        open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery))
+        compose.onAllNodesWithTag("delivery_wish").assertCountEquals(0)
+        compose.onNodeWithTag("delivery_weak_spot").performClick()
+        settle { said().size == 2 }
+        assertTrue(said().last().contains("test yaz ve çalıştır"))
+    }
+
+    @Test
     fun redChecksAreHandedToTheAgentWithOneTap() {
         outside.checks = """[{"name":"test-app","status":"completed","conclusion":"failure"}]"""
         open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery.copy(ci = "PENDING")))
         settle { shows("CI geçmedi") }
+        compose.onAllNodesWithTag("delivery_weak_spot").assertCountEquals(0)
         compose.onNodeWithText("Hatayı düzelt").performClick()
         settle { said().size == 2 }
         assertEquals("CI neden geçmedi? Düzelt.", said().last())

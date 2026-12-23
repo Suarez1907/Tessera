@@ -60,6 +60,7 @@ internal class CoreHarness(
             if (!setup.readOnly) add(ArchitectLayer(host, toolbox, setup.limits, ::diffOf, isQuestion = setup.talk && setup.task.trimEnd().endsWith("?")))
             if (!setup.readOnly) add(StartLayer(setup.contract, worktreeRoot, setup.talk))
             add(BatchLayer(setup.readOnly))
+            if (setup.talk) add(LanguageLayer(setup.task))
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
             add(SuiteLayer(setup.task, toolbox, affected, host))

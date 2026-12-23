@@ -99,6 +99,11 @@ private fun nextWish(delivery: Delivery): Pair<String, String>? =
         else -> null
     }
 
+internal const val FIND_WEAK_SPOT = "Açığını bul"
+
+/** Asks for a test instead of an opinion: a model that only judges its own work finds it good, a test that fails does not. */
+internal const val WEAK_SPOT_WISH = "Bu değişiklikte hatanın en olası olduğu yer neresi? Oraya hatayı ortaya çıkaracak bir test yaz ve çalıştır. Test bir hata bulursa düzelt."
+
 /**
  * What a job delivered: the pull request with the state of its checks, the changed files and what was tested. Everything
  * that the user would open GitHub for starts here. Only the newest delivery of a pull request has the buttons.
@@ -200,6 +205,11 @@ internal fun DeliveryCard(
                     if (wish != null && onSay != null) {
                         Button(onClick = { onSay(wish.second) }, contentPadding = BUTTON, modifier = Modifier.testTag("delivery_wish")) {
                             Text(wish.first, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    if (wish == null && delivery.isOpen && onSay != null) {
+                        OutlinedButton(onClick = { onSay(WEAK_SPOT_WISH) }, contentPadding = BUTTON, modifier = Modifier.testTag("delivery_weak_spot")) {
+                            Text(FIND_WEAK_SPOT, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                     if (delivery.prUrl.isNotEmpty()) {
