@@ -270,6 +270,20 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aPauseIsAsLongAsTheProviderForgets() {
+        fun minutes(
+            provider: String,
+            model: String,
+            url: String = "",
+        ) = CoreLimits.cacheLifetimeMsOf(VpsModelBinding("worker", provider, model, url)) / 60_000
+        for (ergo in listOf("us.amazon.ergo-1.0", "global.amazon.ergo-1.0")) assertEquals(ergo, 30L, minutes("aws_bedrock", ergo))
+        assertEquals("Nova has the usual five", 5L, minutes("aws_bedrock", "us.amazon.nova-2-lite-v1:0"))
+        assertEquals(5L, minutes("anthropic", "claude-opus-5-6"))
+        assertEquals("only Bedrock's own calls carry the mark", 5L, minutes("openrouter", "us.amazon.ergo-1.0", "https://openrouter.ai/api/v1"))
+        assertEquals(360L, minutes("deepseek", "deepseek-flash", "https://api.deepseek.com/v1"))
+    }
+
+    @Test
     fun aLayerCanRunAnotherCommandAndSaysSo() {
         val layer =
             object : CoreLayer {

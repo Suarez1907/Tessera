@@ -41,8 +41,13 @@ class OpenAiStreamAccumulator {
     /** True when the server has said nothing yet that makes up an answer: no text, no call, no end mark and no bill. */
     val isUnanswered: Boolean get() = finishReason == null && usage == null && content.isBlank() && calls.isEmpty()
 
+    /** True when [cutOff] ended the answer, and not the server. */
+    var isCutOff: Boolean = false
+        private set
+
     /** Ends the answer here, as the server's output limit would. The server's own token count is lost with the rest of the stream. */
     fun cutOff() {
+        isCutOff = true
         finishReason = "length"
         if (usage == null) usage = JSONObject().put("completion_tokens", (content.length + thoughts.length) / CHARS_PER_TOKEN)
     }

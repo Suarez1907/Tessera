@@ -236,11 +236,11 @@ class BedrockConverseClientTest {
     @Test
     fun converseUrlDropsOpenAiSuffixAndEncodesModelId() {
         assertEquals(
-            "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.amazon.ergo-1.0/converse",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.amazon.ergo-1.0/converse-stream",
             BedrockConverseClient.converseUrl(runtimeBase, ergo),
         )
         assertEquals(
-            "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.amazon.nova-2-lite-v1%3A0/converse",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.amazon.nova-2-lite-v1%3A0/converse-stream",
             BedrockConverseClient.converseUrl(runtimeBase + "/", nova),
         )
     }

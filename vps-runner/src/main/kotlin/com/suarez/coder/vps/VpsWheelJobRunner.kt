@@ -122,6 +122,7 @@ import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
 import com.suarez.coder.vps.llm.BedrockConverseClient
 import com.suarez.coder.vps.llm.ClaudeMessagesClient
+import com.suarez.coder.vps.llm.ConverseStream
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
@@ -7877,9 +7878,14 @@ class VpsWheelJobRunner(
                             ) { _, freshSocket, heartbeat ->
                                 val client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient)
                                 live?.begin()
-                                val claude = ClaudeMessagesClient.serves(activeBinding.baseUrl, activeBinding.model)
-                                if (claude || body.optBoolean("stream")) {
-                                    val format = if (claude) ClaudeMessagesClient.streamOf(body) else StreamFormat.ChatCompletions
+                                val format =
+                                    when {
+                                        ClaudeMessagesClient.serves(activeBinding.baseUrl, activeBinding.model) -> ClaudeMessagesClient.streamOf(body)
+                                        BedrockConverseClient.isConverseBinding(activeBinding.provider, activeBinding.model, activeBinding.baseUrl) -> ConverseStream()
+                                        body.optBoolean("stream") -> StreamFormat.ChatCompletions
+                                        else -> null
+                                    }
+                                if (format != null) {
                                     OpenAiSseReader.read(currentRequest, client, streamLimits, { live?.update(it) }, format, heartbeat)
                                 } else {
                                     Http.executeWithRetry(
@@ -7946,6 +7952,12 @@ class VpsWheelJobRunner(
                             throw io
                         }
 
+                    if (BedrockConverseClient.isStreamRefused(res.code, res.body) && !streamFallbackTried) {
+                        streamFallbackTried = true
+                        url = BedrockConverseClient.wholeAnswerUrl(activeBinding.baseUrl, activeBinding.model)
+                        currentRequest = buildRequest(body)
+                        continue
+                    }
                     if (res.code == 400) {
                         if (body.optBoolean("stream") && !streamFallbackTried && STREAM_PARAM_REJECTED.containsMatchIn(res.body)) {
                             streamFallbackTried = true

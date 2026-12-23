@@ -4,6 +4,7 @@ import com.suarez.coder.cost.Pricing
 import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.vps.FreeTierEndpointResolver
 import com.suarez.coder.vps.VpsModelBinding
+import com.suarez.coder.vps.llm.BedrockConverseClient
 import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.PictureParts
@@ -94,8 +95,9 @@ internal data class CoreLimits(
         /** AMD Token Lab takes a fiftieth of the input price for a cached token. The price table has its models as free. */
         private const val AMD_CACHED_SHARE = 0.02
 
-        /** Most providers keep it in memory for some minutes; DeepSeek keeps it on disk for hours. */
+        /** Most providers keep it in memory for some minutes, Bedrock keeps Ergo's for half an hour, and DeepSeek keeps it on disk for hours. */
         private const val CACHE_LIFETIME_MS = 5L * 60 * 1000
+        private const val ERGO_CACHE_LIFETIME_MS = 30L * 60 * 1000
         private const val DISK_CACHE_LIFETIME_MS = 6L * 60 * 60 * 1000
 
         /** What [worker]'s endpoint charges for a cached token, as a share of the price of a new one. */
@@ -106,7 +108,12 @@ internal data class CoreLimits(
         }
 
         /** How long [worker]'s provider goes on reading a conversation from its cache after the last call. */
-        fun cacheLifetimeMsOf(worker: VpsModelBinding): Long = if ("api.deepseek.com" in worker.baseUrl) DISK_CACHE_LIFETIME_MS else CACHE_LIFETIME_MS
+        fun cacheLifetimeMsOf(worker: VpsModelBinding): Long =
+            when {
+                "api.deepseek.com" in worker.baseUrl -> DISK_CACHE_LIFETIME_MS
+                "ergo" in worker.model.lowercase() && BedrockConverseClient.isConverseBinding(worker.provider, worker.model, worker.baseUrl) -> ERGO_CACHE_LIFETIME_MS
+                else -> CACHE_LIFETIME_MS
+            }
 
         /** The compaction threshold for [worker]. */
         fun compactAtTokensOf(worker: VpsModelBinding): Long =

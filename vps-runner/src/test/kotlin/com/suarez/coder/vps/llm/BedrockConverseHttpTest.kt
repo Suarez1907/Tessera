@@ -74,7 +74,7 @@ class BedrockConverseHttpTest {
         val recorded = server.takeRequest()
         assertTrue(
             "path was ${recorded.path}",
-            recorded.path!!.endsWith("/model/us.amazon.nova-2-lite-v1%3A0/converse"),
+            recorded.path!!.endsWith("/model/us.amazon.nova-2-lite-v1%3A0/converse-stream"),
         )
         assertEquals("Bearer test-key", recorded.getHeader("Authorization"))
 
