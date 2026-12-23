@@ -47,7 +47,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: ./gradlew :macrobenchmark:connectedBenchmarkAndroidTest --no-daemon
+          script: ./gradlew :macrobenchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.suarez.coder.macrobenchmark.StartupBenchmark --no-daemon
 
       - name: Özet
         if: always()

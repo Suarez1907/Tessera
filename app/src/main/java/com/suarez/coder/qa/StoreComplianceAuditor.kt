@@ -158,7 +158,7 @@ object StoreComplianceAuditor {
         var anrRisks = 0
         var emptyDesc = 0
         for ((path, text) in ktFiles) {
-            if (text.contains("TrustAllCerts") || text.contains("AllowAllHostnameVerifier") || Regex("""checkServerTrusted\s*\([^)]*\)\s*\{\s*}""").containsMatchIn(text)) {
+            if (text.contains("TrustAllCerts") || text.contains("AllowAllHostnameVerifier") || Regex("""checkServerTrusted\s*\([^)]*\)\s*\{\s*\}""").containsMatchIn(text)) {
                 val line = lineOf(text, maxOf(0, text.indexOf("checkServerTrusted")))
                 out += Finding(Severity.BLOCKER, "Security", "ssl-trust-all", path, line, "TLS sertifika doğrulamasını devre dışı bırakan kod tespit edildi (kesin mağaza reddi).", "Standart platform TrustManager doğrulamasını kullanın.")
             }

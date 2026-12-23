@@ -203,6 +203,58 @@ jobs:
         if: failure()
         run: python3 .github/scripts/failed_tests.py app/build/test-results >> "$GITHUB_STEP_SUMMARY"
 
+  # The tests of test-app draw the screens with Java's own classes. Here the shrunk release code runs on a real Android and
+  # every page and tab is opened once, so that a screen that stops the app is found before a phone has it.
+  test-device:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.app == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.build_config == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build the app and the device test
+        run: ./gradlew :app:assembleBenchmark :macrobenchmark:assembleBenchmark --build-cache --no-daemon
+
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Open every screen
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: ./gradlew :macrobenchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.suarez.coder.macrobenchmark.EveryScreenOpensTest --build-cache --no-daemon
+
+      - name: Upload device test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-device
+          retention-days: 7
+          path: |
+            macrobenchmark/build/reports/androidTests/
+            macrobenchmark/build/outputs/androidTest-results/
+
+      - name: Failed device tests
+        if: failure()
+        run: python3 .github/scripts/failed_tests.py macrobenchmark/build/outputs/androidTest-results >> "$GITHUB_STEP_SUMMARY"
+
   build-apk:
     # A release APK is only built from code whose tests passed (or were not affected by the change).
     needs: [changes, test-jvm, test-app]
@@ -276,10 +328,10 @@ jobs:
   # GitHub's release API occasionally returns 500 (service outages); the APK is already
   # uploaded as an artifact, so a release hiccup must not fail the whole build.
   publish-release:
-    needs: [test-jvm, test-app, build-apk]
+    needs: [test-jvm, test-app, test-device, build-apk]
     permissions:
       contents: write
-    if: ${{ always() && (needs.test-jvm.result == 'success' || needs.test-jvm.result == 'skipped') && (needs.test-app.result == 'success' || needs.test-app.result == 'skipped') && needs.build-apk.result == 'success' && (github.ref == 'refs/heads/main' || inputs.publish == 'true') }}
+    if: ${{ always() && (needs.test-jvm.result == 'success' || needs.test-jvm.result == 'skipped') && (needs.test-app.result == 'success' || needs.test-app.result == 'skipped') && (needs.test-device.result == 'success' || needs.test-device.result == 'skipped') && needs.build-apk.result == 'success' && (github.ref == 'refs/heads/main' || inputs.publish == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -301,7 +353,7 @@ jobs:
           files: Tessera-${{ github.run_number }}.apk
 
   build:
-    needs: [changes, test-jvm, test-app, build-apk]
+    needs: [changes, test-jvm, test-app, test-device, build-apk]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -312,15 +364,16 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           TEST_JVM_RESULT: ${{ needs.test-jvm.result }}
           TEST_APP_RESULT: ${{ needs.test-app.result }}
+          TEST_DEVICE_RESULT: ${{ needs.test-device.result }}
           BUILD_APK_RESULT: ${{ needs.build-apk.result }}
         run: |
           set -euo pipefail
-          echo "changes=$CHANGES_RESULT test-jvm=$TEST_JVM_RESULT test-app=$TEST_APP_RESULT build-apk=$BUILD_APK_RESULT"
+          echo "changes=$CHANGES_RESULT test-jvm=$TEST_JVM_RESULT test-app=$TEST_APP_RESULT test-device=$TEST_DEVICE_RESULT build-apk=$BUILD_APK_RESULT"
           if [[ "$CHANGES_RESULT" != "success" ]]; then
             echo "changes job failed ($CHANGES_RESULT)" >&2
             exit 1
           fi
-          for pair in "test-jvm:$TEST_JVM_RESULT" "test-app:$TEST_APP_RESULT" "build-apk:$BUILD_APK_RESULT"; do
+          for pair in "test-jvm:$TEST_JVM_RESULT" "test-app:$TEST_APP_RESULT" "test-device:$TEST_DEVICE_RESULT" "build-apk:$BUILD_APK_RESULT"; do
             name=${pair%%:*}
             res=${pair#*:}
             case "$res" in
