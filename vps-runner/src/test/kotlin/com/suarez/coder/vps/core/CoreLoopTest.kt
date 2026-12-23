@@ -29,6 +29,9 @@ internal class ScriptedHost(
     val questions = ArrayList<String>()
     override var architect: String? = null
 
+    /** So many pictures it still keeps for clients. */
+    var keeps = 0
+
     override suspend fun callWorker(
         messages: List<JSONObject>,
         tools: JSONArray,
@@ -36,6 +39,8 @@ internal class ScriptedHost(
         requests += messages.map { it.toString() }
         return replies.getOrElse(requests.size - 1) { error("no reply left for call ${requests.size}") }()
     }
+
+    override fun keepPicture(picture: Picture): Int? = if (keeps > 0) keeps-- else null
 
     override suspend fun ask(
         purpose: String,
@@ -578,8 +583,11 @@ class CoreLoopTest {
             File(repo.root, "a.png").writeBytes(pictureOf(4, 4))
             File(repo.root, "b.png").writeBytes(pictureOf(8, 4))
             val host = ScriptedHost(reply(call("read_file", "path" to "a.png"), call("read_file", "path" to "b.png")), reply(call("finish", "summary" to "ok")))
+            host.keeps = 1
             loop(host).run(repo.session())
 
+            val steps = host.events.filter { it.first == "tool_result" }.map { it.second }
+            assertEquals("clients can ask for what was kept", listOf(1, 0, 0), steps.map { it.optInt("picture") })
             val sent = host.requests[1].map { JSONObject(it) }
             assertEquals(listOf("system", "user", "assistant", "tool", "tool", "user"), sent.map { it.getString("role") })
             val parts = sent.last().getJSONArray("content")

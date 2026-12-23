@@ -193,7 +193,7 @@ internal class CoreLoop(
                         if (swap == null) outcome.text else "${outcome.text}\n[harness] ${swap.note}"
                     }
                 }
-            emitToolResult(session, call, text, outcome?.changes.orEmpty(), startedNs)
+            emitToolResult(session, call, text, outcome, startedNs)
             seen += CoreToolResult(call, text)
             outcome?.picture?.let { pictures[toolbox.targetOf(call)] = it }
             results +=
@@ -394,9 +394,10 @@ internal class CoreLoop(
         session: CoreSession,
         call: CoreToolCall,
         text: String,
-        changes: List<UnifiedDiff.Change>,
+        outcome: CoreToolbox.ToolResult?,
         startedNs: Long,
     ) {
+        val changes = outcome?.changes.orEmpty()
         val payload =
             JSONObject()
                 .put("turn", session.turns)
@@ -417,6 +418,7 @@ internal class CoreLoop(
                 .put("added", changes.sumOf { it.added })
                 .put("removed", changes.sumOf { it.removed })
         }
+        outcome?.picture?.let(host::keepPicture)?.let { payload.put("picture", it) }
         host.emit("tool_result", payload)
     }
 

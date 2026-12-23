@@ -122,6 +122,7 @@ import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
+import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.PictureParts
 import com.suarez.coder.vps.llm.ReasoningField
 import com.suarez.coder.vps.llm.StreamFormat
@@ -5356,6 +5357,8 @@ class VpsWheelJobRunner(
             override suspend fun forWorker(message: UserMessage): UserMessage = forWorker(message, worker)
 
             override suspend fun inWords(message: UserMessage): String = inWords(message, worker)
+
+            override fun keepPicture(picture: Picture): Int? = ctx.keepPicture(picture)
 
             override fun spentUsd(): Double =
                 if (isZeroMarginalCostEndpoint(worker.baseUrl, worker.model, worker.provider)) 0.0 else telemetry.estimatedUsd

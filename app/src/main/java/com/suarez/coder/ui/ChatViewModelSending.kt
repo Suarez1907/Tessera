@@ -1428,7 +1428,7 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                 val text = evt.message
                 val incomingStep = extractVpsEventStep(evt)
                 val now = clockMs()
-                if (chat.transcript.take(kind, evt.json)) {
+                if (chat.transcript.take(kind, evt.json, jobId)) {
                     live.clear(agentUi)
                     currentStatus = ""
                     agentUi.status(null)

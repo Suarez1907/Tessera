@@ -171,6 +171,9 @@ internal interface CoreHost {
     /** What the pictures of [message] show, for a worker that turned out not to see them. */
     suspend fun inWords(message: UserMessage): String = PictureWords.unseen(message)
 
+    /** Keeps a [picture] the worker looked at for the user, and returns its number in the job. Null when nobody could ask for it. */
+    fun keepPicture(picture: Picture): Int? = null
+
     /** Money the whole job has spent, or null when only the loop's own calls count. */
     fun spentUsd(): Double? = null
 

@@ -15,18 +15,23 @@ data class WorkStep(
     val removed: Int = 0,
     val exitCode: Int? = null,
     val durationMs: Long = 0,
+    /** Set when the agent looked at something. It says where the runner keeps what it saw: the job, a slash and a number. */
+    val picture: String? = null,
 ) {
     enum class State { RUNNING, DONE, FAILED }
 
-    enum class Kind { READ, SEARCH, EDIT, COMMAND, PICTURE, CHECK, GAP, OTHER }
+    /** LOOK stands for a page, a screenshot or an icon that the agent saw, PICTURE for one that another model described to it. */
+    enum class Kind { READ, SEARCH, EDIT, COMMAND, WEB, LOOK, PICTURE, CHECK, GAP, OTHER }
 
     val kind: Kind
         get() =
             when (tool) {
-                "read_file" -> Kind.READ
+                "read_file" -> if (picture == null) Kind.READ else Kind.LOOK
                 "rg_search" -> Kind.SEARCH
                 "edit_file", "write_file" -> Kind.EDIT
                 "run_shell" -> Kind.COMMAND
+                WEB_SEARCH, "web_fetch" -> Kind.WEB
+                VIEW_PAGE -> Kind.LOOK
                 PICTURE -> Kind.PICTURE
                 CHECK -> Kind.CHECK
                 GAP -> Kind.GAP
@@ -41,6 +46,8 @@ data class WorkStep(
                 Kind.SEARCH -> "Arama"
                 Kind.EDIT -> "Düzenleme"
                 Kind.COMMAND -> "Komut"
+                Kind.WEB -> "İnternet"
+                Kind.LOOK -> "Görünüm"
                 Kind.PICTURE -> "Görseli okuyan"
                 Kind.CHECK -> "Denetim"
                 Kind.GAP -> return "Bitirmeden önce eksik bulundu: $target"
@@ -61,8 +68,12 @@ data class WorkStep(
             .put("del", removed)
             .put("ms", durationMs)
             .also { o -> exitCode?.let { o.put("exit", it) } }
+            .also { o -> picture?.let { o.put("pic", it) } }
 
     companion object {
+        const val WEB_SEARCH = "web_search"
+        const val VIEW_PAGE = "view_page"
+
         /** Name of the step in which another model tells one that cannot see what the user's pictures show. */
         const val PICTURE = "picture"
 
@@ -82,6 +93,7 @@ data class WorkStep(
                 removed = o.optInt("del"),
                 exitCode = if (o.has("exit")) o.optInt("exit") else null,
                 durationMs = o.optLong("ms"),
+                picture = if (o.has("pic")) o.optString("pic") else null,
             )
     }
 }

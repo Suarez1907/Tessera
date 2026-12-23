@@ -743,7 +743,7 @@ fun ChatScreen(
 
                                     is DItem.Story -> {
                                         val running = vm.running && item.isOpen && item.isInLastTurn
-                                        WorkStoryView(item.story, running, stopped = item.isOpen && !running, item.elapsedMs, item.costUsd)
+                                        WorkStoryView(item.story, running, stopped = item.isOpen && !running, item.elapsedMs, item.costUsd, vm::loadSight)
                                     }
 
                                     is DItem.Msg -> {

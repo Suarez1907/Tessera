@@ -7,6 +7,7 @@ import com.suarez.coder.data.Provider
 import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.llm.ChatMessage
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -68,6 +69,7 @@ class VpsChatFlowTest {
                     heard += message.getString("text")
                     MockResponse().setBody("""{"ok":true}""")
                 }
+                path.endsWith("/pictures/1") -> MockResponse().setBody("a picture")
                 path.endsWith("/events") -> {
                     liveAsked = request.getHeader("X-Tessera-Live") == "1"
                     val events = script[path.substringAfter("job-").substringBefore('/').toInt() - 1]
@@ -201,6 +203,23 @@ class VpsChatFlowTest {
         assertEquals("GREEN", vm.messages.filterIsInstance<ChatMessage.Assistant>().last().delivery!!.ci)
         assertNull(vm.streamingText)
         assertEquals(7, vm.prForSession(vm.currentSessionId)!!.second)
+    }
+
+    @Test
+    fun theChatKeepsWhatTheAgentSaw() {
+        val seen = result(1, "view_page", "index.html").also { it.second.put("picture", 1) }
+        val lost = result(2, "view_page", "index.html").also { it.second.put("picture", 2) }
+        runner.script += listOf(seen, lost, answered("Sayfa hazır."))
+        vm.send("sayfa nasıl görünüyor?")
+        pump { !vm.running && said().size == 2 }
+
+        val (first, second) = vm.messages.mapNotNull { (it as? ChatMessage.Notice)?.step?.picture }.map { runBlocking { vm.loadSight(it) } }
+        assertEquals("a picture", first!!.readText())
+        assertNull("the runner does not have it any more", second)
+        server.shutdown()
+        assertEquals("it stays without the runner", first, runBlocking { vm.loadSight(vm.messages.firstNotNullOf { (it as? ChatMessage.Notice)?.step?.picture }) })
+        vm.sessionStore.delete(vm.currentSessionId)
+        assertFalse("it goes with its chat", first.exists())
     }
 
     @Test

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.viewModelScope
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
+import com.suarez.coder.data.SessionStore
 import com.suarez.coder.execution.JobTranscript
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.llm.ChatMessage
@@ -11,6 +12,7 @@ import com.suarez.coder.llm.WorkStep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * A chat while a job on the VPS works on it. The job writes into [work] and the screen shows a copy of it, so what the
@@ -70,6 +72,21 @@ internal fun ChatViewModel.vpsJobStarted(
     chat.early.clear()
     if (waiting.isNotEmpty()) viewModelScope.launch { waiting.forEach { deliverToVpsJob(sid, chat, it) } }
 }
+
+/** What an agent saw, as a file on this device, or null when it cannot be had. [picture] is the one of its step. */
+internal suspend fun ChatViewModel.loadSight(picture: String): File? =
+    withContext(Dispatchers.IO) {
+        val file = SessionStore.sightFile(getApplication<Application>().filesDir, picture)
+        if (file.isFile) return@withContext file
+        val bytes = buildPersistentRunnerClient(settings.sandboxUrl).fetchPicture(picture) ?: return@withContext null
+        runCatching {
+            file.parentFile?.mkdirs()
+            // Written beside its place first: a file that stands there is complete.
+            val part = File.createTempFile("sight", null, file.parentFile)
+            part.writeBytes(bytes)
+            file.takeIf { part.renameTo(it) }
+        }.getOrNull()
+    }
 
 /** What the user said too late for the job that just ended. After "Durdur" nothing goes on by itself. */
 internal fun unheardIn(

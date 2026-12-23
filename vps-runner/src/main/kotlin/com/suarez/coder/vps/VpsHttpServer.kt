@@ -23,6 +23,7 @@ import com.suarez.coder.vps.chat.OpenAiCompatChatLlmClient
 import com.suarez.coder.vps.chat.VpsJobChatMirror
 import com.suarez.coder.vps.chat.VpsJobLifecycle
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
+import com.suarez.coder.vps.core.PictureFile
 import com.suarez.coder.vps.evolution.JobLessonLog
 import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.UserMessage
@@ -57,6 +58,7 @@ import java.util.concurrent.Executors
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
+ *  - `GET  /v2/jobs/{id}/pictures/{n}`    → what the worker looked at in the step whose `tool_result` has `picture: n`
  */
 /**
  * Bearer token scopes. A token grants its scope and every scope below it: ADMIN > JOBS > READ.
@@ -446,6 +448,7 @@ class VpsHttpServer(
                 val events = EVENTS_PATH.matchEntire(path)
                 val control = CONTROL_PATH.matchEntire(path)
                 val message = MESSAGES_PATH.matchEntire(path)
+                val picture = PICTURE_PATH.matchEntire(path)
                 val report = REPORT_PATH.matchEntire(path)
                 val resume = RESUME_PATH.matchEntire(path)
                 val detail = DETAIL_PATH.matchEntire(path)
@@ -470,6 +473,10 @@ class VpsHttpServer(
 
                     events != null && exchange.requestMethod == "GET" -> {
                         streamEvents(exchange, decode(events.groupValues[1]))
+                    }
+
+                    picture != null && exchange.requestMethod == "GET" -> {
+                        sendPicture(exchange, decode(picture.groupValues[1]), picture.groupValues[2].toInt())
                     }
 
                     control != null && exchange.requestMethod == "POST" -> {
@@ -2169,6 +2176,22 @@ class VpsHttpServer(
         exchange.responseBody.use { it.write(bytes) }
     }
 
+    private fun sendPicture(
+        exchange: HttpExchange,
+        jobId: String,
+        number: Int,
+    ) {
+        val bytes = registry.pictures?.read(jobId, number)
+        if (bytes == null) {
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Görsel bulunamadı"))
+            return
+        }
+        exchange.responseHeaders.add("Content-Type", PictureFile.typeOf(bytes) ?: "application/octet-stream")
+        exchange.responseHeaders.add("X-Content-Type-Options", "nosniff")
+        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
     private fun decode(raw: String): String = URLDecoder.decode(raw, "UTF-8")
 
     private fun isMain(branch: String): Boolean {
@@ -2205,7 +2228,7 @@ class VpsHttpServer(
             if (method == "GET") {
                 if (path in READ_GET_PATHS) return TokenScope.READ
                 if (DETAIL_PATH.matches(path) || EVENTS_PATH.matches(path) || REPORT_PATH.matches(path) ||
-                    ROOM_MESSAGES_PATH.matches(path)
+                    PICTURE_PATH.matches(path) || ROOM_MESSAGES_PATH.matches(path)
                 ) {
                     return TokenScope.READ
                 }
@@ -2233,6 +2256,7 @@ class VpsHttpServer(
         /** Asks the event stream for `live` events, which carry what the model is writing right now. */
         private const val LIVE_HEADER = "X-Tessera-Live"
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
+        private val PICTURE_PATH = Regex("^/v2/jobs/([^/]+)/pictures/(\\d{1,3})$")
         private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
         private val RESUME_PATH = Regex("^/v2/jobs/([^/]+)/resume$")
         private val DETAIL_PATH = Regex("^/v2/jobs/([^/]+)$")

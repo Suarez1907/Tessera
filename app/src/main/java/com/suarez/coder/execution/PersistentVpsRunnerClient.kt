@@ -1104,6 +1104,30 @@ class PersistentVpsRunnerClient(
         }
     }
 
+    /** `GET {sandboxUrl}/v2/jobs/{jobId}/pictures/{number}`: what the agent saw in a step, or null when it is not there. [picture] is `jobId/number`. */
+    suspend fun fetchPicture(picture: String): ByteArray? {
+        val number = picture.substringAfterLast('/').toIntOrNull()
+        val jobId = picture.substringBeforeLast('/', "")
+        if (cleanBaseUrl.isBlank() || number == null || jobId.isEmpty()) return null
+        val req =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl/v2/jobs/${URLEncoder.encode(jobId, "UTF-8")}/pictures/$number")
+                .withAuth()
+                .build()
+        val client = http.newBuilder().callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false).build()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                client.newCall(req).execute().use { res ->
+                    val body = res.body ?: return@use null
+                    // The runner sends small copies. More than this is something else.
+                    body.source().request(MAX_PICTURE_BYTES + 1)
+                    if (res.isSuccessful && body.source().buffer.size <= MAX_PICTURE_BYTES) body.bytes() else null
+                }
+            }.getOrNull()
+        }
+    }
+
     suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
 
     suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
@@ -1656,6 +1680,7 @@ class PersistentVpsRunnerClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
+        private const val MAX_PICTURE_BYTES = 3_000_000L
 
         /** A phone on a weak network still sends this much in a second. */
         private const val SLOWEST_UPLOAD_BYTES = 40_000L

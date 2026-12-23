@@ -13,16 +13,17 @@ import org.json.JSONObject
 internal class JobTranscript(
     private val work: MutableList<ChatMessage>,
 ) {
-    /** Takes an event that belongs into the chat. False for one that this class does not know, such as those of older runners. */
+    /** Takes an event of the job [jobId] that belongs into the chat. False for one that this class does not know, such as those of older runners. */
     fun take(
         kind: String,
         event: JSONObject?,
+        jobId: String = "",
     ): Boolean {
         if (event == null) return false
         return synchronized(work) {
             when (kind) {
                 "tool_call" -> event.isNumbered() && startStep(event)
-                "tool_result" -> event.isNumbered() && endStep(event)
+                "tool_result" -> event.isNumbered() && endStep(event, jobId)
                 "core_verify" -> addCheck(event)
                 "contract_check" -> addGap(event)
                 "pictures" -> addPictureWords(event)
@@ -62,7 +63,10 @@ internal class JobTranscript(
         return true
     }
 
-    private fun endStep(event: JSONObject): Boolean {
+    private fun endStep(
+        event: JSONObject,
+        jobId: String,
+    ): Boolean {
         val step =
             WorkStep(
                 number = event.optInt("step"),
@@ -73,6 +77,7 @@ internal class JobTranscript(
                 removed = event.optInt("removed"),
                 exitCode = if (event.has("exitCode")) event.optInt("exitCode") else null,
                 durationMs = event.optLong("durationMs"),
+                picture = event.optInt("picture").takeIf { it > 0 }?.let { "$jobId/$it" },
             )
         if (step.tool == FINISH) return true
         val done = notice(step, detailOf(step, event))
@@ -89,7 +94,7 @@ internal class JobTranscript(
         val output = event.optString("tail").let { tail -> if (tail.isEmpty()) event.optString("preview") else "…$tail" }
         return when {
             event.optString("diff").isNotEmpty() -> event.optString("diff")
-            step.kind == WorkStep.Kind.READ || step.kind == WorkStep.Kind.SEARCH -> output.takeIf { step.state == WorkStep.State.FAILED }
+            step.kind in LOOKS_UP -> output.takeIf { step.state == WorkStep.State.FAILED }
             else -> output
         }?.trim()?.ifEmpty { null }
     }
@@ -196,6 +201,7 @@ internal class JobTranscript(
     companion object {
         const val CI_PENDING = "PENDING"
         private const val FINISH = "finish"
+        private val LOOKS_UP = setOf(WorkStep.Kind.READ, WorkStep.Kind.SEARCH, WorkStep.Kind.WEB)
 
         /**
          * The line with the pull request tells the model on the phone, exported chats and older versions of the app that

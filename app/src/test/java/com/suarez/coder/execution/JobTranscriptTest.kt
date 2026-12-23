@@ -27,7 +27,7 @@ class JobTranscriptTest {
         tool: String,
         target: String,
         vararg more: Pair<String, Any?>,
-    ) = transcript.take("tool_result", json("step" to step, "tool" to tool, "target" to target, "message" to "tool_result", *more))
+    ) = transcript.take("tool_result", json("step" to step, "tool" to tool, "target" to target, "message" to "tool_result", *more), "job-1")
 
     private fun end(vararg fields: Pair<String, Any?>): PersistentVpsRunnerClient.JobEvent {
         val data = json("message" to "Teslimat tamamlandı", "terminal" to true, *fields)
@@ -76,6 +76,16 @@ class JobTranscriptTest {
         assertEquals(listOf(WorkStep.State.DONE, WorkStep.State.FAILED), steps().map { it.state })
         assertEquals("Görseli okuyan: nova-2-lite", (chat[1] as ChatMessage.Notice).text)
         assertEquals(listOf("Kırmızı bir uyarı", "ergo görsel göremiyor ve bu işte görebilen başka bir model yok"), details())
+    }
+
+    @Test
+    fun aStepKnowsWhereTheRunnerKeepsWhatTheAgentSaw() {
+        result(1, "read_file", "out/shot.png", "picture" to 1)
+        result(2, "view_page", "index.html", "picture" to 2, "preview" to "verify_web_ui OK")
+        result(3, "read_file", "a.py")
+        assertEquals(listOf("job-1/1", "job-1/2", null), steps().map { it.picture })
+        assertEquals(listOf(WorkStep.Kind.LOOK, WorkStep.Kind.LOOK, WorkStep.Kind.READ), steps().map { it.kind })
+        assertEquals(steps(), steps().map { WorkStep.from(it.toJson()) })
     }
 
     @Test

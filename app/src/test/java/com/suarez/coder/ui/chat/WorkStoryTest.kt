@@ -57,6 +57,41 @@ class WorkStoryTest {
     }
 
     @Test
+    fun lookUpsOnTheWebInARowAreOneLine() {
+        val search = step("web_search", "kotlin stable release")
+        val page = step("web_fetch", "https://kotlinlang.org/docs/releases.html")
+        val gone = step("web_fetch", "https://example.org/gone", WorkStep.State.FAILED, detail = "ERROR: HTTP 404")
+
+        fun web(vararg steps: ChatMessage) = storyOf(steps.toList())!!.lines.single() as StoryLine.Web
+        val all = web(search, page, gone)
+        assertEquals("İnternete bakıldı · 1 arama · 2 sayfa", webTitle(all))
+        assertEquals(listOf("https://example.org/gone"), all.closed)
+        assertEquals("“kotlin stable release” internette arandı", webTitle(web(search)))
+        assertEquals("kotlinlang.org okundu", webTitle(web(page)))
+        assertEquals("example.org açılamadı", webTitle(web(gone)))
+        assertEquals("“x” internette aranıyor", webTitle(web(step("web_search", "x", WorkStep.State.RUNNING))))
+    }
+
+    @Test
+    fun whatTheAgentSawIsShownWithWhatTheBrowserSaid() {
+        fun seen(
+            tool: String,
+            target: String,
+            picture: String,
+            report: String? = null,
+        ) = WorkStep(1, tool, target, WorkStep.State.DONE, picture = picture).let { ChatMessage.Notice(it.title(), report, step = it) }
+        val report = "verify_web_ui FAIL target=site/index.html wait_ms=1500\nconsole_errors=1\n- x is not defined\npage_errors=0\nhttp_ge_400=0\noverflow_x=true overflow_y=false"
+        val story = storyOf(listOf(seen("view_page", "site/index.html · 390 px", "job-1/1", report), step("read_file", "a.py"), seen("read_file", "out/shot.png", "job-1/2")))!!
+
+        val (page, look, file) = story.lines
+        assertEquals("index.html" to "390 px", (page as StoryLine.Sight).let { it.name to it.width })
+        assertEquals(listOf("x is not defined", "Sayfa ekrandan taşıyor"), page.problems)
+        assertTrue(look is StoryLine.Look)
+        assertEquals("shot.png" to "", (file as StoryLine.Sight).let { it.name to it.width })
+        assertEquals("job-1/2", story.lastSight!!.step.picture)
+    }
+
+    @Test
     fun aPictureThatAnotherModelDescribedIsAStep() {
         val story = storyOf(listOf(step(WorkStep.PICTURE, "nova-2-lite", detail = "Ayarlar ekranı")))!!
         assertEquals(1, story.steps)
@@ -86,5 +121,7 @@ class WorkStoryTest {
         assertEquals("Test ediyor", phaseOf(WorkStep(1, "run_shell", "./gradlew :app:testDebugUnitTest")))
         assertEquals("Komut çalıştırıyor", phaseOf(WorkStep(1, "run_shell", "git log -3")))
         assertEquals("Kod yazıyor", phaseOf(WorkStep(1, "write_file", "a.py")))
+        assertEquals("İnternette arıyor", phaseOf(WorkStep(1, "web_search", "kotlin")))
+        assertEquals("Sayfaya bakıyor", phaseOf(WorkStep(1, "view_page", "index.html")))
     }
 }

@@ -1,11 +1,13 @@
 package com.suarez.coder.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.os.Looper
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -25,6 +27,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -37,6 +40,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** What the chat shows of a job: its steps while it works, one line afterwards, and what it delivered. */
@@ -52,12 +56,14 @@ class ChatStoryScreenTest {
         var checks = """[{"name":"test","status":"completed","conclusion":"success"}]"""
         var mergeAnswer: MockResponse = MockResponse().setBody("""{"ok":true,"merged":true,"prNumber":7}""")
         var merge = JSONObject()
+        var picture = ByteArray(0)
 
         override fun dispatch(request: RecordedRequest): MockResponse {
             val path = request.path.orEmpty()
             asked += "${request.method} $path"
             return when {
                 path == "/v2/pulls/merge" -> mergeAnswer.also { merge = JSONObject(request.body.readUtf8()) }
+                path == "/v2/jobs/job-9/pictures/1" -> MockResponse().setBody(Buffer().write(picture))
                 path.contains("/check-runs") -> MockResponse().setBody("""{"check_runs":$checks}""")
                 path.contains("/pulls/7/files") ->
                     MockResponse().setBody("""[{"filename":"src/a.py","patch":"@@ -1 +1 @@\n-eski satır\n\\ No newline at end of file\n+yeni satır"}]""")
@@ -170,6 +176,22 @@ class ChatStoryScreenTest {
         compose.onNodeWithText("pytest -q").assertIsDisplayed()
         assertTrue(shows("12 passed"))
         assertTrue(shows("3 adım · 1 dosya değişti · 41 sn · \$0.050"))
+    }
+
+    @Test
+    fun theLastThingTheAgentSawStaysInSightAndOpensInFull() {
+        val shot = ByteArrayOutputStream().also { Bitmap.createBitmap(1_280, 720, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 90, it) }
+        outside.picture = shot.toByteArray()
+        val sight = WorkStep(2, "view_page", "index.html", WorkStep.State.DONE, picture = "job-9/1")
+        open(ChatMessage.User("Sayfa yap"), step(1, "write_file", "index.html", added = 9), ChatMessage.Notice(sight.title(), step = sight), ChatMessage.Assistant("Hazır."))
+
+        settle { compose.onAllNodesWithTag("sight_picture").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("sight_picture").assertIsDisplayed().performClick()
+        settle()
+        compose.onNodeWithTag("sight_picture_full").assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        settle()
+        compose.onAllNodesWithTag("sight_picture_full").assertCountEquals(0)
     }
 
     @Test

@@ -20,8 +20,10 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -43,6 +45,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -68,14 +71,16 @@ import com.suarez.coder.ui.shortModel
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTypographyTokens
+import java.io.File
 
 /** So many lines show while a job runs. The older ones wait behind a tap. */
 private const val VISIBLE_LINES = 7
 private const val MAX_OUTPUT = 30_000
+private const val MAX_PROBLEMS = 3
 
 /**
  * The work behind an answer. While it goes on, the newest lines show. When it is over, one line is left that says how much
- * it was and opens the rest.
+ * it was and opens the rest. [loadSight] finds the file with something the agent saw.
  */
 @Composable
 internal fun WorkStoryView(
@@ -84,6 +89,7 @@ internal fun WorkStoryView(
     stopped: Boolean,
     elapsedMs: Long,
     costUsd: Double,
+    loadSight: suspend (String) -> File?,
     modifier: Modifier = Modifier,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -99,7 +105,11 @@ internal fun WorkStoryView(
                 running -> story.lines.takeLast(VISIBLE_LINES)
                 else -> emptyList()
             }
-        shown.forEachIndexed { i, line -> StoryLineView(line, rail = shown.getOrNull(i + 1).let { it != null && it !is StoryLine.Words }) }
+        shown.forEachIndexed { i, line ->
+            val rail = shown.getOrNull(i + 1).let { it != null && it !is StoryLine.Words }
+            if (line is StoryLine.Sight) SightLine(line, rail, isNewest = line === story.lastSight, loadSight) else StoryLineView(line, rail)
+        }
+        if (!running && !open) story.lastSight?.step?.picture?.let { SightPicture(it, loadSight, Modifier.padding(top = 4.dp)) }
     }
 }
 
@@ -149,6 +159,8 @@ private fun StoryLineView(
     when (line) {
         is StoryLine.Words -> MarkdownText(line.text, Modifier.padding(vertical = 8.dp))
         is StoryLine.Look -> LookLine(line, rail)
+        is StoryLine.Web -> WebLine(line, rail)
+        is StoryLine.Sight -> Unit
         is StoryLine.Edit -> EditLine(line, rail)
         is StoryLine.Command -> CommandLine(line, rail)
         is StoryLine.Picture -> PictureLine(line, rail)
@@ -182,6 +194,73 @@ internal fun lookTitle(line: StoryLine.Look): String {
         file != null && line.searches.isEmpty() -> "$file ${if (done) "okundu" else "okunuyor"}"
         line.files.isEmpty() && line.searches.size == 1 -> "“${line.searches.single()}” ${if (done) "arandı" else "aranıyor"}"
         else -> listOfNotNull(line.files.size.takeIf { it > 0 }?.let { "$it dosya okundu" }, line.searches.size.takeIf { it > 0 }?.let { "$it arama" }).joinToString(" · ")
+    }
+}
+
+@Composable
+private fun WebLine(
+    line: StoryLine.Web,
+    rail: Boolean,
+) {
+    var open by remember { mutableStateOf(false) }
+    val browser = LocalUriHandler.current
+    StepRow(Icons.Outlined.Language, stepTint(line.isRunning), plain(webTitle(line)), rail, onClick = { open = !open }) {
+        if (open) {
+            line.searches.forEach { Remark("Arama: $it") }
+            line.pages.forEach { page ->
+                if (page in line.closed) {
+                    Remark("$page (açılamadı)", mono = true, maxLines = 2)
+                } else {
+                    val link = Modifier.clickable { runCatching { browser.openUri(page) } }.padding(vertical = 3.dp)
+                    Text(page, style = Mono.tiny, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = link)
+                }
+            }
+        }
+    }
+}
+
+internal fun webTitle(line: StoryLine.Web): String {
+    val done = !line.isRunning
+    val site = line.pages.singleOrNull()?.substringAfter("://")?.substringBefore('/')?.removePrefix("www.")
+    return when {
+        line.pages.isEmpty() && line.searches.size == 1 -> "“${line.searches.single()}” internette ${if (done) "arandı" else "aranıyor"}"
+        line.searches.isEmpty() && site != null -> if (line.closed.isEmpty()) "$site ${if (done) "okundu" else "okunuyor"}" else "$site açılamadı"
+        else ->
+            "İnternete bakıldı · " +
+                listOfNotNull(line.searches.size.takeIf { it > 0 }?.let { "$it arama" }, line.pages.size.takeIf { it > 0 }?.let { "$it sayfa" }).joinToString(" · ")
+    }
+}
+
+@Composable
+private fun SightLine(
+    line: StoryLine.Sight,
+    rail: Boolean,
+    isNewest: Boolean,
+    loadSight: suspend (String) -> File?,
+) {
+    var open by remember { mutableStateOf(false) }
+    val failed = line.step.state == WorkStep.State.FAILED
+    val isPage = line.step.tool == WorkStep.VIEW_PAGE
+    val title =
+        when {
+            failed -> "${line.name} açılamadı"
+            line.step.state == WorkStep.State.RUNNING -> "${line.name} sayfasına bakılıyor"
+            isPage -> "${line.name} sayfasına bakıldı"
+            else -> "${line.name} görseline bakıldı"
+        }
+    StepRow(
+        icon = Icons.Outlined.Visibility,
+        tint = if (failed) coder.warn else stepTint(line.step.state == WorkStep.State.RUNNING),
+        title = plain(title),
+        rail = rail,
+        onClick = line.report?.takeIf { isPage }?.let { { open = !open } },
+        end = { if (line.width.isNotEmpty()) Quiet(line.width) },
+    ) {
+        line.problems.take(MAX_PROBLEMS).forEach { Remark(it, color = coder.warn, maxLines = 2) }
+        if (open) CodeBox(line.report.orEmpty().take(MAX_OUTPUT))
+        // What it saw before is small, so that the newest state stands out.
+        val height = if (isNewest) SIGHT_HEIGHT else SIGHT_HEIGHT / 2
+        line.step.picture?.let { SightPicture(it, loadSight, Modifier.padding(top = 2.dp, bottom = 4.dp), height) }
     }
 }
 

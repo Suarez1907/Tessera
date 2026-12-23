@@ -204,10 +204,17 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
     /** Deletes the session and the screenshots only it referenced. */
     @Synchronized
     fun delete(id: String) {
-        val images = load(id).filterIsInstance<ChatMessage.User>().flatMap { it.images }
+        val images =
+            load(id).flatMap { m ->
+                when (m) {
+                    is ChatMessage.User -> m.images.map(::File)
+                    is ChatMessage.Notice -> listOfNotNull(m.step?.picture?.let { sightFile(dir.absoluteFile.parentFile, it) })
+                    else -> emptyList()
+                }
+            }
         log(id).delete(); legacy(id).delete(); written.remove(id)
         writeIndex(readIndex().filter { it.id != id })
-        images.forEach { runCatching { File(it).delete() } }
+        images.forEach { runCatching { it.delete() } }
     }
 
     /** Sessions whose title, repo or text contains [query] (case-insensitive). */
@@ -266,5 +273,13 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         val msgs = runCatching { MessageJson.fromJson(f.readText()) }.getOrDefault(emptyList())
         if (msgs.any { it is ChatMessage.User }) save(newId(), msgs, "", 0.0)
         f.renameTo(File(f.parentFile, "chat.json.migrated"))
+    }
+
+    companion object {
+        /** Where the file with something an agent saw lies once it was loaded. [picture] is the one of its step, [filesDir] the folder of the app. */
+        fun sightFile(
+            filesDir: File?,
+            picture: String,
+        ): File = File(File(filesDir, "images"), picture.replace(Regex("[^A-Za-z0-9_-]"), "-") + ".jpg")
     }
 }

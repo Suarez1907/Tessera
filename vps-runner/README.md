@@ -53,6 +53,16 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `review` | Bitmeden önce değişikliği bir kez inceletir. | bir çağrı; ölçülen 20 işte hiçbir şey bulmadığı için kapalı |
 | `swarm` | Büyük görevi kendiliğinden kollara böler. | kol başına bir konuşma; kapalı. Uygulamadaki paralel sürü ayarı bundan bağımsız çalışır. |
 
+## Araçlar
+
+Model dosya okur, arar, düzenler ve komut çalıştırır. Bunların yanında:
+
+- **İnternet:** `web_search` açık kaynaklara aynı anda sorar: DuckDuckGo, Stack Overflow, GitHub (kayıtlar ve depolar), MDN, Hacker News ve Wikipedia. DuckDuckGo sunucu adreslerinden çoğunlukla insan doğrulaması ister; o zaman altı saat boyunca sorulmaz ve öteki kaynaklar yanıtlar. Stack Overflow anahtarsız günde 300 aramayla sınırlıdır. `web_fetch` bir sayfayı metin olarak okur; iç ağ adresleri kapalıdır. Dışarıdan gelen metin modele talimat değil veri olarak verilir. Değerlendirme işlerinde (`evalOnly`) iki araç da yoktur.
+- **Görsel dosya:** `read_file` bir ekran görüntüsünü ya da ikonu modele görsel olarak gösterir.
+- **Sayfa:** `view_page` yaptığı sayfayı sunucudaki tarayıcıda açar, konsol hatalarını, bozuk istekleri ve taşmayı bildirir ve ilk ekranı modele gösterir. `serve` alanındaki komut yalnız bakış süresince çalışır. Tarayıcı kurulu değilse araç sunulmaz.
+
+Modelin gördükleri istemcide de gösterilebilir: `tool_result` olayındaki `picture` sayısı, `GET /v2/jobs/{id}/pictures/{sayı}` ile alınan küçük bir JPEG'i gösterir. Son 100 işin görselleri, iş başına en çok 30 tane saklanır.
+
 ## Sohbet
 
 `POST /v2/jobs` gövdesinde `conversation` alanı varsa iş, bir sohbetin mesajıdır: `{"id": "...", "message": "kullanıcının yazdığı", "history": [{"role": "user", "text": "..."}]}`. İstemci kullanıcının her mesajını ayrı iş olarak gönderir. Neyin gerektiğine model karar verir:

@@ -79,7 +79,7 @@ internal class CoreToolbox(
                 "run_shell" -> call.args.optString("command").trim()
                 WebTools.SEARCH -> call.args.optString("query").trim()
                 WebTools.FETCH -> call.args.optString("url").trim()
-                VIEW_PAGE -> call.args.optString("target").trim()
+                VIEW_PAGE -> call.args.optString("target").trim() + (intArg(call.args, "width")?.let { " · $it px" } ?: "")
                 else -> path.ifEmpty { editsOf(call.args).map { it.optString("path").trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ") }
             }
         return target.take(MAX_TARGET_CHARS)

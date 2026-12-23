@@ -1,10 +1,12 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.UserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -25,6 +27,9 @@ class VpsJobRegistry(
     private val onLifecycleChanged: ((Job) -> Unit)? = null,
     private val serverSecrets: List<String> = emptyList(),
 ) {
+    /** What the workers looked at. Null without a [store], since nobody could ask for it later. */
+    internal val pictures: JobPictures? = store?.let { JobPictures(File(it.storageDir, "pictures")) }
+
     companion object {
         const val MAX_TERMINAL_JOBS = 50
         internal const val PAUSE_TIMEOUT_NANOS = 30L * 60 * 1_000_000_000
@@ -741,6 +746,12 @@ class VpsJobContext(
     fun emit(type: String, payload: JSONObject = JSONObject()) {
         job.emit(type, payload)
     }
+
+    /** Keeps what the worker looked at, so that the chat can show it. Returns the number to ask for it. */
+    internal fun keepPicture(picture: Picture): Int? =
+        runCatching { registry.pictures?.keep(jobId, picture) }
+            .onFailure { System.err.println("[vps-job-pictures] not kept: ${it.javaClass.simpleName}") }
+            .getOrNull()
 
     internal val hasUserMessages: Boolean get() = job.inbox.isNotEmpty()
 

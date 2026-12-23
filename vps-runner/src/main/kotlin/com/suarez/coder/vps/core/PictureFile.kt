@@ -15,6 +15,8 @@ internal object PictureFile {
     /** Providers scale larger pictures down themselves, and some refuse them. */
     private const val MAX_SIDE = 1_800
     private const val MAX_BYTES = 1_500_000
+    private const val MAX_PREVIEW_SIDE = 1_280
+    private const val MAX_PREVIEW_BYTES = 400_000
 
     /** A small file can unfold into gigabytes. */
     private const val MAX_PIXELS = 60_000_000L
@@ -24,7 +26,7 @@ internal object PictureFile {
     /** The type of the picture in [file], read from its first bytes; null when it is none that models take. */
     fun typeOf(file: File): String? = typeOf(file.inputStream().use { it.readNBytes(HEAD_BYTES) })
 
-    private fun typeOf(bytes: ByteArray): String? {
+    fun typeOf(bytes: ByteArray): String? {
         val head = String(bytes, 0, minOf(bytes.size, HEAD_BYTES), Charsets.ISO_8859_1)
         return when {
             head.startsWith("\u0089PNG") -> "image/png"
@@ -58,18 +60,30 @@ internal object PictureFile {
         val size = sizeOf(bytes)
         if (bytes.size <= MAX_BYTES && (size == null || maxOf(size.first, size.second) <= MAX_SIDE)) return picture(type, bytes)
         if (size == null || size.first.toLong() * size.second > MAX_PIXELS) return null
-        val small = shrunk(ImageIO.read(bytes.inputStream()) ?: return null)
+        val small = shrunk(ImageIO.read(bytes.inputStream()) ?: return null, MAX_SIDE)
         val png = encoded(small, "png")
-        return if (png.size <= MAX_BYTES) picture("image/png", png) else picture("image/jpeg", encoded(redrawn(small, small.width, small.height, BufferedImage.TYPE_INT_RGB), "jpg"))
+        return if (png.size <= MAX_BYTES) picture("image/png", png) else picture("image/jpeg", jpeg(small))
+    }
+
+    /** The [picture] for a person who looks at it on a phone: a small file. Null when it cannot be opened here. */
+    fun preview(picture: Picture): ByteArray? {
+        val bytes = Base64.getDecoder().decode(picture.data)
+        if (picture.mime == WEBP) return bytes.takeIf { it.size <= MAX_PREVIEW_BYTES }
+        return jpeg(shrunk(ImageIO.read(bytes.inputStream()) ?: return null, MAX_PREVIEW_SIDE))
     }
 
     /** Halves the picture until one last step is left, so that thin lines and small text survive. */
-    private fun shrunk(image: BufferedImage): BufferedImage {
+    private fun shrunk(
+        image: BufferedImage,
+        maxSide: Int,
+    ): BufferedImage {
         val side = maxOf(image.width, image.height)
-        if (side <= MAX_SIDE) return image
-        val factor = maxOf(0.5, MAX_SIDE.toDouble() / side)
-        return shrunk(redrawn(image, maxOf(1, (image.width * factor).toInt()), maxOf(1, (image.height * factor).toInt()), BufferedImage.TYPE_INT_ARGB))
+        if (side <= maxSide) return image
+        val factor = maxOf(0.5, maxSide.toDouble() / side)
+        return shrunk(redrawn(image, maxOf(1, (image.width * factor).toInt()), maxOf(1, (image.height * factor).toInt()), BufferedImage.TYPE_INT_ARGB), maxSide)
     }
+
+    private fun jpeg(image: BufferedImage): ByteArray = encoded(redrawn(image, image.width, image.height, BufferedImage.TYPE_INT_RGB), "jpg")
 
     private fun redrawn(
         image: BufferedImage,

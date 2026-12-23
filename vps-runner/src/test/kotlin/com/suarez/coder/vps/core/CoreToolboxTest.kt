@@ -245,6 +245,7 @@ class CoreToolboxTest {
         assertTrue(repo.call(session, "web_search", "query" to "x").contains("no access to the internet"))
         assertTrue(repo.call(session, "web_fetch", "url" to "https://example.com").contains("no access to the internet"))
         assertTrue(repo.call(session, "view_page", "target" to "a.html").contains("no browser"))
+        assertEquals("a.html · 390 px", repo.toolbox.targetOf(CoreToolCall("1", "view_page", JSONObject().put("target", "a.html").put("width", 390))))
     }
 
     @Test
