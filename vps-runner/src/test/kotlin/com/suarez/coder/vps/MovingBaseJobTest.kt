@@ -111,6 +111,7 @@ class MovingBaseJobTest : CoreJobTestBase() {
         assertTrue(refused, "Conflict markers are left in src/main/kotlin/demo/Hello.kt" in refused)
         assertEquals(solved, git(origin, "show", "feat/chat-1:src/main/kotlin/demo/Hello.kt"))
         assertEquals("one merge commit on what was there", listOf(delivered, git(origin, "rev-parse", "main").trim()), parents("feat/chat-1"))
+        assertEquals("Tessera VPS <vps@tessera.local>", git(origin, "log", "-1", "--format=%an <%ae>", "feat/chat-1").trim())
     }
 
     /** A chat with an open pull request whose next job runs while someone else pushes [text] to the same branch. */

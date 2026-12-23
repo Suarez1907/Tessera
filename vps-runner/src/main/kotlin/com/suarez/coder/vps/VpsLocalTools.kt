@@ -355,6 +355,9 @@ class VpsLocalTools(
             } else {
                 fetchMirrorKeepingLiveBranches(mirror, url, effectiveToken, gitEnvironment, mustUpdate = setOf(baseBranch, targetBranch))
             }
+            // The worker may commit too, a merge for instance, and git refuses that on a machine that names no user.
+            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "config", "user.name", COMMITTER_NAME), mirror)
+            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "config", "user.email", COMMITTER_EMAIL), mirror)
             val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
             checked(
                 listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, startRef),
@@ -3715,8 +3718,10 @@ class VpsLocalTools(
         private const val MAX_CONFLICT_LINES = 10
         private const val FETCH_HEAD = "FETCH_HEAD"
         private const val SHORT_SHA = 12
-        internal val GIT_IDENTITY = listOf("-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local")
-        private val COMMITTER = mapOf("GIT_COMMITTER_NAME" to "Tessera VPS", "GIT_COMMITTER_EMAIL" to "vps@tessera.local")
+        private const val COMMITTER_NAME = "Tessera VPS"
+        private const val COMMITTER_EMAIL = "vps@tessera.local"
+        internal val GIT_IDENTITY = listOf("-c", "user.name=$COMMITTER_NAME", "-c", "user.email=$COMMITTER_EMAIL")
+        private val COMMITTER = mapOf("GIT_COMMITTER_NAME" to COMMITTER_NAME, "GIT_COMMITTER_EMAIL" to COMMITTER_EMAIL)
         const val DEFAULT_SHELL_TIMEOUT_SEC = 60
         const val MAX_SHELL_TIMEOUT_SEC = 600
         const val DEFAULT_LIST_MAX = 200
@@ -5171,9 +5176,8 @@ class VpsLocalTools(
             // build script or shell command cannot read them. What a command needs is passed in [environment].
             pb.environment().keys.removeAll { isSecretEnvName(it) }
             pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
-            // `git rebase --continue` would open an editor, and a commit fails on a machine that names no user.
+            // `git rebase --continue` would open an editor.
             pb.environment().putIfAbsent("GIT_EDITOR", "true")
-            pb.environment().putIfAbsent("EMAIL", "vps@tessera.local")
             pb.environment().putAll(environment)
             val proc = pb.start()
             // A build prints its errors last, so shell output that is too long loses its middle and not its end.
