@@ -1,7 +1,5 @@
 package com.suarez.coder.ui
 
-import androidx.compose.ui.res.stringResource
-import com.suarez.coder.R
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -11,36 +9,35 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Create
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.navigationBarsPadding
-import com.suarez.coder.skills.SkillImporter
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,14 +46,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,14 +61,24 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.suarez.coder.R
 import com.suarez.coder.cloudtools.CloudToolRunner
 import com.suarez.coder.cloudtools.CloudWorkflowTemplates
+import com.suarez.coder.skills.RankedSkill
 import com.suarez.coder.skills.Skill
+import com.suarez.coder.skills.SkillCategorizer
+import com.suarez.coder.skills.SkillCategory
+import com.suarez.coder.skills.SkillImporter
+import com.suarez.coder.skills.SkillRanker
+import com.suarez.coder.skills.SkillSafety
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import java.io.File
 
 /** Outlined "extension" (puzzle piece); drawn here because material-icons-core does not ship it. */
@@ -98,155 +103,54 @@ private fun MonoCard(content: @Composable () -> Unit) {
     }
 }
 
-@Composable
-private fun Tag(text: String) = Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, line), color = Color.Transparent) {
-    Text(text, style = Mono.tiny, color = strong, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-}
+private const val NEW_SKILL = "---\nname: yeni-beceri\ndescription: Ne zaman ve ne için kullanılacağı, tek satır\ntriggers: [anahtar, kelime]\n---\n\n# Talimatlar\n\n1. ...\n"
 
-private const val NEW_SKILL = "---\nname: yeni-yetenek\ndescription: Bir satırlık açıklama (sistem talimatına yalnızca bu girer)\ntriggers: [anahtar, kelime]\n---\n\n# Talimatlar\n\n1. ...\n"
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SkillsPage(vm: ChatViewModel) {
-    LaunchedEffect(Unit) { vm.refreshSkills(fetchRepo = true); vm.refreshCloudTools() }
+    LaunchedEffect(Unit) {
+        vm.refreshSkills(fetchRepo = true)
+        vm.refreshCloudTools()
+    }
     var editing by remember { mutableStateOf<Pair<String, String>?>(null) } // (markdown, fallback name)
     var deleting by remember { mutableStateOf<Skill?>(null) }
     var importing by remember { mutableStateOf(false) }
-    var warnings by remember { mutableStateOf<Pair<String, List<com.suarez.coder.skills.SkillSafety.Finding>>?>(null) }
-    var selectedCategory by remember { mutableStateOf<com.suarez.coder.skills.SkillCategory?>(null) }
-    val repoCategories = remember(vm.settings.defaultRepo, vm.settings.contextFiles) {
-        com.suarez.coder.skills.SkillCategorizer.inferRepoCategories(
-            repoName = vm.settings.defaultRepo,
-            files = vm.settings.contextFiles,
-        )
-    }
-    val rankedSkills = remember(vm.skills, repoCategories) {
-        com.suarez.coder.skills.SkillRanker.rank(vm.skills, repoCategories = repoCategories)
-    }
-    val visibleSkills = remember(rankedSkills, selectedCategory) {
-        if (selectedCategory == null) rankedSkills else rankedSkills.filter { it.category == selectedCategory }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        MonoCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.ui_yetenekler), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong, modifier = Modifier.weight(1f))
-                IconButton(onClick = { vm.refreshSkills(fetchRepo = true) }) { Icon(Icons.Outlined.Refresh, "Yenile", tint = weak) }
-                IconButton(onClick = { importing = true }) { Icon(Icons.Outlined.Star, "GitHub'dan içe aktar", tint = strong) }
-                IconButton(onClick = { editing = NEW_SKILL to "" }) { Icon(Icons.Outlined.Add, "Yeni yetenek", tint = strong) }
-            }
-            Text(stringResource(R.string.ui_sistem_talimatina_yalnizca_ad_ve_tek_sat) +
-                "Repo yetenekleri .coder/skills/<ad>/SKILL.md yolundan okunur ve aynı addaki genel yeteneği ezer. Sohbette /ad ile çağrılır.",
-                style = MaterialTheme.typography.bodySmall, color = weak)
-            if (vm.skills.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                ) {
-                    val allSelected = selectedCategory == null
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (allSelected) strong else Color.Transparent,
-                        border = BorderStroke(1.dp, if (allSelected) strong else line),
-                        modifier = Modifier.clickable { selectedCategory = null },
-                    ) {
-                        Text(
-                            "Tümü (${rankedSkills.size})",
-                            style = Mono.tiny,
-                            color = if (allSelected) MaterialTheme.colorScheme.surface else strong,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    com.suarez.coder.skills.SkillCategory.entries.forEach { cat ->
-                        val count = rankedSkills.count { it.category == cat }
-                        if (count > 0) {
-                            val active = selectedCategory == cat
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (active) strong else Color.Transparent,
-                                border = BorderStroke(1.dp, if (active) strong else line),
-                                modifier = Modifier.clickable { selectedCategory = if (active) null else cat },
-                            ) {
-                                Text(
-                                    "${cat.label} ($count)",
-                                    style = Mono.tiny,
-                                    color = if (active) MaterialTheme.colorScheme.surface else strong,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            if (visibleSkills.isEmpty()) Text(stringResource(R.string.ui_yetenek_yok), style = MaterialTheme.typography.bodySmall, color = weak)
-            visibleSkills.forEach { ranked ->
-                val s = ranked.skill
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(stringResource(R.string.ui_text_3) + s.name, style = Mono.body, color = strong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, strong), color = Color.Transparent) {
-                                    Text(
-                                        "${ranked.score}/100",
-                                        style = Mono.tiny.copy(fontFeatureSettings = "tnum"),
-                                        color = strong,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
-                                Tag(ranked.category.label)
-                                Tag(s.source.label)
-                                if (s.source == Skill.Source.AUTO_SYNTHESIZED) Tag("Otomatik Sentez")
-                                if (s.status == Skill.Status.DRAFT) Tag("Taslak")
-                                if (s.status == Skill.Status.REVIEW_REQUIRED) Tag("İnceleme Gerekli")
-                                s.workflow?.let { Tag("bulut: $it") }
-                                if (s.origin?.startsWith("evolution:") == true) Tag("öz-gelişim önerisi") else if (s.origin != null) Tag("GitHub")
-                                if (s.hasScripts) Tag("betik içerir")
-                                val findings = remember(s) { if (s.origin != null) com.suarez.coder.skills.SkillSafety.scan(s) else emptyList() }
-                                if (findings.isNotEmpty()) Box(Modifier.clickable { warnings = s.name to findings }) { Tag("uyarı ${findings.size}") }
-                            }
-                            Text(stringResource(R.string.uif_ne_ise_yarar, ranked.summary), style = MaterialTheme.typography.bodySmall, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(s.statLine(), style = Mono.tiny, color = weak)
-                            s.reviewNote?.let { Text(it, style = Mono.tiny, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                        }
-                        if (s.origin != null && !s.origin.startsWith("evolution:")) IconButton(onClick = { vm.updateSkill(s.name) }) { Icon(Icons.Outlined.Refresh, "Kaynaktan güncelle", tint = weak) }
-                        if (s.source != Skill.Source.REPO) {
-                            IconButton(onClick = { editing = s.toMarkdown() to s.name }) { Icon(Icons.Outlined.Edit, "Düzenle", tint = weak) }
-                            IconButton(onClick = { deleting = s }) { Icon(Icons.Outlined.Delete, "Sil", tint = weak) }
-                        }
-                        TesseraFacetSwitch(
-                            checked = s.enabled,
-                            onCheckedChange = { vm.setSkillEnabled(s.name, it) },
-                            activeColor = TesseraSpatialPalette.NpuFg,
-                            contentDescription = s.name,
-                        )
-                    }
-                }
-            }
+    var warnings by remember { mutableStateOf<Pair<String, List<SkillSafety.Finding>>?>(null) }
+    var category by remember { mutableStateOf<SkillCategory?>(null) }
+    val ranked =
+        remember(vm.skills, vm.settings.defaultRepo, vm.settings.contextFiles) {
+            SkillRanker.rank(vm.skills, repoCategories = SkillCategorizer.inferRepoCategories(repoName = vm.settings.defaultRepo, files = vm.settings.contextFiles))
         }
-
-        MonoCard {
-            Text(stringResource(R.string.ui_bulut_araclari_github_actions), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong)
-            val repo = vm.settings.contextRepo.ifBlank { vm.settings.defaultRepo }
-            Text(if (repo.isBlank()) "Önce bir repo seçin (profil veya Varsayılan repo)." else "Repo: $repo · ajan run_cloud_tool ile çalıştırır; workflow yoksa kendisi kurar.",
-                style = MaterialTheme.typography.bodySmall, color = weak)
-            val installs = vm.cloudInstalls
-            if (installs == null && repo.isNotBlank()) Text(stringResource(R.string.ui_kontrol_ediliyor), style = MaterialTheme.typography.bodySmall, color = weak)
-            installs?.forEach { i ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(i.tool.title, style = MaterialTheme.typography.bodyLarge, color = strong)
-                        Text(stringResource(R.string.uif_github_workflows, i.tool.file, i.state.label), style = Mono.tiny, color = weak)
-                    }
-                    OutlinedButton(onClick = { vm.installCloudTool(i.tool) }, border = BorderStroke(1.dp, line),
-                        enabled = i.state != CloudWorkflowTemplates.InstallState.CURRENT) {
-                        Text(if (i.state == CloudWorkflowTemplates.InstallState.MISSING) "Repoya Kur" else "Güncelle", color = strong)
-                    }
-                }
-            }
-            vm.skillsStatus?.let { Text(it, style = Mono.small, color = weak) }
+    Text(
+        "Beceri, Tessera'ya bir işi senin istediğin gibi yapmayı öğreten kısa bir yazıdır. Uygun işte kendiliğinden kullanılır, sohbette /ad yazarak da çağırırsın.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = weak,
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { editing = NEW_SKILL to "" }) { Text("Yeni beceri") }
+        OutlinedButton(onClick = { importing = true }) { Text("GitHub'dan al") }
+    }
+    Group {
+        if (ranked.isEmpty()) Text("Henüz beceri yok.", style = MaterialTheme.typography.bodyMedium, color = weak)
+        if (ranked.size > ENOUGH_TO_FILTER) CategoryChips(ranked, category) { category = it }
+        ranked.filter { category == null || it.category == category }.forEachIndexed { i, r ->
+            if (i > 0) HorizontalDivider(color = line)
+            SkillRow(
+                r,
+                onSwitch = { vm.setSkillEnabled(r.skill.name, it) },
+                onEdit = { editing = r.skill.toMarkdown() to r.skill.name },
+                onDelete = { deleting = r.skill },
+                onUpdate = { vm.updateSkill(r.skill.name) },
+                onWarnings = { warnings = r.skill.name to it },
+            )
         }
     }
+    Text(
+        "Açık becerileri sunucudaki işler de kullanır. Bir depoya özel beceri için depoya .coder/skills/<ad>/SKILL.md dosyası ekle; aynı addaki genel becerinin yerine geçer.",
+        style = MaterialTheme.typography.bodySmall,
+        color = weak,
+    )
+    CloudTools(vm)
 
     editing?.let { (md, fallback) ->
         var text by remember(md) { mutableStateOf(md) }
@@ -288,12 +192,138 @@ fun SkillsPage(vm: ChatViewModel) {
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.uif_silinsin_mi, s.name)) },
-            text = { Text(if (s.source == Skill.Source.BUILTIN) "Yerleşik yetenek silinir; kapatmak için anahtarı da kullanabilirsiniz." else "Genel yetenek silinir.") },
+            text = { Text(if (s.source == Skill.Source.BUILTIN) "Tessera ile gelen bu beceri silinir. Yalnızca kullanılmasın istiyorsan anahtarından kapat." else "Bu beceri bütün işlerden silinir.") },
             confirmButton = { TextButton(onClick = { vm.deleteSkill(s.name); deleting = null }) { Text(stringResource(R.string.ui_sil)) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
 }
+
+@Composable
+private fun CategoryChips(
+    all: List<RankedSkill>,
+    selected: SkillCategory?,
+    onSelect: (SkillCategory?) -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        FilterChip(selected = selected == null, onClick = { onSelect(null) }, label = { Text("Tümü") })
+        for (c in SkillCategory.entries) {
+            if (all.any { it.category == c }) FilterChip(selected = selected == c, onClick = { onSelect(c.takeIf { it != selected }) }, label = { Text(c.label) })
+        }
+    }
+}
+
+/** The name, what it is for and its switch. Everything else is one tap away. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkillRow(
+    ranked: RankedSkill,
+    onSwitch: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onUpdate: () -> Unit,
+    onWarnings: (List<SkillSafety.Finding>) -> Unit,
+) {
+    val s = ranked.skill
+    val findings = remember(s) { if (s.origin != null) SkillSafety.scan(s) else emptyList() }
+    var isOpen by remember(s.name) { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clickable(onClickLabel = if (isOpen) "Kapat" else "Ayrıntılar") { isOpen = !isOpen }
+                .testTag("skill_${s.name}"),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(s.name, style = MaterialTheme.typography.titleSmall, color = strong)
+            Text(
+                if (isOpen) s.description else ranked.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = weak,
+                maxLines = if (isOpen) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            s.needsAttention(findings)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = coder.warn) }
+        }
+        TesseraFacetSwitch(
+            checked = s.enabled,
+            onCheckedChange = onSwitch,
+            activeColor = TesseraSpatialPalette.NpuFg,
+            contentDescription = s.name,
+        )
+    }
+    if (!isOpen) return
+    Text(s.facts(ranked.category), style = MaterialTheme.typography.bodySmall, color = weak)
+    s.reviewNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = weak) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (findings.isNotEmpty()) TextButton(onClick = { onWarnings(findings) }) { Text("Uyarıları oku") }
+        if (s.source != Skill.Source.REPO) TextButton(onClick = onEdit) { Text("Düzenle") }
+        if (s.origin != null && !s.origin.startsWith(FROM_EVOLUTION)) TextButton(onClick = onUpdate) { Text("Kaynağından güncelle") }
+        if (s.source != Skill.Source.REPO) TextButton(onClick = onDelete) { Text(stringResource(R.string.ui_sil), color = coder.warn) }
+    }
+}
+
+/** What the user has to look at before trusting this one; null when there is nothing. */
+private fun Skill.needsAttention(findings: List<SkillSafety.Finding>): String? =
+    when {
+        findings.isNotEmpty() -> "${findings.size} satırı gözden geçir"
+        status == Skill.Status.REVIEW_REQUIRED -> "İncelemeni bekliyor"
+        status == Skill.Status.DRAFT -> "Taslak"
+        else -> null
+    }
+
+private fun Skill.facts(category: SkillCategory): String {
+    val from =
+        when {
+            origin?.startsWith(FROM_EVOLUTION) == true || source == Skill.Source.AUTO_SYNTHESIZED -> "Tessera'nın kendi önerisi"
+            origin != null -> "GitHub'dan alındı"
+            source == Skill.Source.REPO -> "Bu deponun becerisi"
+            source == Skill.Source.BUILTIN -> "Tessera ile geldi"
+            else -> "Senin yazdığın"
+        }
+    val rate = postLoadCiSuccessRate?.let { ", ardından gelen CI'ların %${(it * 100).toInt()}'i yeşil" }.orEmpty()
+    return listOfNotNull(
+        from,
+        category.label.takeIf { category != SkillCategory.GENERAL },
+        if (usageCount > 0) "$usageCount kez kullanıldı$rate" else null,
+        "betik içerir".takeIf { hasScripts },
+        workflow?.let { "$it GitHub Actions'ta çalışır" },
+    ).joinToString(" · ")
+}
+
+/** Programs that only GitHub Actions has, such as Blender: a workflow in the repository runs them. */
+@Composable
+private fun CloudTools(vm: ChatViewModel) {
+    val repo = vm.settings.contextRepo.ifBlank { vm.settings.defaultRepo }
+    Group {
+        Title(stringResource(R.string.ui_bulut_araclari_github_actions))
+        Text(
+            if (repo.isBlank()) "Önce bir depo seç." else "$repo deposunda çalışır. Kurulu değilse Tessera gerektiğinde kendisi kurar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = weak,
+        )
+        val installs = vm.cloudInstalls
+        if (installs == null && repo.isNotBlank()) Text(stringResource(R.string.ui_kontrol_ediliyor), style = MaterialTheme.typography.bodySmall, color = weak)
+        installs?.forEach { i ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(i.tool.title, style = MaterialTheme.typography.bodyLarge, color = strong)
+                    Text(i.state.label.replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.bodySmall, color = weak)
+                }
+                if (i.state != CloudWorkflowTemplates.InstallState.CURRENT) {
+                    OutlinedButton(onClick = { vm.installCloudTool(i.tool) }) {
+                        Text(if (i.state == CloudWorkflowTemplates.InstallState.MISSING) "Kur" else "Güncelle")
+                    }
+                }
+            }
+        }
+        vm.skillsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = weak) }
+    }
+}
+
+private const val FROM_EVOLUTION = "evolution:"
+private const val ENOUGH_TO_FILTER = 8
 
 // ---- Import from GitHub ----
 
@@ -313,7 +343,7 @@ private fun ImportDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                     IconButton(onClick = { if (candidates != null) vm.clearCandidates() else onDismiss() }) {
                         Icon(if (candidates != null) Icons.AutoMirrored.Outlined.ArrowBack else Icons.Outlined.Close, "Geri", tint = strong)
                     }
-                    Text(if (candidates != null) "Bulunan yetenekler" else "GitHub'dan içe aktar", style = MaterialTheme.typography.titleLarge, color = strong)
+                    Text(if (candidates != null) "Bulunan beceriler" else "GitHub'dan al", style = MaterialTheme.typography.titleLarge, color = strong)
                 }
                 vm.importBusy?.let { Text(it + "…", style = Mono.small, color = weak) }
                 vm.importStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = weak) }
@@ -365,12 +395,14 @@ private fun ImportDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                                 Checkbox(checked = c.path in picked, onCheckedChange = { on -> picked = if (on) picked + c.path else picked - c.path },
                                     colors = CheckboxDefaults.colors(checkedColor = strong, checkmarkColor = MaterialTheme.colorScheme.surface, uncheckedColor = weak))
                                 Column(Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.ui_text_3) + c.name, style = Mono.body, color = strong)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
-                                        if (c.files.isNotEmpty()) Tag("${c.files.size} dosya")
-                                        if (c.hasScripts) Tag("betik içerir")
-                                        if (c.name in existing) Tag("üzerine yazılır")
-                                    }
+                                    Text(c.name, style = MaterialTheme.typography.titleSmall, color = strong)
+                                    val facts =
+                                        listOfNotNull(
+                                            "aynı adlı becerinin yerine geçer".takeIf { c.name in existing },
+                                            "${c.files.size} dosya".takeIf { c.files.isNotEmpty() },
+                                            "betik içerir".takeIf { c.hasScripts },
+                                        )
+                                    if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = strong)
                                     Text(c.description, style = MaterialTheme.typography.bodySmall, color = weak, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     Text(c.path, style = Mono.tiny, color = weak, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }

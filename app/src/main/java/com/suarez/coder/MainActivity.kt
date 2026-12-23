@@ -91,7 +91,15 @@ class MainActivity : ComponentActivity() {
 
                 if (showSettings) {
                     BackHandler { showSettings = false; vm.refreshSettings() }
-                    SettingsScreen(vm) { showSettings = false; vm.refreshSettings() }
+                    SettingsScreen(
+                        vm = vm,
+                        onWriteInChat = {
+                            vm.returnedDraft = it
+                            selectedTab = 0
+                            showSettings = false
+                            vm.refreshSettings()
+                        },
+                    ) { showSettings = false; vm.refreshSettings() }
                 } else {
                     val isDarkThemeNow = LocalIsDark.current
                     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -199,6 +207,11 @@ class MainActivity : ComponentActivity() {
                                             else -> SettingsScreen(
                                                 vm = vm,
                                                 embeddedInDock = true,
+                                                onWriteInChat = {
+                                                    vm.returnedDraft = it
+                                                    selectedTab = 0
+                                                    vm.refreshSettings()
+                                                },
                                             ) {
                                                 selectedTab = 0
                                                 vm.refreshSettings()

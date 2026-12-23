@@ -1250,7 +1250,7 @@ private fun HeroMetricColumn(
     }
 }
 
-/** Hem Kokpit sekmesinde hem Settings > ProvidersPage içinde kullanılan paylaşımlı Bakiye & Anahtar Havuzu kartı. */
+/** What is left at, or was spent with, every provider that has a key. Nothing at all while there is no key. */
 @Composable
 fun SapphireBalanceBadgesCard(
     vm: ChatViewModel,
@@ -1260,7 +1260,9 @@ fun SapphireBalanceBadgesCard(
 ) {
     val s = vm.settings
     val haptic = LocalHapticFeedback.current
-    val hasLow = balances.any { it.lowBalance }
+    val shown = balances.filter { s.keyFor(it.provider).isNotBlank() }
+    if (shown.isEmpty()) return
+    val hasLow = shown.any { it.lowBalance }
 
     TesseraSurfaceCard(
         borderColor = if (hasLow) TesseraSpatialPalette.AlertCoral.copy(alpha = 0.45f) else null,
@@ -1279,12 +1281,12 @@ fun SapphireBalanceBadgesCard(
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "Canlı API Bakiyeleri & Anahtar Havuzu",
+                        "Bakiye ve harcama",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "OpenRouter & DeepSeek canlı bakiye; diğerleri yerel kullanım özeti.",
+                        "Bakiyesini bildirmeyen sağlayıcılarda bu telefondan harcanan görünür.",
                         style = MaterialTheme.typography.bodySmall,
                         color = coder.muted,
                         maxLines = 2,
@@ -1304,7 +1306,7 @@ fun SapphireBalanceBadgesCard(
                     )
                 }
             }
-            balances.forEach { b ->
+            shown.forEach { b ->
                 val poolCount = CredentialPoolManager.parseKeys(s.keyFor(b.provider)).size
                 val badge =
                     when {
@@ -1320,7 +1322,7 @@ fun SapphireBalanceBadgesCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.size(7.dp).clip(CircleShape).background(badge))
                         Text(
-                            b.provider.label + if (poolCount > 1) " ($poolCount× havuz)" else "",
+                            b.provider.label + if (poolCount > 1) ", $poolCount anahtar" else "",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )

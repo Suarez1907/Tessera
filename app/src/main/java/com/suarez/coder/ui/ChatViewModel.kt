@@ -125,6 +125,13 @@ class ChatViewModel(
     // Declared early: init code below may reach these before their own sections in this file.
     val skillsCtl by lazy { SkillsController(viewModelScope, { agent }) }
     val costs by lazy { CostController(settings, { ledger }, { evoStore }) }
+    val abilitiesCtl by lazy {
+        AbilitiesController(
+            scope = viewModelScope,
+            client = { if (settings.sandboxUrl.isBlank()) null else buildPersistentRunnerClient(runnerAddress) },
+            own = { com.suarez.coder.execution.AbilitiesToShare(agent.tools.skills?.globals().orEmpty(), com.suarez.coder.mcp.McpRegistry.serversFromJson(settings.mcpServers)) },
+        )
+    }
     val mcp by lazy { McpController(viewModelScope, settings, { agent.tools }, { refreshSettings() }) }
     val edgeModels by lazy { EdgeModelController(getApplication(), viewModelScope, settings) { refreshSettings() } }
     val evals by lazy { EvalController(getApplication(), viewModelScope, settings, evoStore) { evoStatus = it } }

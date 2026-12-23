@@ -715,6 +715,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
                 a.botProfile?.sanitized()?.readOnly != true,
         swarmMaxBranches = settings.swarmMaxBranches,
         voiceTranscript = pendingVoiceTranscript.trim().take(600),
+        instructions = settings.customInstructions,
         visualProofEnabled = effectiveVisualProofEnabled(),
         // Locked red line: allowAutoMerge stays false (never forwarded as true);
         // autoRelease only fires when the prompt queue is drained.

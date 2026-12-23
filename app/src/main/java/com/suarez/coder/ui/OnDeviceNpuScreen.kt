@@ -43,6 +43,9 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import com.suarez.coder.ui.components.DisclosureSection
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -214,8 +217,8 @@ fun OnDeviceNpuScreen(
                     .statusBarsPadding(),
         ) {
             TesseraScreenHeader(
-                title = "Cihaz-İçi NPU",
-                subtitle = "ONNX Runtime 1.32 · ${activeAccel.badgeLabel} · ${embState.vectorDim}-dim",
+                title = "Telefondaki zekâ",
+                subtitle = "Burada çalışan hiçbir şey bulut maliyeti yazmaz",
                 vm = vm,
                 telemetry = telemetry,
                 leading = {
@@ -244,7 +247,7 @@ fun OnDeviceNpuScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // 1. The model on the phone: where it runs, its measured speed and size
+                // 1. What the phone does for the work, and how fast
                 item(key = "npu-hero") {
                     TesseraDarkSapphireCard(showMosaicGrid = true) {
                         Column(
@@ -254,211 +257,93 @@ fun OnDeviceNpuScreen(
                                     .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        "Cihazdaki arama modeli",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = Color.White,
-                                    )
-                                    Text(
-                                        "NPU yoksa işlemcide, model yoksa kelime aramasıyla çalışır",
-                                        style = Mono.tiny,
-                                        color = Color.White.copy(alpha = 0.74f),
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = accelColor.copy(alpha = 0.22f),
-                                    border = BorderStroke(0.7.dp, accelColor.copy(alpha = 0.55f)),
-                                ) {
-                                    Text(
-                                        activeAccel.badgeLabel,
-                                        style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        NpuHeroStatBox(
-                                            label = "Gecikme",
-                                            value = latencyText,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        NpuHeroStatBox(
-                                            label = "Benzerlik",
-                                            value = cosineText,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        NpuHeroStatBox(
-                                            label = "Boyut",
-                                            value = sizeText,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        NpuHeroStatBox(
-                                            label = "Vektör",
-                                            value = "${embState.vectorDim}-dim",
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-
+                            Text(
+                                if (isReady) unified.fileName.substringBeforeLast('.').ifBlank { "Arama modeli hazır" } else "Arama modeli indirilmedi",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                            )
                             Text(
                                 npuRoleLine(s.executionMode, s.npuGuidedVpsExecution),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = Color.White.copy(alpha = 0.85f),
                             )
-
-                            if (embState.benchmarkSummary.isNotBlank()) {
+                            if (!isReady) {
                                 Text(
-                                    embState.benchmarkSummary,
-                                    style = Mono.tiny,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    unified.fileName.ifBlank { "Model seçilmedi (BM25/VPS aktif)" },
-                                    style = Mono.tiny,
+                                    "Model inene kadar dosyalar kelime aramasıyla bulunur.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.72f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                                 )
-                                Button(
-                                    onClick = { vm.benchmarkEmbeddings() },
-                                    enabled = !embState.isBenchmarking,
-                                    colors =
-                                        ButtonDefaults.buttonColors(
-                                            containerColor = TesseraSpatialPalette.AccentAzure,
-                                            contentColor = Color.White,
-                                        ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        if (embState.isBenchmarking) "Test..." else "Canlı Test (ms)",
-                                        style = Mono.tiny.copy(fontWeight = FontWeight.SemiBold),
-                                    )
+                            } else {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    NpuHeroStatBox("Çalıştığı yer", activeAccel.placeName(), Modifier.weight(1f))
+                                    NpuHeroStatBox("Arama süresi", embState.lastBenchmarkMs?.let { "$it ms" } ?: "Ölçülmedi", Modifier.weight(1f))
+                                    NpuHeroStatBox("Boyut", sizeText, Modifier.weight(1f))
                                 }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                listOf(
-                                    OnDeviceEmbeddingManager.NATIVE_DIMS to "Tam 768-dim",
-                                    OnDeviceEmbeddingManager.MATRYOSHKA_DIMS to "Hafif 256-dim",
-                                ).forEach { (dimValue, dimLabel) ->
-                                    val selected = embState.targetVectorDim == dimValue
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) TesseraSpatialPalette.AccentAzure else Color.White.copy(alpha = 0.12f),
-                                        border =
-                                            BorderStroke(
-                                                width = 0.8.dp,
-                                                color = if (selected) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.2f),
-                                            ),
-                                        modifier = Modifier.clickable { vm.setEmbeddingTargetDim(dimValue) },
-                                    ) {
-                                        Text(
-                                            text = dimLabel,
-                                            style = Mono.micro.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { vm.benchmarkEmbeddings() },
+                                        enabled = !embState.isBenchmarking,
+                                        colors = ButtonDefaults.buttonColors(containerColor = TesseraSpatialPalette.AccentAzure, contentColor = Color.White),
+                                    ) { Text(if (embState.isBenchmarking) "Ölçülüyor…" else "Hızını ölç") }
+                                    OutlinedButton(onClick = { vm.runHybridSearchDiagnostic() }, enabled = !vm.hybridSearchTesting) {
+                                        Text(if (vm.hybridSearchTesting) "Aranıyor…" else "Bir arama dene", color = Color.White)
                                     }
                                 }
-                                Spacer(Modifier.weight(1f))
-                                OutlinedButton(
-                                    onClick = { vm.runHybridSearchDiagnostic() },
-                                    enabled = !vm.hybridSearchTesting,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        if (vm.hybridSearchTesting) "Aranıyor..." else "Hibrit Arama Testi",
-                                        style = Mono.micro,
-                                        color = Color.White,
-                                    )
-                                }
                             }
-
-                            Text(
-                                "İndeks: ${intel.indexedFilesCount} dosya / ${intel.indexedChunksCount} parça · Arşiv: ${intel.offlineDecisionCount} karar · ${intel.offlinePrCount} PR · ${intel.offlineRecoveryCount} kurtarma · Vision: ${if (intel.visionTowerReady) "Aktif" else "Pasif"}",
-                                style = Mono.micro,
-                                color = Color.White.copy(alpha = 0.78f),
-                            )
-
                             if (vm.hybridSearchTestResult.isNotBlank()) {
-                                Text(
-                                    "Hibrit Sonuç: ${vm.hybridSearchTestResult}",
-                                    style = Mono.micro,
-                                    color = Color(0xFFA7F3D0),
-                                )
+                                Text(vm.hybridSearchTestResult, style = Mono.tiny, color = Color(0xFFA7F3D0))
                             }
-
                             if (embState.lastErrorDiagnostics.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = Color.Black.copy(alpha = 0.28f),
-                                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    SelectionContainer {
-                                        Text(
-                                            "Motor Teşhisi: ${embState.lastErrorDiagnostics}",
-                                            style = Mono.micro,
-                                            color = Color(0xFFFDE68A),
-                                            modifier = Modifier.padding(10.dp),
-                                        )
-                                    }
+                                SelectionContainer {
+                                    Text(embState.lastErrorDiagnostics, style = Mono.tiny, color = Color(0xFFFDE68A))
                                 }
                             }
                         }
                     }
                 }
 
-                // 1b. Yürütme Modu 3'lü Seçici (Sıfır VPS · Hibrit · VPS Persistent)
+                // 1b. Where work runs
                 item(key = "execution-mode-selector") {
                     ExecutionModeSelectorCard(vm = vm)
                 }
 
                 // 2. Model choice
                 item(key = "npu-model-comparison") {
+                    val statusLabel =
+                        when (unified.status) {
+                            OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> {
+                                "İndirilmedi"
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+                                val mb = unified.downloadedBytes / (1024f * 1024f)
+                                val tot = unified.totalBytes / (1024f * 1024f)
+                                if (unified.totalBytes > 0L) {
+                                    String.format(Locale.US, "%%%d · %.1f MB / %.1f MB", unified.progressPercent, mb, tot)
+                                } else {
+                                    String.format(Locale.US, "İndiriliyor · %.1f MB", mb)
+                                }
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
+                                "İptal edildi"
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.READY -> {
+                                String.format(
+                                    Locale.US,
+                                    "Hazır · %s (%.1f MB%s)",
+                                    unified.fileName.ifBlank { "model.onnx" },
+                                    unified.downloadedBytes / (1024f * 1024f),
+                                    if (unified.tokenizerReady) "" else ", sözlük dosyası eksik",
+                                )
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.ERROR -> {
+                                "Hata: ${unified.errorMessage ?: "bilinmeyen"}"
+                            }
+                        }
+
                     TesseraSurfaceCard {
                         Column(
                             modifier = Modifier.padding(18.dp),
@@ -474,12 +359,12 @@ fun OnDeviceNpuScreen(
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "Arama modeli seç",
+                                        "Arama modeli",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        "Seçtiğin model ayrıca indirilir",
+                                        "Seç, indir ve açık bırak. Uygulamanın içinde gelmez, ayrıca iner.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = coder.muted,
                                     )
@@ -509,64 +394,15 @@ fun OnDeviceNpuScreen(
                                     },
                                 )
                             }
-                        }
-                    }
-                }
-
-                // 3. ONNX Model İndirme & Dosya Seçici Yönetimi (TesseraFacetSwitch)
-                item(key = "npu-model-manager") {
-                    val statusLabel =
-                        when (unified.status) {
-                            OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> {
-                                "İndirilmedi"
-                            }
-
-                            OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
-                                val mb = unified.downloadedBytes / (1024f * 1024f)
-                                val tot = unified.totalBytes / (1024f * 1024f)
-                                if (unified.totalBytes > 0L) {
-                                    String.format(Locale.US, "%%%d · %.1f MB / %.1f MB", unified.progressPercent, mb, tot)
-                                } else {
-                                    String.format(Locale.US, "İndiriliyor · %.1f MB", mb)
-                                }
-                            }
-
-                            OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
-                                "İptal edildi"
-                            }
-
-                            OnDeviceEmbeddingManager.DownloadStatus.READY -> {
-                                String.format(
-                                    Locale.US,
-                                    "Hazır · %s (%.1f MB%s)",
-                                    unified.fileName.ifBlank { "model.onnx" },
-                                    unified.downloadedBytes / (1024f * 1024f),
-                                    if (unified.tokenizerReady) " · Tokenizer ✓" else " · Tokenizer eksik",
-                                )
-                            }
-
-                            OnDeviceEmbeddingManager.DownloadStatus.ERROR -> {
-                                "Hata: ${unified.errorMessage ?: "bilinmeyen"}"
-                            }
-                        }
-
-                    TesseraSurfaceCard {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
+                            HorizontalDivider(color = coder.border)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                TesseraDuotoneIcon(
-                                    icon = Icons.Outlined.Memory,
-                                    tone = TesseraTone.NPU,
-                                )
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "Cihaz-İçi ONNX Modeli",
+                                        "İşlerde kullan",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
@@ -587,7 +423,7 @@ fun OnDeviceNpuScreen(
                                     checked = unified.enabled,
                                     onCheckedChange = { vm.setUnifiedEmbeddingEnabled(it) },
                                     activeColor = TesseraSpatialPalette.NpuFg,
-                                    contentDescription = "Cihaz-İçi ONNX Motoru",
+                                    contentDescription = "Arama modelini işlerde kullan",
                                 )
                             }
 
@@ -605,24 +441,6 @@ fun OnDeviceNpuScreen(
                                     )
                                 }
                             }
-
-                            OutlinedTextField(
-                                value = modelUrl,
-                                onValueChange = {
-                                    modelUrl = it
-                                    s.embeddingGemmaModelUrl = it
-                                },
-                                label = { Text(stringResource(R.string.ui_onnx_onnx_model_url)) },
-                                singleLine = true,
-                                textStyle = Mono.tiny,
-                                shape = RoundedCornerShape(14.dp),
-                                colors =
-                                    OutlinedTextFieldDefaults.colors(
-                                        unfocusedBorderColor = coder.border,
-                                        focusedBorderColor = TesseraSpatialPalette.NpuFg,
-                                    ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
 
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
@@ -646,7 +464,7 @@ fun OnDeviceNpuScreen(
                                         Spacer(Modifier.width(5.dp))
                                         Text(
                                             if (unified.status == OnDeviceEmbeddingManager.DownloadStatus.READY) {
-                                                "Yeniden İndir"
+                                                "Yeniden indir"
                                             } else {
                                                 "İndir"
                                             },
@@ -672,6 +490,38 @@ fun OnDeviceNpuScreen(
                                         Text(stringResource(R.string.ui_sil), color = TesseraSpatialPalette.AlertCoral)
                                     }
                                 }
+                            }
+                            DisclosureSection("Gelişmiş · adres ve ayrıntı düzeyi") {
+                                OutlinedTextField(
+                                    value = modelUrl,
+                                    onValueChange = {
+                                        modelUrl = it
+                                        s.embeddingGemmaModelUrl = it
+                                    },
+                                    label = { Text(stringResource(R.string.ui_onnx_onnx_model_url)) },
+                                    singleLine = true,
+                                    textStyle = Mono.tiny,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors =
+                                        OutlinedTextFieldDefaults.colors(
+                                            unfocusedBorderColor = coder.border,
+                                            focusedBorderColor = TesseraSpatialPalette.NpuFg,
+                                        ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        OnDeviceEmbeddingManager.NATIVE_DIMS to "Tam ayrıntı",
+                                        OnDeviceEmbeddingManager.MATRYOSHKA_DIMS to "Hafif",
+                                    ).forEach { (dims, name) ->
+                                        FilterChip(selected = embState.targetVectorDim == dims, onClick = { vm.setEmbeddingTargetDim(dims) }, label = { Text(name) })
+                                    }
+                                }
+                                Text(
+                                    "Dizinde ${intel.indexedFilesCount} dosya, arşivde ${intel.offlineDecisionCount} karar ve ${intel.offlinePrCount} PR var.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = coder.muted,
+                                )
                             }
                         }
                     }
@@ -710,12 +560,12 @@ fun OnDeviceNpuScreen(
                     )
                 }
 
-                // 4. EmbeddingGemma 2 Vision Tower (Görsel → Compose/UI Ortak Uzay)
+                // 4. The same search for pictures
                 item(key = "npu-vision-tower") {
                     val vStatusLabel =
                         when (visionTower.status) {
                             OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> {
-                                "İndirilmedi (yokken metin-only sürer)"
+                                "Ekran görüntüsünden ilgili ekranı bulur. İndirilmedi."
                             }
 
                             OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
@@ -762,7 +612,7 @@ fun OnDeviceNpuScreen(
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "EmbeddingGemma 2 Vision Tower",
+                                        "Görsel arama modeli",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
@@ -783,7 +633,7 @@ fun OnDeviceNpuScreen(
                                     checked = visionTower.enabled,
                                     onCheckedChange = { vm.setVisionTowerEnabled(it) },
                                     activeColor = TesseraSpatialPalette.CockpitFg,
-                                    contentDescription = "Vision Tower Etkin",
+                                    contentDescription = "Görsel aramayı kullan",
                                 )
                             }
 
@@ -802,23 +652,25 @@ fun OnDeviceNpuScreen(
                                 }
                             }
 
-                            OutlinedTextField(
-                                value = visionUrl,
-                                onValueChange = {
-                                    visionUrl = it
-                                    s.embeddingGemmaVisionOnnxUrl = it
-                                },
-                                label = { Text(stringResource(R.string.ui_vision_tower_onnx_url)) },
-                                singleLine = true,
-                                textStyle = Mono.tiny,
-                                shape = RoundedCornerShape(14.dp),
-                                colors =
-                                    OutlinedTextFieldDefaults.colors(
-                                        unfocusedBorderColor = coder.border,
-                                        focusedBorderColor = TesseraSpatialPalette.CockpitFg,
-                                    ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            DisclosureSection("Gelişmiş · model adresi") {
+                                OutlinedTextField(
+                                    value = visionUrl,
+                                    onValueChange = {
+                                        visionUrl = it
+                                        s.embeddingGemmaVisionOnnxUrl = it
+                                    },
+                                    label = { Text(stringResource(R.string.ui_vision_tower_onnx_url)) },
+                                    singleLine = true,
+                                    textStyle = Mono.tiny,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors =
+                                        OutlinedTextFieldDefaults.colors(
+                                            unfocusedBorderColor = coder.border,
+                                            focusedBorderColor = TesseraSpatialPalette.CockpitFg,
+                                        ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
 
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
@@ -842,9 +694,9 @@ fun OnDeviceNpuScreen(
                                         Spacer(Modifier.width(5.dp))
                                         Text(
                                             if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.READY) {
-                                                "Vision Tower Yeniden İndir"
+                                                "Yeniden indir"
                                             } else {
-                                                "Vision Tower İndir"
+                                                "İndir"
                                             },
                                         )
                                     }
@@ -867,6 +719,8 @@ fun OnDeviceNpuScreen(
                         }
                     }
                 }
+
+                item(key = "npu-language-model") { LanguageModelCard(vm) }
 
                 item(key = "npu-bottom-spacer") {
                     Spacer(Modifier.navigationBarsPadding().height(12.dp))
@@ -1025,13 +879,13 @@ fun ExecutionModeSelectorCard(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Yürütme Modu",
+                        "İşler nerede yürüsün",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         "Aktif: ${effectiveMode.badgeLabel}" +
-                            if (effectiveMode != selectedMode) " (Seçili: ${selectedMode.badgeLabel} → düşüldü)" else "",
+                            if (effectiveMode != selectedMode) " (${selectedMode.badgeLabel} seçili, ama şu an ulaşılamıyor)" else "",
                         style = Mono.tiny,
                         color = coder.muted,
                         modifier = Modifier.testTag("exec_mode_active_label"),
@@ -1094,5 +948,46 @@ fun ExecutionModeSelectorCard(
                 )
             }
         }
+    }
+}
+
+private fun OnnxEmbeddingEngine.ActiveAccelerator.placeName(): String =
+    when (this) {
+        OnnxEmbeddingEngine.ActiveAccelerator.NNAPI -> "NPU"
+        OnnxEmbeddingEngine.ActiveAccelerator.CPU -> "İşlemci"
+        OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> "Kelime araması"
+    }
+
+/** A small language model on the phone: for what must not leave it, and for what the cloud is too much. */
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun LanguageModelCard(vm: ChatViewModel) {
+    val s = vm.settings
+    val pick =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) vm.importTier0Model(uri)
+        }
+    Group {
+        Title(
+            "Küçük dil modeli",
+            "İsteğe bağlı. .litertlm veya .task uzantılı bir model dosyası seçersin; NPU, GPU ya da işlemcide çalışır. Dosya yoksa bu işleri basit kurallar yapar.",
+        )
+        Text(
+            s.tier0ModelPath.substringAfterLast('/').ifBlank { "Model seçilmedi, basit kurallar kullanılıyor" },
+            style = MaterialTheme.typography.bodySmall,
+            color = coder.muted,
+        )
+        vm.tier0ImportNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = coder.muted) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text(stringResource(R.string.ui_model_dosyasi_sec)) }
+            if (s.tier0ModelPath.isNotBlank()) {
+                TextButton(onClick = {
+                    s.tier0ModelPath = ""
+                    vm.refreshSettings()
+                }) { Text(stringResource(R.string.ui_modeli_kaldir), color = coder.warn) }
+            }
+        }
+        SwitchSetting("Sesli notu düzenle", "Dağınık konuşmayı maddelere çevirir", s.tier0Voice) { s.tier0Voice = it }
+        SwitchSetting("Basit isteği ayır", "Bağlantı yokken basit işi sıraya alır", s.tier0Classify) { s.tier0Classify = it }
     }
 }

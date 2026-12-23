@@ -13,6 +13,10 @@ data class McpServerConfig(
     val readOnly: Boolean = true,
     val stdioCommand: String = "",
     val stdioArgs: List<String> = emptyList(),
+    /** For the program: its keys and settings. */
+    val env: Map<String, String> = emptyMap(),
+    /** Sent with every request, for servers that take their key in a header of their own. */
+    val headers: Map<String, String> = emptyMap(),
 ) {
     fun isStdio(): Boolean = stdioCommand.isNotBlank() || endpointUrl.startsWith("stdio://", ignoreCase = true)
 }
@@ -156,6 +160,7 @@ class McpClient(
         h["Content-Type"] = "application/json"
         h["Accept"] = "application/json, text/event-stream"
         sessions[server.name]?.let { h["Mcp-Session-Id"] = it }
+        if (keepAuth) h += server.headers
         if (keepAuth) server.authHeader?.takeIf { it.isNotBlank() }?.let { h["Authorization"] = it }
         return h
     }

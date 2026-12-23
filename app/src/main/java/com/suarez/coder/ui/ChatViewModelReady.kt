@@ -56,6 +56,8 @@ internal fun ChatViewModel.getRunnerReady() {
         val repo = runnerRepo(a, target)
         if (repo.isBlank()) return@launch
         val base = resolveVpsBaseBranch(a, repo, target.branch)
-        if (buildPersistentRunnerClient(address).warmUp(repo, base)) runnerReadiness.answered(address)
+        val there = buildPersistentRunnerClient(address).warmUp(repo, base) ?: return@launch
+        runnerReadiness.answered(address)
+        abilitiesCtl.shareIfNew(there.abilities)
     }
 }
