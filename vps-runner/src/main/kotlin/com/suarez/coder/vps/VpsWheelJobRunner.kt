@@ -292,13 +292,6 @@ class VpsWheelJobRunner(
         val isUsable: Boolean get() = text.isNotBlank() || toolCalls.isNotEmpty()
     }
 
-    /** What came of asking one question several times at once: [unused] replies came too, and [stopped] requests were still running. */
-    private class Race(
-        val reply: LlmResponse,
-        val unused: List<LlmResponse> = emptyList(),
-        val stopped: Int = 0,
-    )
-
     private data class ReadSearchEntry(
         val tool: String,
         val normalizedArgs: String,
@@ -5129,9 +5122,6 @@ class VpsWheelJobRunner(
             /** Claude's cache of the conversation holds for one effort only, and a thought of its own that was cut off cannot go back. */
             private val isClaude: Boolean get() = ClaudeMessagesClient.serves(worker.baseUrl, worker.model)
 
-            /** Speed counts more than money: every turn is asked several times at once, and the first good reply is taken. */
-            private val turbo: Boolean get() = freeRouter == null && coreSwitches(worker).isOn("turbo", LayerCost.PAID, defaultOn = false)
-
             /** One model call. A model that fails hands over to the job's other models; a busy one is waited for. */
             private suspend fun call(
                 messages: List<JSONObject>,
@@ -5143,40 +5133,34 @@ class VpsWheelJobRunner(
                 val spentBefore = telemetry.estimatedUsd
                 val mayCut = toolDefinitions != null && !isClaude && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(worker).isOn("think_cap", LayerCost.FREE)
                 val decision = gearCtl.resolveTurnEffort(effort, recordTelemetry = true)
-                val race =
+                val resp =
                     outlastOutages {
-                        firstUsable(if (toolDefinitions != null && turbo) TURBO_TRIES else 1) { attempt ->
-                            callLlmMessages(
-                                watchdog = watchdog,
-                                binding = worker,
-                                messages = messages,
-                                decision = decision,
-                                includeTools = toolDefinitions != null,
-                                readOnly = spec.readOnly,
-                                secretMasker = secretMasker,
-                                immutablePrefixCount = 1,
-                                sse = ::emit,
-                                freeTier = freeTier,
-                                stallFailoverCandidates = backups(),
-                                customTools = toolDefinitions,
-                                allowEmptyResponse = true,
-                                repairToolArgs = true,
-                                maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
-                                mustCallTool = cutThoughts > 0,
-                                streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
-                                live = ctx.live.takeIf { attempt == 0 && branch == null && toolDefinitions != null },
-                            )
-                        }
+                        callLlmMessages(
+                            watchdog = watchdog,
+                            binding = worker,
+                            messages = messages,
+                            decision = decision,
+                            includeTools = toolDefinitions != null,
+                            readOnly = spec.readOnly,
+                            secretMasker = secretMasker,
+                            immutablePrefixCount = 1,
+                            sse = ::emit,
+                            freeTier = freeTier,
+                            stallFailoverCandidates = backups(),
+                            customTools = toolDefinitions,
+                            allowEmptyResponse = true,
+                            repairToolArgs = true,
+                            maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
+                            mustCallTool = cutThoughts > 0,
+                            streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
+                            live = ctx.live.takeIf { branch == null && toolDefinitions != null },
+                        )
                     }
-                val resp = race.reply
                 cutThoughts = if (!resp.isUsable && resp.truncated) cutThoughts + 1 else 0
                 // A stream the reader cut has no token count of its own. Its input was the conversation so far, most of it cached.
                 val known = session?.contextTokens?.takeIf { resp.truncated && resp.usage.input == 0L && it > 0L }
                 val usage = if (known == null) resp.usage else resp.usage.copy(input = known, cached = known)
                 telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, resp.servedBy ?: worker, usage, roleOverride = role)
-                race.unused.forEach { telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, worker, it.usage, roleOverride = "turbo") }
-                // Nobody counts the tokens of a request that was stopped. It wrote as long as the one that won, so it is booked like it.
-                repeat(race.stopped) { telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, worker, usage, roleOverride = "turbo") }
                 return CoreReply(
                     text = resp.text,
                     rawMessage = resp.rawMessage,
@@ -5187,34 +5171,6 @@ class VpsWheelJobRunner(
                     costUsd = (telemetry.estimatedUsd - spentBefore).coerceAtLeast(0.0),
                     truncated = resp.truncated,
                 )
-            }
-
-            /**
-             * Asks the same question [times] times at once and takes the first reply that holds an answer or a tool call. How long a model
-             * thinks differs a lot from one try to the next, and nothing it writes has an effect before its reply is taken.
-             */
-            private suspend fun firstUsable(
-                times: Int,
-                ask: suspend (attempt: Int) -> LlmResponse,
-            ): Race {
-                if (times <= 1) return Race(ask(0))
-                return coroutineScope {
-                    val running = (0 until times).map { attempt -> async { runCatching { ask(attempt) } } }.toMutableList()
-                    val unusable = ArrayList<LlmResponse>()
-                    var failure: Throwable? = null
-                    while (running.isNotEmpty()) {
-                        val (done, result) = select { running.forEach { one -> one.onAwait { one to it } } }
-                        running -= done
-                        val reply = result.getOrElse { failure = failure ?: it; null } ?: continue
-                        if (reply.isUsable && !reply.truncated) {
-                            running.forEach { it.cancel() }
-                            return@coroutineScope Race(reply, unusable, running.size)
-                        }
-                        unusable += reply
-                    }
-                    val best = unusable.firstOrNull { it.isUsable } ?: unusable.firstOrNull() ?: throw failure!!
-                    Race(best, unusable - best)
-                }
             }
 
             /**
@@ -9416,7 +9372,6 @@ class VpsWheelJobRunner(
         /** The worker waits for the architect, so an answer that takes longer than this comes too late. */
         private const val CORE_ARCHITECT_LIMIT_MS = 240_000L
 
-        private const val TURBO_TRIES = 3
 
         /** After this many cut thoughts in a row the model may think as long as it wants, so the cap can never hold up a job. */
         private const val MAX_CUT_THOUGHTS = 2

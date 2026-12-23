@@ -8,10 +8,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Whole jobs on the core harness, from the description of the work to the draft pull request. */
 class CoreHarnessJobTest : CoreJobTestBase() {
@@ -364,34 +360,6 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertEquals("a heredoc is no set-up", emptyList<String>(), job.payloads("tool_result").map { it.getString("preview") }.filter { "BLOCKED" in it })
         val last = requests.map { messages(it) }.first { "[SWARM v2" in it[1] }
         assertTrue(last[1], "Do not go through finished parts again" in last[1])
-    }
-
-    @Test
-    fun turboTakesTheFirstGoodReplyAndWaitsForNoOther() {
-        val asked = ConcurrentHashMap<Int, AtomicInteger>()
-        val released = CountDownLatch(1)
-        answer = { request ->
-            val turn = messages(request).size
-            val nth = asked.getOrPut(turn) { AtomicInteger() }.incrementAndGet()
-            val good = if (turn == 2) response(edit("\"hello\"", "\"hello world\"")) else response(call("finish", "summary" to "hello() now greets the world."))
-            when (nth) {
-                1 -> response(reasoning = "so so so").apply { getJSONArray("choices").getJSONObject(0).put("finish_reason", "length") }
-                2 -> good
-                else -> good.also { released.await(20, TimeUnit.SECONDS) }
-            }
-        }
-
-        val startedAt = System.nanoTime()
-        val job = run(spec(evalOnly = true, flags = mapOf("TESSERA_CORE_TURBO" to true)))
-        val seconds = (System.nanoTime() - startedAt) / 1_000_000_000
-        released.countDown()
-
-        assertEquals(job.trace(), "completed", job.status)
-        assertTrue(job.payloads("eval_result").single().getBoolean("passed"))
-        assertTrue("nobody waited for the slow ones: $seconds s", seconds < 15)
-        assertEquals(mapOf(2 to 3, 4 to 3), asked.mapValues { it.value.get() })
-        val bill = JSONObject(job.events.last().data).getJSONArray("modelBreakdown").let { b -> (0 until b.length()).associate { b.getJSONObject(it).let { m -> m.getString("role") to m.getInt("calls") } } }
-        assertEquals("the unused ones are on the bill", mapOf("worker" to 2, "turbo" to 4), bill)
     }
 
     @Test
