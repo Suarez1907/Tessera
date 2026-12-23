@@ -58,6 +58,63 @@ OpenAI-compatible endpoint), or the same Azure deployment against `codex`. A run
 `BENCH_TESSERA_PRICE` re-prices Tessera's token telemetry with the same list, so both sides of a same-model
 comparison are priced alike (the runner's own table may not know every Bedrock or Azure model).
 
+## Results: twelve tasks, December 2026
+
+One run per task and row: Kiro's on Dec 19, all others on Dec 22 and 23. Every agent got the same prompt and was judged by the
+same hidden tests, on one VPS with 4 cores that also runs the live service. The time is the agent's own work, without the hidden
+tests. Costs are list prices, recomputed from the token counts; Kiro reports none.
+
+| Agent | Model | Solved | Time | Cost |
+| --- | --- | --- | --- | --- |
+| **All twelve tasks** | | | | |
+| Kiro | Claude Sonnet 5.5 | 8/12 | 4,874 s | - |
+| Tessera, core loop | Amazon Ergo | 8/12 | 6,667 s | $6.90 |
+| Tessera, core loop | Qwen4-35B-A3B | 8/12 | 8,779 s | $0.09 |
+| Tessera, `minimal` loop | Amazon Ergo | 8/12 | 11,102 s | $9.00 |
+| Tessera, core loop | DeepSeek-V4.1-Flash | 7/12 | 18,691 s | $0.78 |
+| **The six tasks that every agent ran** | | | | |
+| Kiro | Claude Sonnet 5.5 | 6/6 | 669 s | - |
+| Tessera, core loop | Amazon Ergo | 6/6 | 1,702 s | $1.89 |
+| Tessera, core loop | Qwen4-35B-A3B | 6/6 | 2,586 s | $0.02 |
+| Tessera, `wheel` loop (the former default) | Amazon Ergo | 5/6 | 3,159 s | $3.78 |
+| Tessera, core loop | DeepSeek-V4.1-Flash | 6/6 | 4,249 s | $0.20 |
+| Tessera, `minimal` loop | DeepSeek-V4.1-Flash | 6/6 | 4,602 s | $0.18 |
+| Tessera, `minimal` loop | Amazon Ergo | 6/6 | 5,852 s | $3.61 |
+| Claude Code | Amazon Ergo | 6/6 | 7,574 s | $4.26 |
+
+A second run of two rows on these six tasks came out close to the first: the core loop on Ergo took 1,685 s and $1.66, the
+`minimal` loop 5,566 s and $3.26, both with 6 of 6.
+
+Seconds per task, with an F where the hidden tests failed:
+
+| Task | Kiro | Core, Ergo | Core, Qwen4 | Core, DeepSeek | `minimal`, Ergo | Claude Code, Ergo |
+| --- | --- | --- | --- | --- | --- | --- |
+| core-31109f50f8 | F 1,072 | F 1,844 | F 2,038 | F 3,058 | F 686 | |
+| core-3412690193 | 63 | 109 | 194 | 382 | 840 | 728 |
+| core-452e7bc8dd | 334 | 472 | 418 | 727 | 1,023 | 724 |
+| core-6d6faae611 | F 335 | F 388 | F 413 | F 1,094 | F 1,660 | |
+| core-976fe4158f | 43 | 189 | 408 | 393 | 893 | 2,043 |
+| core-aa40a9a0a1 | F 306 | F 394 | F 640 | F 2,140 | F 464 | |
+| vps-runner-1f7bdf55dc | 60 | 225 | 279 | 332 | 482 | 342 |
+| vps-runner-2168a903a6 | 588 | 1,247 | 1,588 | 2,775 | 972 | 1,544 |
+| vps-runner-73ee32d873 | 104 | 522 | 941 | 1,502 | 1,119 | 1,971 |
+| vps-runner-a9cfac4f14 | 1,415 | 525 | 949 | F 3,600 | 755 | 510 |
+| vps-runner-aa3bef3d52 | F 489 | F 567 | F 565 | F 1,775 | F 713 | |
+| vps-runner-c7b39ffc75 | 65 | 185 | 346 | 913 | 1,495 | 1,766 |
+
+What these numbers do not say:
+
+- **Who solves more.** 8 of 12 means 39-86% with 95% confidence, and a second run of the same agent changes one or two tasks:
+  the core on Ergo lost vps-runner-a9cfac4f14 in one of two runs, the `minimal` loop solved core-aa40a9a0a1 in one of two. The core
+  is faster and cheaper than the other loops; a better success rate is not shown.
+- **What Claude Code does with Claude.** It is made for Claude models. Here it ran on Ergo through a proxy that translates the API.
+- **How fast DeepSeek and Qwen4 can be.** Both ran on AMD Token Lab, which was often busy.
+- **The four tasks that nearly every run failed.** core-31109f50f8, core-6d6faae611, core-aa40a9a0a1 and vps-runner-aa3bef3d52 hinge on details that the
+  prompt does not give.
+
+One pass of the `minimal` loop on core-aa40a9a0a1 counts as failed: it had copied the fix from GitHub, which evaluation jobs cannot
+reach any more.
+
 ## Reading the report (`report.py`)
 
 - Pass rate with a **Wilson 95% interval**. The set has 68 validated tasks (28 `core`, 40 `vps-runner`; difficulty 1/2/3: 16/23/29). With a `limit` of 10–20 the interval is wide; that is the honest answer.
