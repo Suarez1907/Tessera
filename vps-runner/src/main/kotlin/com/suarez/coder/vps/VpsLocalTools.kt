@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -106,6 +107,8 @@ class VpsLocalTools(
         val conflictingFiles: List<String> = emptyList(),
         val summary: String = "",
         val codeFilesChanged: Boolean = false,
+        /** True when the base branch was merged and no commit was rewritten. After a conflict that merge is under way, with the conflicts in the files. */
+        val merged: Boolean = false,
     ) {
         enum class Kind { UP_TO_DATE, CLEAN, CONFLICT, ERROR }
     }
@@ -358,6 +361,7 @@ class VpsLocalTools(
                 mirror,
                 "git worktree add",
             )
+            seenOnGitHub = if (startRef == FETCH_HEAD) shaOf("HEAD") else ""
         }
     }
 
@@ -866,7 +870,7 @@ class VpsLocalTools(
             runCatching {
                 commandRunner.run(listOf("git", "-C", mirror.absolutePath, "fetch", url, targetBranch), mirror, environment)
             }.getOrNull()
-        return if (fetch != null && fetch.exitCode == 0) "FETCH_HEAD" else baseBranch
+        return if (fetch != null && fetch.exitCode == 0) FETCH_HEAD else baseBranch
     }
 
     // ---------------------------------------------------------------- araçlar
@@ -1795,6 +1799,7 @@ class VpsLocalTools(
      */
     fun resolveDiffBaseRef(baseBranch: String): String {
         require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        if (fetchedBase.isNotEmpty()) return fetchedBase
         val candidates =
             buildList {
                 add(baseBranch)
@@ -1921,19 +1926,41 @@ class VpsLocalTools(
         additionalSecrets: Collection<String> = emptyList(),
     ): String = redactShellOutput(text, (configuredSecrets() + additionalSecrets).filter { it.isNotBlank() }.distinct())
 
+    /** The newest commit of the base branch that [rebaseOntoBase] fetched. The repository's own branch of that name may be older. */
+    internal var fetchedBase: String = ""
+        private set
+
+    /** The base branch as far as this worktree knows it, for ranges such as `<base>...HEAD`. */
+    internal fun baseRef(baseBranch: String): String = fetchedBase.ifEmpty { baseBranch }
+
     /**
      * Fetches `<baseBranch>` (using authenticated GitHub URL when configured) and, when FETCH_HEAD has
      * commits not in HEAD, runs `git rebase FETCH_HEAD`.
      * Conflicts abort the rebase and return the conflicting paths. A feature branch may rebase on main.
+     *
+     * With [leaveConflicts] the base branch is merged after a conflict, and the conflicts stay in the files for the worker to
+     * solve; the next call ends that merge first. Work with a merge in it is never rebased, which would bring back the
+     * conflicts that were solved there. A merge needs the work as a commit, and [commitWorkAs] is its message.
      */
     fun rebaseOntoBase(
         baseBranch: String,
         repo: String = "",
         githubToken: String = "",
+        leaveConflicts: Boolean = false,
+        commitWorkAs: String = WIP_CHECKPOINT_COMMIT_MESSAGE,
     ): RebaseResult {
         val base = baseBranch.trim()
         if (base.isBlank() || base.equals("master", ignoreCase = true)) {
             return RebaseResult(RebaseResult.Kind.ERROR, summary = "KIRMIZI ÇİZGİ: boş/master taban dalı geçersiz")
+        }
+        val merge = BaseMerge(root, ::runCommandInFull)
+        if (merge.isUnderWay()) {
+            val open = merge.open()
+            if (open.isNotEmpty()) {
+                if (!leaveConflicts) merge.abort()
+                return RebaseResult(RebaseResult.Kind.CONFLICT, open, "These files still have conflict markers.", merged = leaveConflicts)
+            }
+            if (!merge.conclude()) return RebaseResult(RebaseResult.Kind.ERROR, summary = "$base birleştirmesi commit edilemedi")
         }
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
@@ -1957,13 +1984,21 @@ class VpsLocalTools(
                 summary = "git rev-list başarısız (exit=${listed.exitCode}): ${listed.output.take(400)}",
             )
         }
+        fetchedBase = shaOf("FETCH_HEAD")
         if (parseAheadCount(listed.output) <= 0) {
             return RebaseResult(RebaseResult.Kind.UP_TO_DATE, summary = "FETCH_HEAD ($base) HEAD içinde; rebase gerekmedi")
         }
-        // --autostash stashes the worker's uncommitted edits and re-applies them after the rebase.
-        val rebase = commandRunner.run(listOf("git", "rebase", "--autostash", "FETCH_HEAD"), root)
+        // As a commit the work is safe, and a conflict with it is one like any other. To git a stash that no longer fits is none:
+        // `--autostash` alone ends with exit 0 then and leaves conflict markers in the files.
+        val parked = parkWork()
+        if (commandRunner.run(listOf("git", "log", "--merges", "-1", "--format=%H", "FETCH_HEAD..HEAD"), root).output.isNotBlank()) {
+            return mergeFetchedBase(merge, base, parked, commitWorkAs, leaveConflicts)
+        }
+        // --autostash stashes edits that could not be put into a commit and re-applies them after the rebase.
+        val rebase = commandRunner.run(listOf("git", "rebase", "--autostash", "FETCH_HEAD"), root, COMMITTER)
         if (rebase.exitCode != 0) {
             if (isDirtyTreeRebaseOutput(rebase.output)) {
+                if (parked) unparkWork()
                 // Git refused before touching anything: this is not a conflict and there are no conflict files.
                 return RebaseResult(
                     RebaseResult.Kind.ERROR,
@@ -1975,7 +2010,9 @@ class VpsLocalTools(
             }
             val unmerged = commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), root)
             commandRunner.run(listOf("git", "rebase", "--abort"), root)
-            val restoredStash = popLeftoverAutostash()
+            val restoredStash = if (parked) null else popLeftoverAutostash()
+            if (leaveConflicts && fetchedBase.isNotEmpty()) return mergeFetchedBase(merge, base, parked, commitWorkAs, leaveConflicts = true)
+            if (parked) unparkWork()
             val files = parseConflictPaths(rebase.output, unmerged.output)
             val summary =
                 buildString {
@@ -1996,19 +2033,60 @@ class VpsLocalTools(
                 }
             return RebaseResult(RebaseResult.Kind.CONFLICT, files, summary)
         }
-        val names = commandRunner.run(listOf("git", "diff", "--name-only", "ORIG_HEAD", "HEAD"), root)
-        val paths =
-            names.output
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .toList()
-        val codeChanged = names.exitCode != 0 || paths.any { isCodePath(it) }
+        val codeChanged = codeChangedSince("ORIG_HEAD")
+        // Git leaves a commit out when the base branch has the same change already.
+        if (parked && commandRunner.run(listOf("git", "log", "-1", "--format=%s"), root).output.trim() == PARKED_WORK) unparkWork()
         return RebaseResult(
             RebaseResult.Kind.CLEAN,
             summary = "rebase FETCH_HEAD ($base) temiz",
             codeFilesChanged = codeChanged,
         )
+    }
+
+    /** Merges [fetchedBase] into the work. [parked] says that the newest commit holds work that was not committed before. */
+    private fun mergeFetchedBase(
+        merge: BaseMerge,
+        base: String,
+        parked: Boolean,
+        commitWorkAs: String,
+        leaveConflicts: Boolean,
+    ): RebaseResult {
+        if (parked) checked(listOf("git") + GIT_IDENTITY + listOf("commit", "-q", "--amend", "--no-verify", "-m", commitWorkAs), root, "git commit")
+        val started = merge.start(fetchedBase, base)
+        if (!started.refused && started.conflicts.isEmpty()) {
+            return RebaseResult(RebaseResult.Kind.CLEAN, summary = "$base birleştirildi", codeFilesChanged = codeChangedSince("ORIG_HEAD"), merged = true)
+        }
+        val said = started.output.lines()
+        if (started.conflicts.isNotEmpty() && leaveConflicts) {
+            return RebaseResult(RebaseResult.Kind.CONFLICT, started.conflicts, said.filter { it.startsWith("CONFLICT") }.take(MAX_CONFLICT_LINES).joinToString("\n"), merged = true)
+        }
+        if (started.conflicts.isNotEmpty()) merge.abort()
+        if (parked) unparkWork()
+        val kind = if (started.refused) RebaseResult.Kind.ERROR else RebaseResult.Kind.CONFLICT
+        return RebaseResult(kind, started.conflicts, "git merge $base:\n${said.joinToString("\n").trim().take(1_500)}")
+    }
+
+    /** Puts the uncommitted work into a commit of its own. Returns false when there is none, or when that did not work. */
+    private fun parkWork(): Boolean {
+        if (commandRunner.run(listOf("git", "status", "--porcelain"), root).output.isBlank()) return false
+        return runCatching {
+            stageAllExcludingCaches()
+            hasStagedChangesToCommit() &&
+                commandRunner.run(listOf("git") + GIT_IDENTITY + listOf("commit", "-q", "--no-verify", "--no-gpg-sign", "-m", PARKED_WORK), root).exitCode == 0
+        }.getOrDefault(false)
+    }
+
+    /** Makes the work in the newest commit uncommitted again. */
+    private fun unparkWork() {
+        commandRunner.run(listOf("git", "reset", "-q", "HEAD~1"), root)
+    }
+
+    private fun shaOf(ref: String): String =
+        commandRunner.run(listOf("git", "rev-parse", "--verify", "$ref^{commit}"), root).let { if (it.exitCode == 0) normalizeHeadSha(it.output) else "" }
+
+    private fun codeChangedSince(ref: String): Boolean {
+        val names = commandRunner.run(listOf("git", "diff", "--name-only", ref, "HEAD"), root)
+        return names.exitCode != 0 || names.output.lineSequence().map { it.trim() }.any { it.isNotBlank() && isCodePath(it) }
     }
 
     /** True when git refused the rebase because the working tree has uncommitted changes (not a real conflict). */
@@ -2240,6 +2318,7 @@ class VpsLocalTools(
         val candidates =
             when {
                 baseline == null -> emptyList()
+                fetchedBase.isNotEmpty() -> listOf(fetchedBase)
                 baseline.equals("main", true) -> listOf("main", "master")
                 else -> listOf(baseline)
             }
@@ -2297,7 +2376,7 @@ class VpsLocalTools(
     private fun committedChangesAgainst(baselineBranch: String?): Pair<List<String>, String> {
         val baseline = baselineBranch?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList<String>() to ""
         require(isSafeBranch(baseline)) { "Security gate baseline branch is invalid." }
-        val candidates = if (baseline.equals("main", true)) listOf("main", "master") else listOf(baseline)
+        val candidates = if (fetchedBase.isNotEmpty()) listOf(fetchedBase) else if (baseline.equals("main", true)) listOf("main", "master") else listOf(baseline)
         for (candidate in candidates) {
             val range = "$candidate...HEAD"
             val names =
@@ -2323,6 +2402,30 @@ class VpsLocalTools(
     }
 
     fun stagedChanges(): List<Triple<String, String?, String?>> = staged.edits().map { Triple(it.path, it.before, it.after) }
+
+    /** Where the job's own branch stood on GitHub when this job last saw it, "" when it did not exist. Null when nobody looked. */
+    private var seenOnGitHub: String? = null
+
+    /** Merges what others pushed to [branch] while the job ran. The push that follows would throw it away. */
+    private fun keepOthersWork(
+        onGitHub: String,
+        branch: String,
+        pushTarget: String,
+        gitEnvironment: Map<String, String>,
+    ) {
+        if (seenOnGitHub == null || onGitHub.isBlank() || onGitHub == seenOnGitHub) return
+        if (commandRunner.run(listOf("git", "merge-base", "--is-ancestor", onGitHub, "HEAD"), root).exitCode == 0) return
+        val fetch = commandRunner.run(listOf("git", "fetch", pushTarget, "refs/heads/$branch"), root, gitEnvironment)
+        val merge = BaseMerge(root, ::runCommandInFull)
+        val started = if (fetch.exitCode == 0) merge.start(FETCH_HEAD, branch) else null
+        if (started != null && !started.refused && started.conflicts.isEmpty()) return
+        val files = started?.conflicts.orEmpty()
+        if (files.isNotEmpty()) merge.abort()
+        throw IOException(
+            "Bu iş sürerken $branch dalına başka commit'ler gönderildi (${onGitHub.take(SHORT_SHA)}) ve birleştirilemedi" +
+                (if (files.isEmpty()) "" else "; çakışan dosyalar: ${files.joinToString(", ")}") + ". Üzerlerine yazılmadı.",
+        )
+    }
 
     /** Değişiklik varsa commit + feature dalına push + GitHub Draft PR; PR URL'sini döner. */
     suspend fun commitPushAndDraftPr(
@@ -2401,21 +2504,21 @@ class VpsLocalTools(
                     if (!hasCommittedAhead) return null
                     val committedStat =
                         runCatching {
-                            val r = commandRunner.run(listOf("git", "diff", "--stat", "$baseBranch...HEAD", "--"), root)
+                            val r = commandRunner.run(listOf("git", "diff", "--stat", "${baseRef(baseBranch)}...HEAD", "--"), root)
                             if (r.exitCode == 0) r.output.trim() else ""
                         }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
                     lastDiffStat = committedStat
-                    lastChange = countedFiles("$baseBranch...HEAD")
+                    lastChange = countedFiles("${baseRef(baseBranch)}...HEAD")
                     committedStat
                 }
             } else {
                 val committedStat =
                     runCatching {
-                        val r = commandRunner.run(listOf("git", "diff", "--stat", "$baseBranch...HEAD", "--"), root)
+                        val r = commandRunner.run(listOf("git", "diff", "--stat", "${baseRef(baseBranch)}...HEAD", "--"), root)
                         if (r.exitCode == 0) r.output.trim() else ""
                     }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
                 lastDiffStat = committedStat
-                lastChange = countedFiles("$baseBranch...HEAD")
+                lastChange = countedFiles("${baseRef(baseBranch)}...HEAD")
                 committedStat
             }
         runCatching {
@@ -2435,14 +2538,17 @@ class VpsLocalTools(
             if (forceWithLease || isForceWithLeaseAllowed(newBranch, baseBranch, branchPrefix)) {
                 // Lease = "overwrite only if the remote is still where we saw it". If the remote cannot be read, push
                 // without any force (fails safely on a non-fast-forward) instead of forcing blind.
-                runCatching {
-                    resolveRemoteBranchSha(
-                        pushTarget = pushTarget,
-                        branch = newBranch,
-                        effectiveToken = effectiveToken,
-                        gitEnvironment = gitEnvironment,
-                    )
-                }.getOrNull()?.let { expectedSha -> "--force-with-lease=refs/heads/$newBranch:$expectedSha" }
+                val onGitHub =
+                    runCatching {
+                        resolveRemoteBranchSha(
+                            pushTarget = pushTarget,
+                            branch = newBranch,
+                            effectiveToken = effectiveToken,
+                            gitEnvironment = gitEnvironment,
+                        )
+                    }.getOrNull()
+                if (onGitHub != null) keepOthersWork(onGitHub, newBranch, pushTarget, gitEnvironment)
+                onGitHub?.let { expectedSha -> "--force-with-lease=refs/heads/$newBranch:$expectedSha" }
             } else {
                 null
             }
@@ -2454,6 +2560,7 @@ class VpsLocalTools(
             gitEnvironment,
         )
         lastHeadSha = normalizeHeadSha(commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output)
+        seenOnGitHub = lastHeadSha
         if (effectiveToken.isBlank()) return null
         val prTitle = PrHygiene.sanitizeTitle(message)
         val prDescription =
@@ -2611,6 +2718,10 @@ class VpsLocalTools(
         }
         if (!root.isDirectory) {
             return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok", committed = false)
+        }
+        // A commit now would end the merge, with the conflicts still in the files. The work itself is committed already.
+        if (BaseMerge(root, ::runCommandInFull).isUnderWay()) {
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "birleştirme sürüyor", committed = false)
         }
         val files = changedPaths()
         if (files.isEmpty()) {
@@ -2931,12 +3042,19 @@ class VpsLocalTools(
         before: String,
     ): String = if (before.isBlank()) newest else "$newest\n\n<details>\n<summary>Earlier in this pull request</summary>\n\n${before.take(MAX_EARLIER_PR_CHARS)}\n\n</details>"
 
-    /** What became of the pull request at [url]; null when GitHub does not say. */
-    internal suspend fun pullRequestState(
+    /** How a pull request stands. [head] is its newest commit. */
+    internal class PullRequest(
+        val state: PullRequestState,
+        val head: String,
+    )
+
+    /** What GitHub says about the pull request at [url]; null when it says nothing within [patienceMs]. */
+    internal suspend fun pullRequest(
         repo: String,
         url: String,
         githubToken: String,
-    ): PullRequestState? {
+        patienceMs: Long = GITHUB_PATIENCE_MS,
+    ): PullRequest? {
         val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val number = prNumberFromUrl(url)
         if (token.isBlank() || number <= 0) return null
@@ -2948,20 +3066,50 @@ class VpsLocalTools(
                 .header("Accept", "application/vnd.github+json")
                 .get()
                 .build()
-        val response = runCatching { Http.execute(request, httpClient) }.getOrNull()?.takeIf { it.code in 200..299 } ?: return null
+        val response = withTimeoutOrNull(patienceMs) { runCatching { Http.execute(request, httpClient) }.getOrNull() }?.takeIf { it.code in 200..299 } ?: return null
         val pr = runCatching { JSONObject(response.body) }.getOrNull() ?: return null
-        return when {
-            pr.optBoolean("merged") -> PullRequestState.MERGED
-            pr.optString("state") == "open" -> PullRequestState.OPEN
-            pr.optString("state") == "closed" -> PullRequestState.CLOSED
-            else -> null
-        }
+        val state =
+            when {
+                pr.optBoolean("merged") -> PullRequestState.MERGED
+                pr.optString("state") == "open" -> PullRequestState.OPEN
+                pr.optString("state") == "closed" -> PullRequestState.CLOSED
+                else -> return null
+            }
+        return PullRequest(state, pr.optJSONObject("head")?.optString("sha").orEmpty())
+    }
+
+    /** Closes the pull request at [url] without merging it. False when GitHub did not do it. */
+    internal suspend fun closePullRequest(
+        repo: String,
+        url: String,
+        githubToken: String,
+    ): Boolean {
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val number = prNumberFromUrl(url)
+        if (token.isBlank() || number <= 0) return false
+        val request =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$repo/pulls/$number")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .patch(JSONObject().put("state", "closed").toString().toRequestBody(Http.JSON))
+                .build()
+        val response =
+            try {
+                Http.execute(request, httpClient)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return false
+            }
+        return response.code in 200..299
     }
 
     fun hasCommitsAheadOf(baseBranch: String): Boolean {
         val base = baseBranch.trim()
         if (base.isBlank() || !isSafeBranch(base)) return false
-        for (range in listOf("$base..HEAD", "origin/$base..HEAD")) {
+        for (range in if (fetchedBase.isEmpty()) listOf("$base..HEAD", "origin/$base..HEAD") else listOf("$fetchedBase..HEAD")) {
             val r =
                 runCatching { commandRunner.run(listOf("git", "rev-list", "--count", range), root) }.getOrNull()
                     ?: continue
@@ -3561,11 +3709,22 @@ class VpsLocalTools(
         private val GRADLE_TEST_FILTER_REGEX = Regex("[A-Za-z0-9:._=*$-]+")
         private const val REDACTED = "***REDACTED***"
         const val WIP_CHECKPOINT_COMMIT_MESSAGE = "wip(vps): checkpoint before stop"
+
+        /** Stands in the place of the message while uncommitted work is a commit for a short time. */
+        private const val PARKED_WORK = "tessera: work that is not committed yet"
+        private const val MAX_CONFLICT_LINES = 10
+        private const val FETCH_HEAD = "FETCH_HEAD"
+        private const val SHORT_SHA = 12
+        internal val GIT_IDENTITY = listOf("-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local")
+        private val COMMITTER = mapOf("GIT_COMMITTER_NAME" to "Tessera VPS", "GIT_COMMITTER_EMAIL" to "vps@tessera.local")
         const val DEFAULT_SHELL_TIMEOUT_SEC = 60
         const val MAX_SHELL_TIMEOUT_SEC = 600
         const val DEFAULT_LIST_MAX = 200
         const val MAX_RG_SEARCH_HITS = 200
         private const val MAX_EARLIER_PR_CHARS = 24_000
+
+        /** The user waits for the first word of the reply. */
+        private const val GITHUB_PATIENCE_MS = 15_000L
         const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
         private const val RG_TIMEOUT_SEC = 30L
         /** True when a real `rg` binary answers `--version` on PATH (checked once per JVM). */
@@ -4925,6 +5084,17 @@ class VpsLocalTools(
                 "main, master ve taban dalına force-push yasaktır. allowAutoMerge=false."
         }
 
+        /** Tells the worker about a merge whose conflicts stand in its files. */
+        internal fun mergeConflictFeedback(
+            result: RebaseResult,
+            base: String,
+        ): String =
+            "[harness] $base moved on while you worked, and your change conflicts with it. Your work is committed, and $base is being merged into it. " +
+                "Solve the conflict in:\n${result.conflictingFiles.joinToString("\n") { "- $it" }}\n" +
+                (if (result.summary.isBlank()) "" else "${result.summary}\n") +
+                "In a file, the part under <<<<<<< is your work, the part under ||||||| is what both started from, and the part under ======= is what $base has now. " +
+                "Keep what both sides wanted, remove the markers, test what the conflict touches, and finish. Do not commit: the harness ends the merge."
+
         fun maskSecret(
             text: String,
             secret: String = "",
@@ -5001,6 +5171,9 @@ class VpsLocalTools(
             // build script or shell command cannot read them. What a command needs is passed in [environment].
             pb.environment().keys.removeAll { isSecretEnvName(it) }
             pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
+            // `git rebase --continue` would open an editor, and a commit fails on a machine that names no user.
+            pb.environment().putIfAbsent("GIT_EDITOR", "true")
+            pb.environment().putIfAbsent("EMAIL", "vps@tessera.local")
             pb.environment().putAll(environment)
             val proc = pb.start()
             // A build prints its errors last, so shell output that is too long loses its middle and not its end.

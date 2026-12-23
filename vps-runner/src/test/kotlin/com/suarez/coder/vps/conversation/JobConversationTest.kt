@@ -213,6 +213,20 @@ class JobConversationTest {
     }
 
     @Test
+    fun anotherModelLearnsWhichOneItIs() {
+        chat("hi").run {
+            begin()
+            open()
+            saveAndEnd(listOf(say("system", "The model behind you is w."), say("user", "hi"), say("assistant", "hello")))
+        }
+        val same = chat("which model are you?", user("hi")).let { c -> c.begin(); c.open().also { c.end() } }
+        val other = chat("which model are you?", user("hi")).let { c -> c.begin(); c.open("azure|https://x|kimi-k3").also { c.end() } }
+
+        assertFalse(same.context, "The model behind you" in same.context)
+        assertTrue(other.context, "The model behind you is now kimi-k3." in other.context)
+    }
+
+    @Test
     fun aCallThatWasCutOffGetsAnAnswer() {
         val first = chat("look at a.txt")
         first.begin()

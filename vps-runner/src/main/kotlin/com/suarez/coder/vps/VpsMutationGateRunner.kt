@@ -113,7 +113,7 @@ class VpsMutationGateRunner(
         val out = HashMap<String, MutableSet<Int>>()
         val diffs = ArrayList<String>()
         runCatching {
-            val r = tools.runCommand(listOf("git", "diff", "--unified=0", "$baseBranch...HEAD", "--"))
+            val r = tools.runCommand(listOf("git", "diff", "--unified=0", "${tools.baseRef(baseBranch)}...HEAD", "--"))
             if (r.exitCode == 0) diffs += r.output
         }
         runCatching {

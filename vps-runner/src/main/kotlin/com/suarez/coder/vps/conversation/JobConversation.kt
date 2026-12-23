@@ -23,6 +23,8 @@ internal class JobConversation(
     /** Puts stand-ins in the place of secrets. */
     private val masked: (List<JSONObject>) -> List<JSONObject>,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** The commit of the base branch that the work in the worktree starts from, when git knows it. */
+    private val fork: () -> String? = { null },
 ) {
     /** What the job starts with: the [earlier] messages of the chat, empty for a new one, and [context] to stand behind the user's message. */
     class Opening(
@@ -36,7 +38,8 @@ internal class JobConversation(
     private var pullRequest: PullRequestState? = null
     private var startHead = ""
 
-    /** True when the work of this job goes into the pull request the chat already has. */
+    /** The pull request the chat already has, while it is open: the work of this job goes into it. */
+    val openPullRequest: String? get() = stored?.prUrl?.takeIf { pullRequest == PullRequestState.OPEN }
     val continuesPullRequest: Boolean get() = pullRequest == PullRequestState.OPEN
 
     /**
@@ -69,7 +72,8 @@ internal class JobConversation(
             startHead = headNow()
             return Opening(emptyList(), 0L, transcript())
         }
-        val notes = listOf(if (resumed) RESUMED else whereWeAre(last), transcript("Also said in this chat since your last reply:", elsewhere)).filter { it.isNotEmpty() }
+        val changedModel = if (last.worker == worker) "" else "[harness] The model behind you is now ${worker.substringAfterLast('|')}."
+        val notes = listOf(if (resumed) RESUMED else whereWeAre(last), changedModel, transcript("Also said in this chat since your last reply:", elsewhere)).filter { it.isNotEmpty() }
         startHead = headNow()
         val paused = clock() - last.savedAtMs > cacheLifetimeMs && last.contextTokens > MIN_SHORTENED_TOKENS
         val messages =
@@ -121,6 +125,11 @@ internal class JobConversation(
         )
     }
 
+    /** The change of this chat is taken back for good and the worktree stands without it, so nothing of it waits for the next job. */
+    fun startOver() {
+        startHead = headNow()
+    }
+
     /** Lets the next job of the chat begin. */
     fun end() {
         if (locked) store.unlock(chat.id)
@@ -156,7 +165,7 @@ internal class JobConversation(
                 when (pullRequest) {
                     PullRequestState.MERGED -> "Your earlier pull request ${last.prUrl} is merged. The worktree is on the newest base branch, and a new change gets a pull request of its own."
                     PullRequestState.CLOSED -> "Your earlier pull request ${last.prUrl} was closed without being merged. The worktree is on the newest base branch, without that change."
-                    else -> "The worktree is on ${last.branch} with your earlier change, pull request ${last.prUrl}. A new change is added to it."
+                    else -> "The worktree is on ${last.branch} with your earlier change, pull request ${last.prUrl}. A new change is added to it.${fork()?.let { " git diff ${it.take(SHORT_SHA)} shows all that it brings." }.orEmpty()}"
                 }
         }
         // Of a base branch that moved on, only the files the model knows from this chat matter.

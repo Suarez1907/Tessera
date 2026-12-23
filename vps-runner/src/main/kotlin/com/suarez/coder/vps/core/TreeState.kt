@@ -8,8 +8,8 @@ import java.io.File
  */
 internal class TreeState(
     private val root: File,
-    /** The commit the job started from. Only a job that has commits of its own, such as merged swarm branches, names one. */
-    val base: String = HEAD,
+    /** The commit that a change is measured against. */
+    private val base: () -> String = { HEAD },
     private val git: (List<String>) -> Result,
 ) {
     data class Result(
@@ -18,23 +18,30 @@ internal class TreeState(
     )
 
     /** Files that differ from [base], new and deleted ones included, sorted. */
-    fun changedFiles(): List<String> = (statusPaths() + committedPaths()).distinct().sorted()
+    fun changedFiles(): List<String> = changedSince(base())
+
+    /** Files that differ from those of [commit], new and deleted ones included, sorted. */
+    fun changedSince(commit: String): List<String> =
+        (listed("git", "diff", "--name-only", "-z", "--no-renames", commit, "--") + listed("git", "ls-files", "--others", "--exclude-standard", "-z"))
+            .filterNot(::isLeftover)
+            .distinct()
+            .sorted()
+
+    /** Files that got git's marks of a conflict since [base] and still have them. */
+    fun conflicted(): List<String> = ConflictMarks.filesIn(root, listOf(base()), git)
+
+    /** True while a `git rebase` waits to go on. */
+    fun isRebasing(): Boolean = gitFile("rebase-merge").isDirectory || gitFile("rebase-apply").isDirectory
+
+    /** Where git keeps [name] for this worktree. */
+    fun gitFile(name: String): File = File(git(listOf("git", "rev-parse", "--git-path", name)).output.trim()).let { if (it.isAbsolute) it else File(root, it.path) }
 
     /** Every file of the worktree that git does not ignore, sorted. */
-    fun files(): List<String> {
-        val listed = git(listOf("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"))
-        return if (listed.exitCode == 0) listed.output.split('\u0000').filter { it.isNotEmpty() && File(root, it).isFile }.distinct().sorted() else emptyList()
-    }
-
-    private fun committedPaths(): List<String> {
-        if (base == HEAD) return emptyList()
-        val diff = git(listOf("git", "diff", "--name-only", "-z", "--no-renames", base, HEAD, "--"))
-        return if (diff.exitCode == 0) diff.output.split('\u0000').filter { it.isNotEmpty() && !isLeftover(it) } else emptyList()
-    }
+    fun files(): List<String> = listed("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard").filter { File(root, it).isFile }.distinct().sorted()
 
     /** A value that changes whenever a file of the worktree changes. */
     fun fingerprint(): String {
-        val paths = statusPaths().sorted()
+        val paths = changedFiles()
         val sb = StringBuilder()
         for (path in paths) {
             val f = File(root, path)
@@ -43,22 +50,8 @@ internal class TreeState(
         return "${paths.size}:${sb.toString().hashCode()}"
     }
 
-    private fun statusPaths(): List<String> {
-        val status = git(listOf("git", "status", "--porcelain", "-z", "--untracked-files=all"))
-        if (status.exitCode != 0) return emptyList()
-        val out = ArrayList<String>()
-        val entries = status.output.split('\u0000')
-        var i = 0
-        while (i < entries.size) {
-            val entry = entries[i++]
-            if (entry.length < 4) continue
-            val path = entry.substring(3)
-            // A rename or copy is followed by its old path as an entry of its own.
-            if (entry[0] == 'R' || entry[0] == 'C') i++
-            if (!isLeftover(path)) out += path
-        }
-        return out
-    }
+    private fun listed(vararg command: String): List<String> =
+        git(command.toList()).let { found -> if (found.exitCode == 0) found.output.split('\u0000').filter { it.isNotEmpty() } else emptyList() }
 
     /** Stores the current files as a git tree and returns its id, or null when git cannot. */
     fun snapshot(): String? {

@@ -32,6 +32,11 @@ internal class ScriptedHost(
     /** So many pictures it still keeps for clients. */
     var keeps = 0
 
+    /** True when the files are again as they were before the job's change. */
+    var takenBack = false
+
+    override fun isTakenBack(): Boolean = takenBack
+
     override suspend fun callWorker(
         messages: List<JSONObject>,
         tools: JSONArray,
@@ -130,7 +135,34 @@ class CoreLoopTest {
     private fun talk(
         host: ScriptedHost,
         session: CoreSession = CoreSession("sys", "do it"),
-    ): CoreOutcome = runBlocking { loop(host, talk = true).run(session) }
+        layers: List<CoreLayer> = emptyList(),
+    ): CoreOutcome = runBlocking { loop(host, layers, talk = true).run(session) }
+
+    @Test
+    fun aChangeThatWasTakenBackNeedsNoChecks() {
+        val strict =
+            object : CoreLayer {
+                override val id = "strict"
+                override val cost = LayerCost.FREE
+
+                override suspend fun onFinish(
+                    session: CoreSession,
+                    summary: String,
+                ) = listOf("Test it first.")
+            }
+        val edit = call("write_file", "path" to "a.txt", "content" to "one\n")
+        for (takenBack in listOf(false, true)) {
+            repo.write("a.txt", "one\ntwo\n")
+            val finish = ScriptedHost(reply(edit, call("finish", "summary" to "undone")), reply(text = "Tests are missing.")).also { it.takenBack = takenBack }
+            runCatching { talk(finish, layers = listOf(strict)) }
+            assertEquals("finish, taken back: $takenBack", !takenBack, finish.requests.last().any { "Test it first." in it })
+
+            repo.write("a.txt", "one\ntwo\n")
+            val answer = ScriptedHost(reply(edit), reply(text = "It is undone.")).also { it.takenBack = takenBack }
+            val outcome = runCatching { talk(answer) }.getOrNull()
+            assertEquals("answer, taken back: $takenBack", if (takenBack) CoreStop.ANSWERED else null, outcome?.stop)
+        }
+    }
 
     private fun run(
         host: ScriptedHost,

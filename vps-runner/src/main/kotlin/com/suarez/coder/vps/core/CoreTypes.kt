@@ -174,6 +174,9 @@ internal interface CoreHost {
     /** Keeps a [picture] the worker looked at for the user, and returns its number in the job. Null when nobody could ask for it. */
     fun keepPicture(picture: Picture): Int? = null
 
+    /** True when the worker took back all of the change that its pull request brings. What is left are the files of the base branch, so there is nothing to check. */
+    fun isTakenBack(): Boolean = false
+
     /** Money the whole job has spent, or null when only the loop's own calls count. */
     fun spentUsd(): Double? = null
 

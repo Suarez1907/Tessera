@@ -70,6 +70,7 @@ import com.suarez.coder.vps.context.isStaleFilePage
 import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.conversation.ConversationStore
 import com.suarez.coder.vps.conversation.JobConversation
+import com.suarez.coder.vps.conversation.PullRequestState
 import com.suarez.coder.vps.core.AffectedTests
 import com.suarez.coder.vps.core.ArchitectLayer
 import com.suarez.coder.vps.core.BranchTask
@@ -84,6 +85,7 @@ import com.suarez.coder.vps.core.CoreSession
 import com.suarez.coder.vps.core.CoreStop
 import com.suarez.coder.vps.core.CoreToolCall
 import com.suarez.coder.vps.core.CoreToolbox
+import com.suarez.coder.vps.core.JobChange
 import com.suarez.coder.vps.core.LayerCost
 import com.suarez.coder.vps.core.LayerSwitches
 import com.suarez.coder.vps.core.PageView
@@ -146,6 +148,7 @@ import com.suarez.coder.vps.web.render
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -823,15 +826,44 @@ class VpsWheelJobRunner(
                 )
         private val coreChosen = CoreHarness.isEnabled(spec, envProvider, coreByDefault)
 
+        /** What the core changed in the worktree of this job. */
+        private val change = changeIn(workdir, tools)
+
+        /** True once the core works on this job. */
+        private var coreRuns = false
+
         /** The chat this job is a message of. A job that only reads or measures stands for itself. */
         private val chat =
             spec.conversation?.takeIf { coreChosen && !spec.evalOnly && !spec.readOnly }?.let { conversation ->
-                fun git(args: List<String>) = tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) }
-                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = ::git), ::git, ::withoutSecrets, watchdogClock)
+                val git = gitOf(tools)
+                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = git), git, ::withoutSecrets, watchdogClock, change::fork)
             }
 
         /** What the user asks for. The prompt of a chat message also tells what came before, for the loops that keep no conversation. */
         private val task = if (chat == null) spec.prompt else spec.conversation!!.message
+
+        /** How GitHub's checks stand on the pull request that the chat goes on with. Asked for while the worktree is made. */
+        private var ciNow: Deferred<CiReport.Report?>? = null
+        private val ciReport by lazy { CiReport(githubApiBase, httpClient) { tools.redactSensitiveText(it, sensitiveValues) } }
+
+        private suspend fun lookAtCi(commit: String) {
+            val token = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+            ciNow = CoroutineScope(currentCoroutineContext()).async(Dispatchers.IO) { ciReport.of(spec.repo, commit, token, CiReport.LOOK_MS) }
+        }
+
+        /** What the user may ask for next about the open pull request: whether it still fits the base branch, and what its checks say. */
+        private suspend fun howThePullRequestStands(): String {
+            val base = spec.baseBranch
+            val clash = BaseMerge(workdir, tools::runCommandInFull).conflictsWith(tools.baseRef(base))
+            val notes =
+                listOfNotNull(
+                    clash.takeIf { it.isNotEmpty() }?.let {
+                        "The pull request conflicts with the newest $base in ${it.joinToString(", ")}. To solve that, run git merge $base, keep what both sides wanted in these files and call finish; the harness makes the commit."
+                    },
+                    ciNow?.await()?.putInto(workdir),
+                )
+            return if (notes.isEmpty()) "" else "[harness] ${notes.joinToString("\n")}"
+        }
 
         /** What the user attached to [task]. */
         private val pictures = if (chat == null) emptyList() else spec.conversation!!.pictures
@@ -842,6 +874,13 @@ class VpsWheelJobRunner(
             if (pictures.isEmpty() || VisionModels.canSee(worker.model)) return ""
             return pictureWords ?: inWords(UserMessage(task, pictures), worker).also { pictureWords = it }
         }
+
+        private fun gitOf(tools: VpsLocalTools): (List<String>) -> TreeState.Result = { args -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }
+
+        private fun changeIn(
+            root: File,
+            tools: VpsLocalTools,
+        ) = JobChange(root, spec.baseBranch.trim(), tools::fetchedBase, gitOf(tools))
 
         private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
@@ -1177,7 +1216,7 @@ class VpsWheelJobRunner(
                     )
                 }
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
-                chat?.begin { tools.pullRequestState(spec.repo, it, spec.githubToken) }?.let { spec.newBranch = it }
+                chat?.begin { url -> tools.pullRequest(spec.repo, url, spec.githubToken)?.also { if (it.state == PullRequestState.OPEN) lookAtCi(it.head) }?.state }?.let { spec.newBranch = it }
                 tools.prepareWorktree(
                     repo = spec.repo,
                     baseBranch = spec.baseBranch,
@@ -1703,6 +1742,8 @@ class VpsWheelJobRunner(
             )
         }
 
+        private val deliveryTitle: String get() = PrHygiene.sanitizeTitle("feat(vps): $task", branchName = spec.newBranch)
+
         /**
          * Delivery after the worker turns: verified check, read-only finish, commit/push, Draft PR, CI watch and
          * repair, critic and security gates, rebase retries, then opt-in auto-merge. RETRY runs another delivery
@@ -1728,7 +1769,7 @@ class VpsWheelJobRunner(
                     if (blocked != null) {
                         securityGateFeedback(blocked)
                     } else {
-                        "Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi."
+                        coreGaveUp ?: "Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi."
                     },
                 )
             }
@@ -1873,6 +1914,7 @@ class VpsWheelJobRunner(
                 backgroundCi =
                     !spec.evalOnly &&
                     spec.effectiveWaitForCi() &&
+                    spec.ciInBackground &&
                     !spec.effectiveAllowAutoMerge() &&
                     localVerificationCoversCi() &&
                     ciParity.modeFor(spec.repo) == CiParityLedger.Mode.TRUSTED
@@ -1881,7 +1923,7 @@ class VpsWheelJobRunner(
                         null
                     } else {
                         tools.commitPushAndDraftPr(
-                            message = PrHygiene.sanitizeTitle("feat(vps): $task", branchName = spec.newBranch),
+                            message = deliveryTitle,
                             newBranch = spec.newBranch,
                             baseBranch = spec.baseBranch,
                             repo = spec.repo,
@@ -1909,6 +1951,7 @@ class VpsWheelJobRunner(
                 }
                 if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
                 if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
+                if (pushedUrl != null) change.begin(delivered = heldSha)
                 heldPrNumber = VpsLocalTools.prNumberFromUrl(heldPrUrl)
                 heldProof = proof.prSummary()
 
@@ -2014,11 +2057,12 @@ class VpsWheelJobRunner(
                                     .put("role", "user")
                                     .put(
                                         "content",
-                                        VpsGitHubCiWatcher.ciRepairFeedback(
-                                            watched.detail,
-                                            ciRepairs,
-                                            spec.clampedCiRepairCycles(),
-                                        ),
+                                        (if (coreRuns) ciRepairForCore(ciToken) else null)
+                                            ?: VpsGitHubCiWatcher.ciRepairFeedback(
+                                                watched.detail,
+                                                ciRepairs,
+                                                spec.clampedCiRepairCycles(),
+                                            ),
                                     )
                             deliveryPass = true
                             return DeliveryStep.RETRY
@@ -2027,6 +2071,12 @@ class VpsWheelJobRunner(
                 }
             }
             return null
+        }
+
+        private suspend fun ciRepairForCore(token: String): String? {
+            val report = ciReport.of(spec.repo, heldSha, token, CiReport.REPAIR_MS)?.takeIf { it.failed } ?: return null
+            return "[harness] What you delivered failed on GitHub (repair $ciRepairs of ${spec.clampedCiRepairCycles()}). ${report.putInto(workdir)}\n" +
+                "Fix the cause and call finish; your change is then delivered again. When a failure has nothing to do with your change, say so in the summary."
         }
 
         /** What GitHub CI says about the delivered commit. Null when the user of the chat wrote something first: nobody has to wait for CI to be heard. */
@@ -2128,7 +2178,9 @@ class VpsWheelJobRunner(
         private suspend fun reopenForUser(workerMessages: AppendOnlyTail) {
             val messages = hearUser()
             val text = messages.joinToString("\n\n") { it.text }
-            val said = UserMessage("${CoreLoop.USER_MESSAGE_PREFIX}$text\n\n[harness] Your change is delivered in $heldPrUrl, and GitHub CI is checking it. What you change now is added to it.", messages.flatMap { it.pictures })
+            val token = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+            val standing = ciReport.of(spec.repo, heldSha, token, CiReport.LOOK_MS)?.putInto(workdir) ?: "GitHub CI is checking it."
+            val said = UserMessage("${CoreLoop.USER_MESSAGE_PREFIX}$text\n\n[harness] Your change is delivered in $heldPrUrl. What you change now is added to it. $standing", messages.flatMap { it.pictures })
             workerMessages += JSONObject().put("role", "user").put("content", said.content())
             verified = false
             allowWipCheckpointOnStop = true
@@ -2462,7 +2514,16 @@ class VpsWheelJobRunner(
             workerMessages: AppendOnlyTail,
         ): DeliveryStep? {
             if (spec.effectiveAutoRebase()) {
-                val rebase = tools.rebaseOntoBase(spec.baseBranch, repo = spec.repo, githubToken = spec.githubToken)
+                val retriesLeft = shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())
+                val rebase =
+                    tools.rebaseOntoBase(
+                        spec.baseBranch,
+                        repo = spec.repo,
+                        githubToken = spec.githubToken,
+                        // The core solves a conflict in the files. The older loop gets the names of the files, as before.
+                        leaveConflicts = coreRuns && retriesLeft,
+                        commitWorkAs = deliveryTitle,
+                    )
                 ctx.emit(
                     "rebase",
                     JSONObject()
@@ -2471,8 +2532,9 @@ class VpsWheelJobRunner(
                             "message",
                             when (rebase.kind) {
                                 VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> "Rebase gerekmedi · origin/${spec.baseBranch}"
-                                VpsLocalTools.RebaseResult.Kind.CLEAN -> "Rebase temiz · origin/${spec.baseBranch}"
-                                VpsLocalTools.RebaseResult.Kind.CONFLICT -> "Rebase çatışması · abort"
+                                VpsLocalTools.RebaseResult.Kind.CLEAN -> (if (rebase.merged) "Birleştirme temiz" else "Rebase temiz") + " · origin/${spec.baseBranch}"
+                                VpsLocalTools.RebaseResult.Kind.CONFLICT ->
+                                    if (rebase.merged) "${spec.baseBranch} ile çakışma çözülüyor: ${rebase.conflictingFiles.take(5).joinToString(", ")}" else "Rebase çatışması · abort"
                                 VpsLocalTools.RebaseResult.Kind.ERROR -> "Rebase hatası"
                             },
                         ),
@@ -2482,6 +2544,7 @@ class VpsWheelJobRunner(
                 ) {
                     baseCommitSha = tools.runCommand(listOf("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"))
                         .takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
+                    if (coreRuns) change.moved()
                 }
                 when (rebase.kind) {
                     VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> {
@@ -2489,11 +2552,11 @@ class VpsWheelJobRunner(
                     }
 
                     VpsLocalTools.RebaseResult.Kind.CLEAN -> {
-                        if (!VpsLocalTools.isForceWithLeaseAllowed(spec.newBranch, spec.baseBranch, spec.branchPrefix)) {
+                        if (!rebase.merged && !VpsLocalTools.isForceWithLeaseAllowed(spec.newBranch, spec.baseBranch, spec.branchPrefix)) {
                             heldStopNote = "KIRMIZI ÇİZGİ: --force-with-lease engellendi (${spec.newBranch})"
                             return DeliveryStep.STOP
                         }
-                        forceWithLeasePush = true
+                        forceWithLeasePush = !rebase.merged
                         if (rebase.codeFilesChanged && tools.hasGradleWrapper()) {
                             val rebaseGradleTask =
                                 resolveFinalGradleTask(
@@ -2569,7 +2632,6 @@ class VpsWheelJobRunner(
                     }
 
                     VpsLocalTools.RebaseResult.Kind.CONFLICT, VpsLocalTools.RebaseResult.Kind.ERROR -> {
-                        val retriesLeft = shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())
                         when (rebaseExhaustedAction(retriesLeft, verified)) {
                             RebaseExhaustedAction.STOP -> {
                                 heldStopNote = rebase.summary
@@ -2595,11 +2657,11 @@ class VpsWheelJobRunner(
                                 .put("role", "user")
                                 .put(
                                     "content",
-                                    VpsLocalTools.rebaseConflictFeedback(
-                                        rebase,
-                                        rebaseAttempts,
-                                        spec.clampedRebaseRetries(),
-                                    ),
+                                    if (rebase.merged) {
+                                        VpsLocalTools.mergeConflictFeedback(rebase, spec.baseBranch)
+                                    } else {
+                                        VpsLocalTools.rebaseConflictFeedback(rebase, rebaseAttempts, spec.clampedRebaseRetries())
+                                    },
                                 )
                         allowWipCheckpointOnStop = true
                         deliveryPass = true
@@ -3148,8 +3210,11 @@ class VpsWheelJobRunner(
         }
 
         private fun completionDecision(explicitDone: Boolean, textOnly: Boolean): WorkerCompletionDecision {
+            // What goes into the open pull request of a chat is measured against its newest commit: taking something back is a change too.
+            val inOpenPr = chat != null && change.delivered.isNotEmpty()
             val hasDiff =
                 runCatching {
+                    if (inOpenPr) return@runCatching change.isUndelivered()
                     val base = spec.baseBranch.trim()
                     val ref =
                         if (VpsLocalTools.isSafeBranch(base)) {
@@ -5059,6 +5124,7 @@ class VpsWheelJobRunner(
             changedFiles: List<String>,
             /** What the user reads as the reply, when the message needed one and no change. */
             answer: String? = null,
+            closedPr: String? = null,
         ) {
             val telPayload =
                 buildTelemetryPayload(
@@ -5101,7 +5167,8 @@ class VpsWheelJobRunner(
                     .put("toolCalls", toolCalls)
                     .put("stopReason", stopReason)
                     .put("changedFiles", JSONArray(changedFiles))
-                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("prUrl", closedPr ?: heldPrUrl ?: JSONObject.NULL)
+                    .put("prClosed", closedPr != null)
                     .put("branch", spec.newBranch)
                     .put("durationMs", elapsedMs)
                     .put("estimatedUsd", telemetry.estimatedUsd)
@@ -5126,6 +5193,8 @@ class VpsWheelJobRunner(
 
             /** The model at work. The main conversation can move to a stronger one while the job runs. */
             val worker: VpsModelBinding get() = side?.binding ?: roles.outer
+
+            override fun isTakenBack(): Boolean = chat != null && side == null && change.isTakenBack()
 
             private fun backups(): List<VpsModelBinding> =
                 when {
@@ -5408,7 +5477,8 @@ class VpsWheelJobRunner(
             suspend fun work(
                 head: String,
                 files: String,
-                base: String,
+                /** The commit that the change of the job starts from. */
+                from: String,
             ): Race.Lap {
                 raceStart.await()
                 val own = toolsFactory?.invoke(spec, dir) ?: VpsLocalTools(dir)
@@ -5416,9 +5486,11 @@ class VpsWheelJobRunner(
                 own.gradleExecutable = tools.gradleExecutable
                 own.shellEnvironment = tools.shellEnvironment
                 val host = JobCoreHost(gear, side)
-                val core = newCore(host, base, dir, own, budgetShare = RACE_BUDGET_SHARE)
+                val change = changeIn(dir, own)
+                val core = newCore(host, change, dir, own, budgetShare = RACE_BUDGET_SHARE)
                 withContext(Dispatchers.IO) {
                     tools.prepareSubWorktree(spec.repo, spec.baseBranch, spec.githubToken, branch, dir, startRef = head)
+                    change.begin(from)
                     checkNotNull(core.toolbox.tree.restore(files)) { "the files of the job could not be copied" }
                 }
                 tree = core.toolbox.tree
@@ -5515,7 +5587,7 @@ class VpsWheelJobRunner(
 
         private suspend fun newCore(
             host: JobCoreHost,
-            base: String,
+            change: JobChange = this.change,
             root: File = workdir,
             tools: VpsLocalTools = this.tools,
             /** How much of the job's budget may be spent, by whomever, before this worker stops. */
@@ -5527,12 +5599,13 @@ class VpsWheelJobRunner(
                     task = task,
                     readOnly = spec.readOnly,
                     talk = chat != null,
+                    model = worker.model,
                     limits = coreLimits(worker, (spec.maxWorkerTurns ?: CoreLimits.DEFAULT_MAX_TURNS).coerceIn(1, 200), budgetShare),
                     switches = coreSwitches(worker),
                     sections = listOf(repoRulesBlock, npuStartHints()),
                     lessons = if (isCheap(worker)) runCatching { LessonPrompt.select(task, ctx.lessons) }.getOrDefault("") else "",
                     reviewedLater = !spec.evalOnly && spec.enableCriticReview && freeRouter == null && resolveCriticBinding(spec, roles) != null,
-                    base = base,
+                    base = change::start,
                     reveal = ::revealSecret,
                     pictures = if (VisionModels.canSee(worker.model)) pictures else emptyList(),
                     web = webTools,
@@ -5599,12 +5672,15 @@ class VpsWheelJobRunner(
                     switches = coreSwitches(worker),
                     sections = listOf(repoRulesBlock),
                     reviewedLater = true,
+                    base = change::start,
                     web = webTools,
                 )
+            val change = changeIn(branch.worktreeDir, branch.tools).apply { begin() }
             val toolbox =
                 CoreToolbox(
                     worktreeRoot = branch.worktreeDir,
                     tools = branch.tools,
+                    base = change::start,
                     writeBlock = { path ->
                         val foreign = SwarmDagPlan.ownedPathViolations(listOf(path), branch.subtask).isNotEmpty() && !branch.claimPath(path)
                         if (foreign) "$path belongs to another branch of this job. Change only: ${branch.subtask.ownedPaths.joinToString(", ")}." else null
@@ -5617,6 +5693,7 @@ class VpsWheelJobRunner(
             val session = core.newSession(BranchTask.context(branch))
             host.session = session
             val outcome = core.work(session)
+            change.takeIn()
             val finished = outcome.stop == CoreStop.FINISHED
             return VpsParallelSwarmRunner.SubWorkerOutcome(
                 success = finished,
@@ -5635,10 +5712,15 @@ class VpsWheelJobRunner(
             return fork.ifEmpty { git("rev-parse", TreeState.HEAD) }.ifEmpty { TreeState.HEAD }
         }
 
+        /** The newest commit of the pull request that the chat goes on with. A resumed job has checkpoints of its own on top of it. */
+        private fun headOfPullRequest(): String =
+            tools.runCommand(listOf("git", "log", "-n", "100", "--format=%H %s")).output.lineSequence()
+                .firstOrNull { spec.resumeHeadSha.isBlank() || !it.substringAfter(' ').startsWith(JobResumeService.CHECKPOINT_PREFIX) }
+                ?.substringBefore(' ').orEmpty()
+
         /** Runs the job on the core. Returns false when that could not be set up; the caller then takes the plain loop. */
         private suspend fun executeCore(): Boolean {
             val host: JobCoreHost
-            val base: String
             var core: CoreHarness
             var session: CoreSession
             val gear: WheelGear
@@ -5647,12 +5729,14 @@ class VpsWheelJobRunner(
                 gear = coreGear()
                 val opening = chat?.open(idOf(roles.outer), CoreLimits.cacheLifetimeMsOf(roles.outer), resumed = spec.resumeHeadSha.isNotBlank())
                 val before = commitBeforeJob()
+                val inPullRequest = if (chat?.continuesPullRequest == true) headOfPullRequest() else ""
                 val fromBranches = coreSwarm(gear)
                 if (fromBranches.isNotBlank()) runners = 1
-                base = if (fromBranches.isBlank() && spec.resumeHeadSha.isBlank()) TreeState.HEAD else before
+                change.begin(earlier = if (fromBranches.isBlank() && spec.resumeHeadSha.isBlank()) "" else before, delivered = inPullRequest)
                 host = JobCoreHost(gear)
-                core = newCore(host, base)
-                val context = listOf(picturesInWords(host.worker), fromBranches, opening?.context.orEmpty()).filter { it.isNotBlank() }
+                core = newCore(host)
+                val standing = if (inPullRequest.isEmpty() || spec.resumeHeadSha.isNotBlank()) "" else howThePullRequestStands()
+                val context = listOf(picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
                 session =
                     if (opening == null || opening.earlier.isEmpty()) {
                         core.newSession(context.joinToString("\n\n"))
@@ -5675,6 +5759,7 @@ class VpsWheelJobRunner(
                     .put("layers", JSONArray(core.layers.map { it.id }))
                     .put("message", "Çekirdek harness aktif · ${roles.outer.model} · katmanlar: ${core.layers.joinToString(", ") { it.id }}"),
             )
+            coreRuns = true
             // The delivery gates write their feedback into this list; the conversation picks it up from there.
             val mailbox = AppendOnlyTail.of(session.messages.take(2))
             var read = mailbox.size
@@ -5690,7 +5775,7 @@ class VpsWheelJobRunner(
                 if (freeRouter != null || !escalateWorker(reason, mailbox)) return false
                 val packet = coreHandoff(core, session)
                 emitHandoff(from, roles.outer.model, packet)
-                core = newCore(host, base)
+                core = newCore(host)
                 session = core.newSession(listOf(picturesInWords(host.worker), HandoffRenderer.render(packet), chat?.transcript().orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n"))
                 read = mailbox.size
                 return true
@@ -5703,10 +5788,11 @@ class VpsWheelJobRunner(
                 if (head.isBlank() || files == null) return core.work(session)
                 val startedAt = watchdogClock()
                 val main = session
+                val from = change.start()
                 val others = (Race.MAIN + 1..runners).associateWith { RaceRunner(it, gear, main.copy()) }
                 val race =
                     Race(
-                        runners = mapOf<Int, suspend () -> Race.Lap>(Race.MAIN to { lapOf(core.work(main), main) }) + others.mapValues { (_, one) -> suspend { one.work(head, files, base) } },
+                        runners = mapOf<Int, suspend () -> Race.Lap>(Race.MAIN to { lapOf(core.work(main), main) }) + others.mapValues { (_, one) -> suspend { one.work(head, files, from) } },
                         onOut = { number, why ->
                             if (raceStart.isCompleted) ctx.emit("race", JSONObject().put("runner", number).put("out", why).put("message", "Yarış: $number. işçi çekildi ($why)"))
                         },
@@ -5720,7 +5806,11 @@ class VpsWheelJobRunner(
                 try {
                     val result = race.run()
                     val winner = others[result.winner]
-                    val brought = winner?.files()?.let { core.toolbox.tree.restore(it) }
+                    val brought =
+                        winner?.files()?.let {
+                            change.backToStart()
+                            core.toolbox.tree.restore(it)
+                        }
                     if (raceStart.isCompleted) {
                         val seconds = (watchdogClock() - startedAt) / 1_000
                         val message = if (winner != null && brought == null) "Yarış: ${result.winner}. işçinin dosyaları alınamadı, ana işçi sürüyor" else "Yarış: ${result.winner}. işçinin sonucu alındı ($seconds sn)"
@@ -5734,7 +5824,7 @@ class VpsWheelJobRunner(
                     session = winner.session
                     // Another model's thoughts mean nothing to the one that goes on.
                     if (!sameModelBinding(winner.binding, host.worker)) session.forgetThoughts()
-                    core = newCore(host, base)
+                    core = newCore(host)
                     host.session = session
                     return result.outcome
                 } finally {
@@ -5749,6 +5839,7 @@ class VpsWheelJobRunner(
                     host.session = session
                     // Only the work itself is raced. What comes after it repairs one change, and one worker does that.
                     val outcome = if (runners > 1) race().also { runners = 1 } else core.work(session)
+                    change.takeIn()
                     turn = session.turns
                     toolStep = session.toolCalls
                     val reason =
@@ -5784,23 +5875,32 @@ class VpsWheelJobRunner(
                         val editsBefore = session.work.editSeq
                         val tierBefore = cascadeTier
                         val outcome = work()
-                        if (chat != null && (outcome.stop == CoreStop.ANSWERED || outcome.stop == CoreStop.FINISHED && outcome.changedFiles.isEmpty())) {
+                        val talked = outcome.stop == CoreStop.ANSWERED || outcome.stop == CoreStop.FINISHED && outcome.changedFiles.isEmpty()
+                        // An answer closes nothing, unless the files were taken back on the way to it.
+                        val takenBack = (outcome.stop == CoreStop.FINISHED || talked && session.work.editSeq != editsBefore) && host.isTakenBack()
+                        if (chat != null && (talked || takenBack)) {
                             // Something the user wrote while the reply was on its way belongs to the same talk.
                             val late = host.userMessages()
-                            if (late.isEmpty() && heldPrUrl == null) {
+                            if (late.isNotEmpty()) {
+                                ctx.emit("assistant", JSONObject().put("message", outcome.summary))
+                                late.forEach(session::hear)
+                                continue
+                            }
+                            val closedPr = if (takenBack) withdrawPullRequest() else null
+                            if (closedPr != null || !takenBack && heldPrUrl == null) {
                                 keep()
-                                answerInChat(outcome)
+                                answerInChat(outcome, closedPr)
                                 return true
                             }
-                            ctx.emit("assistant", JSONObject().put("message", outcome.summary))
-                            late.forEach(session::hear)
-                            if (late.isNotEmpty()) continue
-                            // The user asked something while CI was running. The change stands as it was delivered, and only CI is still open.
-                            lastWords = outcome.summary
-                            verified = true
-                            if (watchCiAndRepair(mailbox, VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)) == null) break@delivery
-                            readMail()
-                            continue
+                            if (!takenBack) {
+                                // The user asked something while CI was running. The change stands as it was delivered, and only CI is still open.
+                                ctx.emit("assistant", JSONObject().put("message", outcome.summary))
+                                lastWords = outcome.summary
+                                verified = true
+                                if (watchCiAndRepair(mailbox, VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)) == null) break@delivery
+                                readMail()
+                                continue
+                            }
                         }
                         selfReview = outcome.summary
                         lastWords = ""
@@ -5817,7 +5917,8 @@ class VpsWheelJobRunner(
                         finalVerify(mailbox)
                         if (verified) break
                         if (outcome.stop == CoreStop.BUDGET) throw StopException("Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd))
-                        if (outcome.stop != CoreStop.FINISHED) break
+                        coreGaveUp = whyNotDelivered(outcome)
+                        if (outcome.stop != CoreStop.FINISHED && !takenBack) break
                         // The final check may have moved the job to a stronger model by itself. That one goes on in this conversation.
                         if (cascadeTier == tierBefore && session.work.editSeq == editsBefore && ++idlePasses >= MAX_IDLE_CORE_PASSES) break
                         readMail()
@@ -5838,6 +5939,8 @@ class VpsWheelJobRunner(
                     break@delivery
                 }
             } catch (t: Throwable) {
+                // The chat goes on from files that somebody finished, not from a conflict in the middle of being solved.
+                runCatching { change.leaveNothingHalfDone() }
                 keep()
                 throw t
             }
@@ -5845,6 +5948,17 @@ class VpsWheelJobRunner(
             completeJob()
             return true
         }
+
+        /** Why the core's work did not get as far as a delivery, for the user. */
+        private var coreGaveUp: String? = null
+
+        private fun whyNotDelivered(outcome: CoreOutcome): String =
+            when {
+                outcome.stop == CoreStop.TURNS -> "İşçi ${outcome.turns} turda bitiremedi; değişiklik teslim edilmedi."
+                outcome.stop == CoreStop.EMPTY -> "Model üst üste boş cevap verdi; iş yarım kaldı."
+                outcome.changedFiles.isEmpty() -> "İşçi hiçbir dosyayı değiştirmeden bitirdi: ${outcome.summary}"
+                else -> "Değişiklik son kontrolden geçmedi ve işçi bunu düzeltemedi; teslim edilmedi. İşçinin özeti: ${outcome.summary}"
+            }
 
         /** Builds and tests that ran on exactly the delivered files. */
         private var finalChecks: List<CheckRun> = emptyList()
@@ -5869,11 +5983,29 @@ class VpsWheelJobRunner(
         private fun changedFilesJson(): JSONArray =
             JSONArray(tools.lastChange.take(MAX_LISTED_FILES).map { JSONObject().put("path", it.path).put("added", it.added).put("removed", it.removed) })
 
-        /** Ends a chat message that needed an answer and no change. */
-        private fun answerInChat(outcome: CoreOutcome) {
+        /**
+         * The user took back everything that the chat's pull request brings. It is closed instead of getting one more commit
+         * that empties it: GitHub keeps the change and can open it again. Returns its address, or null when GitHub did not
+         * close it.
+         */
+        private suspend fun withdrawPullRequest(): String? {
+            val url = heldPrUrl ?: chat?.openPullRequest ?: return null
+            val fork = change.fork() ?: return null
+            if (!tools.closePullRequest(spec.repo, url, spec.githubToken)) return null
+            // The files are those of the base branch already. Only the commits of the closed pull request go.
+            tools.runCommand(listOf("git", "reset", "-q", "--hard", fork))
+            chat?.startOver()
+            return url
+        }
+
+        /** Ends a chat message that needed no change to deliver: an answer, or the end of the pull request [closedPr]. */
+        private fun answerInChat(
+            outcome: CoreOutcome,
+            closedPr: String? = null,
+        ) {
             val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
             val answer = tools.redactSensitiveText(outcome.summary, sensitiveValues)
-            completeLoopJob(CoreHarness.NAME, elapsedMs, answer, outcome.turns, outcome.toolCalls, CoreStop.ANSWERED.wire, emptyList(), answer = answer)
+            completeLoopJob(CoreHarness.NAME, elapsedMs, answer, outcome.turns, outcome.toolCalls, CoreStop.ANSWERED.wire, emptyList(), answer = answer, closedPr = closedPr)
             // Nothing in the worktree is needed any more: a change that was not delivered stands in the stored chat.
             runCatching { tools.cleanupJobWorktree(spec.repo) }
         }

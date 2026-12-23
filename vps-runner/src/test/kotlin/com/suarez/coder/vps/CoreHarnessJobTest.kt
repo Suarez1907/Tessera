@@ -199,7 +199,7 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertEquals("src/main/kotlin/demo/Hello.kt +1 -1", "${file.getString("path")} +${file.getInt("added")} -${file.getInt("removed")}")
         val check = delivered.getJSONArray("checks").getJSONObject(0)
         assertTrue(check.toString(), check.getBoolean("passed") && check.getString("kind") == "test" && "HelloTest" in check.getString("command"))
-        assertEquals(listOf("landing", "loop", "start", "batch", "map", "suite", "wrapup", "contract", "verify", "tests_first", "stuck", "checkpoint"), layersOf(job))
+        assertEquals(listOf("landing", "loop", "start", "batch", "map", "suite", "merge", "wrapup", "contract", "verify", "tests_first", "stuck", "checkpoint"), layersOf(job))
         val builds = File(workspaces, "gradle.log").readLines()
         assertTrue("the finish ran only the test that covers the change: $builds", ":test --tests *.HelloTest" in builds)
     }

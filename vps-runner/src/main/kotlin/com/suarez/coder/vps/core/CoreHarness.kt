@@ -23,6 +23,8 @@ internal class CoreHarness(
         val readOnly: Boolean = false,
         /** True when [task] is one message of a running chat: the model may answer it instead of working on it. */
         val talk: Boolean = false,
+        /** Users ask which model they are talking to. */
+        val model: String = "",
         val limits: CoreLimits = CoreLimits(),
         val switches: LayerSwitches,
         /** Blocks for the system message, such as the repository's own rules and start hints. */
@@ -31,8 +33,8 @@ internal class CoreHarness(
         val lessons: String = "",
         /** True when another model reviews the change after this loop, so a review inside it would only repeat that. */
         val reviewedLater: Boolean = false,
-        /** See [TreeState.base]. */
-        val base: String = TreeState.HEAD,
+        /** The commit that the change is measured against. */
+        val base: () -> String = { TreeState.HEAD },
         /** See [CoreToolbox]. */
         val reveal: (String) -> String = { it },
         /** What the user attached to [task], for a worker that can see. */
@@ -56,6 +58,7 @@ internal class CoreHarness(
             add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
             if (setup.readOnly) return@buildList
             add(SuiteLayer(setup.task, toolbox, affected, host))
+            add(MergeLayer(toolbox.tree))
             add(WrapUpLayer(setup.contract, worktreeRoot, toolbox))
             add(ContractLayer(setup.contract, worktreeRoot, toolbox))
             add(VerifyLayer(toolbox, affected, host))
@@ -70,7 +73,7 @@ internal class CoreHarness(
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
         val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.lessons
-        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk), setup.task, withNotes(context), setup.pictures)
+        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk, setup.model), setup.task, withNotes(context), setup.pictures)
     }
 
     /** Goes on with the [earlier] messages of the chat. They stay as they are, the system message too, so the provider still has them in its cache. */
@@ -88,7 +91,7 @@ internal class CoreHarness(
     /** The whole change of the job as a diff, new files included. The repository's own index stays as it is. */
     private fun diffOf(paths: List<String>): String {
         val tree = toolbox.tree.snapshot() ?: return ""
-        return tools.runCommand(listOf("git", "diff", "--no-color", "--no-ext-diff", setup.base, tree, "--") + paths).output
+        return tools.runCommand(listOf("git", "diff", "--no-color", "--no-ext-diff", setup.base(), tree, "--") + paths).output
     }
 
     /** Text that only helps: without it the job runs just the same. */

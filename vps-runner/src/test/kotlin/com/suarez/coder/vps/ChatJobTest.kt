@@ -49,6 +49,9 @@ class ChatJobTest : CoreJobTestBase() {
 
     private fun builds() = File(workspaces, "gradle.log").takeIf { it.exists() }?.readLines().orEmpty()
 
+    /** Without the compiling that every job starts early. */
+    private fun testRuns() = builds().filter { "test" in it.lowercase() && "testClasses" !in it }
+
     private fun lastSeen() = messages(requests.last())
 
     @Test
@@ -63,7 +66,7 @@ class ChatJobTest : CoreJobTestBase() {
         assertTrue(job.end().isNull("prUrl"))
         assertEquals("one call is all it takes", 1, requests.size)
         assertEquals("talk is no run that failed", 0, job.payloads("benchmark_summary").size)
-        assertTrue(lastSeen()[0], "running chat" in lastSeen()[0])
+        assertTrue(lastSeen()[0], "running chat" in lastSeen()[0] && "The model behind you is deepseek-v4.1-flash." in lastSeen()[0])
         assertTrue("the model reads what the user wrote", "merhaba" in lastSeen()[1] && "As one text" !in lastSeen()[1])
         assertEquals(emptyList<String>(), builds())
         assertEquals(listOf("main"), remoteBranches())
@@ -81,7 +84,7 @@ class ChatJobTest : CoreJobTestBase() {
         assertEquals(job.trace(), "completed", job.status)
         assertTrue(job.end().getString("answer"), "Hello.kt:3" in job.end().getString("answer"))
         assertEquals("Bakıyorum.", job.payloads("assistant").first { it.optBoolean("progress") }.getString("message"))
-        assertEquals(emptyList<String>(), builds().filter { "test" in it.lowercase() })
+        assertEquals(emptyList<String>(), testRuns())
         assertEquals(listOf("main"), remoteBranches())
     }
 
@@ -174,6 +177,98 @@ class ChatJobTest : CoreJobTestBase() {
         assertTrue(on("feat/chat-2", "Hello").orEmpty().contains("\"hello world\""))
     }
 
+    /** The build of the stand-in repository is red without a change to Hello.kt, so what comes after that is about a text. */
+    private val writeNotes = arrayOf(call("write_file", "path" to "NOTES.md", "content" to "Notes\n"), call("finish", "summary" to "NOTES.md is there."))
+
+    @Test
+    fun takingBackTheWholeChangeClosesItsPullRequest() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "done"))
+        say("hello() \"hello world\" döndürsün")
+        val delivered = git(origin, "rev-parse", "feat/chat-1")
+        val tested = testRuns()
+
+        reply(edit("\"hello world\"", "\"hello\""), call("finish", "summary" to "hello() is as it was."))
+        val undone = say("vazgeçtim, geri al")
+
+        assertEquals(undone.trace(), "completed", undone.status)
+        assertEquals("hello() is as it was.", undone.end().getString("answer"))
+        assertTrue(undone.end().getBoolean("prClosed") && undone.end().getString("prUrl").endsWith("/pull/9"))
+        assertEquals("closed", pullRequest!!.getString("state"))
+        assertEquals("GitHub can open it again with the change", delivered, git(origin, "rev-parse", "feat/chat-1"))
+        assertEquals("the files of the base branch need no test", tested, testRuns())
+
+        reply(*writeNotes)
+        val next = say("NOTES.md yaz")
+        assertEquals(next.trace(), "completed", next.status)
+        val asked = lastSeen().last { "NOTES.md yaz" in it }
+        assertTrue(asked, "closed without being merged" in asked && "not delivered" !in asked)
+        assertEquals(10, pullRequest!!.getInt("number"))
+        assertTrue(on("feat/chat-3", "Hello").orEmpty().contains("\"hello\""))
+        assertEquals("Notes\n", git(origin, "show", "feat/chat-3:NOTES.md"))
+    }
+
+    @Test
+    fun whatTheWorkerTookBackWithGitItselfClosesThePullRequestToo() {
+        reply(*writeNotes)
+        say("NOTES.md yaz")
+
+        reply(call("run_shell", "command" to "git reset --hard HEAD~1"))
+        reply(text = "Geri aldım: NOTES.md artık yok.")
+        val undone = say("vazgeçtim, geri al")
+
+        assertEquals(undone.trace(), "completed", undone.status)
+        assertTrue(undone.trace(), undone.end().getBoolean("prClosed"))
+        assertEquals("Geri aldım: NOTES.md artık yok.", undone.end().getString("answer"))
+        assertEquals("closed", pullRequest!!.getString("state"))
+    }
+
+    @Test
+    fun aPullRequestThatCannotBeClosedGetsTheChangeBack() {
+        reply(*writeNotes)
+        say("NOTES.md yaz")
+        val delivered = git(origin, "rev-parse", "feat/chat-1").trim()
+
+        canClosePullRequests = false
+        reply(call("run_shell", "command" to "git revert --no-edit HEAD"), call("finish", "summary" to "NOTES.md is gone."))
+        val undone = say("vazgeçtim, geri al")
+
+        assertEquals(undone.trace(), "completed", undone.status)
+        assertFalse(undone.end().optBoolean("prClosed"))
+        assertEquals("open", pullRequest!!.getString("state"))
+        assertEquals(delivered, git(origin, "rev-parse", "feat/chat-1~1").trim())
+        assertEquals("", git(origin, "ls-tree", "--name-only", "feat/chat-1", "NOTES.md"))
+    }
+
+    @Test
+    fun aQuestionClosesNothing() {
+        reply(*writeNotes)
+        say("NOTES.md yaz")
+        reply(text = "Sadece bir not dosyası eklendi.")
+        val answered = say("ne değişti?")
+
+        assertEquals(answered.trace(), "completed", answered.status)
+        assertFalse(answered.end().optBoolean("prClosed"))
+        assertEquals("open", pullRequest!!.getString("state"))
+        val asked = lastSeen().last { "ne değişti?" in it }
+        val fork = git(origin, "rev-parse", "main").take(12)
+        assertTrue(asked, "git diff $fork shows all that it brings" in asked)
+    }
+
+    @Test
+    fun aCommitOfTheWorkerIsDeliveredLikeAnyOtherWork() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("run_shell", "command" to "git add -A && git commit -q -m mine"))
+        reply(call("finish", "summary" to "hello() greets the world."))
+        val job = say("hello() \"hello world\" döndürsün")
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(on("feat/chat-1", "Hello").orEmpty().contains("\"hello world\""))
+        assertEquals("one commit, made by the harness", "1", git(origin, "rev-list", "--count", "main..feat/chat-1").trim())
+        assertTrue(git(origin, "log", "-1", "--format=%s", "feat/chat-1") != "mine\n")
+        assertTrue("the check before the finish saw it", builds().any { "HelloTest" in it })
+    }
+
     @Test
     fun anEditedMessageStartsAgainFromWhatTheUserSees() {
         reply(text = "Mavi güzel.")
@@ -223,12 +318,7 @@ class ChatJobTest : CoreJobTestBase() {
         message: String,
         vararg messages: String,
     ): VpsJobRegistry.Job {
-        val clone = File(tmp.newFolder(), "work")
-        git(clone.parentFile, "clone", "-q", origin.path, clone.path)
-        File(clone, ".github/workflows/ci.yml").apply { parentFile.mkdirs() }.writeText("on: push\n")
-        git(clone, "add", "-A")
-        git(clone, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ci")
-        git(clone, "push", "-q", "origin", "main")
+        addWorkflow()
         lateinit var running: VpsJobRegistry.Job
         val waiting = ArrayDeque(messages.toList())
         checkRuns = {
@@ -237,6 +327,16 @@ class ChatJobTest : CoreJobTestBase() {
             JSONArray().apply { if (next == null && running.inbox.isEmpty()) put(JSONObject("""{"id":1,"name":"test","status":"completed","conclusion":"success"}""")) }
         }
         return say(message, waitForCi = true) { running = it }
+    }
+
+    /** Gives the repository a workflow, without which no job waits for CI. */
+    private fun addWorkflow() {
+        val clone = File(tmp.newFolder(), "work")
+        git(clone.parentFile, "clone", "-q", origin.path, clone.path)
+        File(clone, ".github/workflows/ci.yml").apply { parentFile.mkdirs() }.writeText("on: push\n")
+        git(clone, "add", "-A")
+        git(clone, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ci")
+        git(clone, "push", "-q", "origin", "main")
     }
 
     @Test
@@ -262,6 +362,73 @@ class ChatJobTest : CoreJobTestBase() {
         assertEquals("GREEN", job.end().getString("ciStatus"))
         assertEquals(9, job.end().getInt("prNumber"))
         assertEquals("the question changed nothing", "1", git(origin, "rev-list", "--count", "main..feat/chat-1").trim())
+    }
+
+    private fun check(
+        id: Int,
+        name: String,
+        conclusion: String,
+    ) = JSONObject().put("id", id).put("name", name).put("status", "completed").put("conclusion", conclusion).put("details_url", "https://github.com/o/r/actions/runs/5/job/$id")
+
+    /** As GitHub sends it: a time in front of every line, and the environment between the command and its output. */
+    private val redLog =
+        listOf(
+            "\uFEFF2026-12-23T02:11:30.1234567Z ##[group]Run actions/checkout@v4",
+            "2026-12-23T02:11:30.1234567Z ##[endgroup]",
+            "2026-12-23T02:11:31.1234567Z ##[group]Run ./gradlew test",
+            "2026-12-23T02:11:31.1234567Z \u001B[36;1m./gradlew test\u001B[0m",
+            "2026-12-23T02:11:31.1234567Z shell: /usr/bin/bash -e {0}",
+            "2026-12-23T02:11:31.1234567Z env:",
+            "2026-12-23T02:11:31.1234567Z   KEY: ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2",
+            "2026-12-23T02:11:31.1234567Z ##[endgroup]",
+            "2026-12-23T02:11:40.1234567Z > Task :compileKotlin",
+            "2026-12-23T02:11:41.1234567Z ByeTest > greets() FAILED",
+            "2026-12-23T02:11:41.1234567Z     org.junit.ComparisonFailure at ByeTest.kt:5",
+            "2026-12-23T02:11:42.1234567Z token was ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2",
+            "2026-12-23T02:11:42.1234567Z ##[error]Process completed with exit code 1.",
+            "2026-12-23T02:11:43.1234567Z Post job cleanup.",
+        ).joinToString("\r\n")
+
+    @Test
+    fun theNextMessageKnowsWhyCiIsRed() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "done"))
+        say("hello() \"hello world\" döndürsün")
+
+        checkRuns = { JSONArray().put(check(12, "summary", "failure")).put(check(11, "Test (app)", "failure")).put(check(10, "lint", "success")) }
+        jobLogs[11] = redLog
+        reply(call("read_file", "path" to ".tessera/tmp/ci-test-app.log"))
+        reply(text = "ByeTest geçmemiş: bye() \"goodbye\" döndürmüyor.")
+        val job = say("CI neden kırmızı?")
+
+        assertEquals(job.trace(), "completed", job.status)
+        val asked = messages(requests[2]).last()
+        val commit = git(origin, "rev-parse", "feat/chat-1").take(12)
+        assertTrue(asked, "GitHub CI on commit $commit: failed: Test (app), summary; 1 passed." in asked)
+        assertTrue(asked, "Test (app) failed in: ./gradlew test\\nByeTest > greets() FAILED\\n    org.junit.ComparisonFailure at ByeTest.kt:5" in asked)
+        assertTrue("a check without a log is named with its address: $asked", "summary: https:" in asked)
+        val file = lastSeen().last()
+        assertTrue(file, "$ ./gradlew test" in file && "ByeTest > greets() FAILED" in file && "Post job" !in file && "02:11" !in file)
+        assertTrue("secrets of a log stay out", "Z9y8X7w6" !in asked && "Z9y8X7w6" !in file)
+    }
+
+    @Test
+    fun aRedCiIsRepairedWithTheErrorsOfItsLog() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "done"))
+        reply(edit("\"bye\"", "\"goodbye\"", "Bye"))
+        reply(call("finish", "summary" to "bye() says goodbye now."))
+        jobLogs[11] = redLog
+        addWorkflow()
+        checkRuns = { JSONArray().put(if (requests.size < 4) check(11, "test", "failure") else check(13, "test", "success")) }
+
+        val job = say("hello() \"hello world\" döndürsün", waitForCi = true)
+
+        assertEquals(job.trace(), "completed", job.status)
+        val told = messages(requests[2]).last()
+        assertTrue(told, "repair 1 of" in told && "ByeTest > greets() FAILED" in told && ".tessera/tmp/ci-test.log" in told)
+        assertEquals("GREEN", job.end().getString("ciStatus"))
+        assertTrue(on("feat/chat-1", "Bye").orEmpty().contains("\"goodbye\""))
     }
 
     @Test
@@ -296,6 +463,59 @@ class ChatJobTest : CoreJobTestBase() {
         assertEquals(9, job.end().getInt("prNumber"))
         assertEquals("GREEN", job.end().getString("ciStatus"))
         assertTrue(on("feat/chat-1", "Hello").orEmpty().contains("\"hello world\"") && on("feat/chat-1", "Bye").orEmpty().contains("\"goodbye\""))
+    }
+
+    @Test
+    fun workThatNeverPassesItsTestsIsSaidToBeThat() {
+        reply(edit("\"hello\"", "\"helo\""))
+        repeat(16) { reply(call("finish", "summary" to "hello() düzeltildi.")) }
+
+        val job = say("hello() \"hello world\" döndürsün")
+
+        assertEquals(job.trace(), "error", job.status)
+        val said = job.end().getString("message")
+        assertTrue(said, "son kontrolden geçmedi" in said && "hello() düzeltildi." in said)
+        assertNull(pullRequest)
+
+        replies.clear()
+        repeat(12) { reply(text = "") }
+        val silent = say("tamam, bir daha dene")
+        assertTrue(silent.end().getString("message"), "boş cevap" in silent.end().getString("message"))
+    }
+
+    @Test
+    fun aChangeTakenBackDuringCiClosesItsPullRequest() {
+        canClosePullRequests = true
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        reply(call("run_shell", "command" to "git checkout main -- ."))
+        reply(call("finish", "summary" to "Geri aldım."))
+
+        val job = sayWithCi("hello() \"hello world\" döndürsün", "vazgeçtim, geri al")
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(job.end().toString(), job.end().getBoolean("prClosed"))
+        assertEquals("Geri aldım.", job.end().getString("answer"))
+        assertEquals("closed", pullRequest!!.getString("state"))
+    }
+
+    @Test
+    fun aClientThatActsOnCiGetsItsResultInARepositoryItCouldTrust() {
+        val ledger = CiParityLedger(File(workspaces.absoluteFile.parentFile, "ci-parity-${workspaces.name}.jsonl"))
+        repeat(CiParityLedger.TRUST_WINDOW) { n ->
+            ledger.record(CiParityLedger.Entry(repo = "Suarez1907/Tessera", pr = n + 1, sha = "$n".repeat(40), mode = CiParityLedger.MODE_WAITED, localPassed = true, ci = VpsGitHubCiWatcher.STATUS_GREEN))
+        }
+        addWorkflow()
+        checkRuns = { JSONArray().put(check(1, "test", "success")) }
+        val trusting = { background: Boolean ->
+            reply(edit("\"hello\"", "\"hello world\""))
+            reply(call("finish", "summary" to "done"))
+            val number = ++sent
+            run(spec(prompt = "x").copy(newBranch = "feat/chat-$number", waitForCi = true, ciInBackground = background, conversation = ConversationSpec("chat-$number", "x")), jobId = "job-$number")
+        }
+
+        assertEquals("BACKGROUND", trusting(true).end().getString("ciStatus"))
+        assertEquals("GREEN", trusting(false).end().getString("ciStatus"))
     }
 
     @Test

@@ -135,6 +135,34 @@ class CoreLayersTest {
             assertEquals(1, builds())
         }
 
+    private fun git(vararg args: String) = repo.tools.runCommand(listOf("git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false") + args)
+
+    @Test
+    fun mergeKeepsAJobFromEndingWithAnOpenConflict() =
+        runBlocking {
+            val price = "core/src/main/kotlin/a/Price.kt"
+            val layer = MergeLayer(repo.toolbox.tree)
+            val session = repo.session()
+            assertEquals(emptyList<String>(), layer.onFinish(session, "done"))
+            val start = git("rev-parse", "HEAD").output.trim()
+            repo.write(price, "package a\n\nclass Price // theirs\n")
+            git("commit", "-qam", "theirs")
+            val theirs = git("rev-parse", "HEAD").output.trim()
+            git("checkout", "-q", "--detach", start)
+            repo.write(price, "package a\n\nclass Price // ours\n")
+            git("commit", "-qam", "ours")
+
+            git("rebase", theirs)
+            val rebase = layer.onFinish(session, "done").single()
+            assertTrue(rebase, "git rebase --continue" in rebase && "git rebase --abort" in rebase)
+            git("rebase", "--abort")
+
+            git("merge", theirs)
+            val merge = layer.onFinish(session, "done").single()
+            assertTrue(merge, "Conflict markers are left in $price" in merge)
+            assertEquals("a file may be about such marks, so it is named once", emptyList<String>(), layer.onFinish(session, "done"))
+        }
+
     @Test
     fun checkpointPutsWorkingCodeBackWhenALimitCutsTheJob() =
         runBlocking {

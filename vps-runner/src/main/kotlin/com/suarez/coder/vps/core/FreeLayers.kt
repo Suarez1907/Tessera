@@ -57,6 +57,26 @@ internal class ContractLayer(
     }
 }
 
+/** Keeps the job from ending in the middle of a merge or rebase, which would deliver files with both sides of a conflict in them. */
+internal class MergeLayer(
+    private val tree: TreeState,
+) : CoreLayer {
+    override val id = "merge"
+    override val cost = LayerCost.FREE
+    private var named: List<String> = emptyList()
+
+    override suspend fun onFinish(
+        session: CoreSession,
+        summary: String,
+    ): List<String> {
+        if (tree.isRebasing()) return listOf("A git rebase is not done yet. Solve what is left and run git rebase --continue, or take it back with git rebase --abort.")
+        // Named once: a file may be about such marks.
+        val fresh = tree.conflicted() - named.toSet()
+        named = named + fresh
+        return if (fresh.isEmpty()) emptyList() else listOf("Conflict markers are left in ${fresh.joinToString(", ")}. Keep what both sides wanted and remove the markers.")
+    }
+}
+
 /**
  * Builds and tests the change itself before the job may finish, so "done and tested" never rests on the model's word.
  * A check the model already passed on the same files is not run again.

@@ -34,8 +34,13 @@ abstract class CoreJobTestBase {
     /** The pull request on the made-up GitHub; null until a job opens one. */
     protected var pullRequest: JSONObject? = null
 
+    protected var canClosePullRequests = true
+
     /** What GitHub CI shows for a commit. Made up when it is asked for; with no runs the job goes on waiting. */
     protected var checkRuns: () -> JSONArray = { JSONArray() }
+
+    /** What GitHub's jobs printed, by the id of their check run. */
+    protected val jobLogs = HashMap<Int, String>()
 
     /** One entry per model call: the reply, made when the call arrives. */
     protected val replies = ConcurrentLinkedQueue<() -> JSONObject>()
@@ -94,15 +99,24 @@ abstract class CoreJobTestBase {
                         .put("draft", true)
                         .put("title", asked.getString("title"))
                         .put("body", asked.getString("body"))
+                        .put("branch", asked.getString("head"))
                 pullRequest = made.put("html_url", "https://github.com/Suarez1907/Tessera/pull/${made.getInt("number")}")
                 json(201, made)
             }
             request.method == "PATCH" && path == "/pulls/${pullRequest?.getInt("number")}" -> {
                 val asked = JSONObject(request.body.readUtf8())
+                if (asked.optString("state") == "closed" && !canClosePullRequests) return json(403, """{"message":"Resource not accessible"}""")
                 asked.keys().forEach { pullRequest!!.put(it, asked.get(it)) }
                 json(200, pullRequest!!)
             }
-            path == "/pulls/${pullRequest?.getInt("number")}" -> json(200, pullRequest!!)
+            path == "/pulls/${pullRequest?.getInt("number")}" -> {
+                val pr = pullRequest!!
+                val branch = git(origin, "for-each-ref", "--format=%(objectname)", "refs/heads/${pr.getString("branch")}").trim()
+                // GitHub remembers the last commit of a branch that is gone.
+                if (branch.isNotEmpty()) pr.put("head", JSONObject().put("sha", branch))
+                json(200, pr)
+            }
+            path.startsWith("/actions/jobs/") -> jobLogs[path.split('/')[3].toInt()]?.let { MockResponse().setResponseCode(200).setBody(it) } ?: json(404, "{}")
             path.startsWith("/pulls?head=") -> json(200, JSONArray(listOfNotNull(open)))
             path.startsWith("/commits/") && "/check-runs" in path -> json(200, JSONObject().put("check_runs", checkRuns()))
             else -> json(200, "[]")
@@ -172,8 +186,17 @@ abstract class CoreJobTestBase {
 
     /** Runs commands for real, with the local repository in the place of github.com. */
     protected val localGitHub =
-        VpsLocalTools.CommandRunner { args, workdir ->
-            VpsLocalTools.DefaultCommandRunner.run(args.map { if (it == "https://github.com/Suarez1907/Tessera.git") origin.path else it }, workdir)
+        object : VpsLocalTools.CommandRunner {
+            override fun run(
+                args: List<String>,
+                workdir: File,
+            ) = run(args, workdir, emptyMap())
+
+            override fun run(
+                args: List<String>,
+                workdir: File,
+                environment: Map<String, String>,
+            ) = VpsLocalTools.DefaultCommandRunner.run(args.map { if (it == "https://github.com/Suarez1907/Tessera.git") origin.path else it }, workdir, environment)
         }
 
     // ---- the models --------------------------------------------------------------------------------------------------

@@ -85,7 +85,7 @@ internal class CoreLoop(
             }
             emptyReplies = 0
             session.messages += historyMessage(reply)
-            if (talk && reply.toolCalls.isEmpty() && (session.work.editSeq == editsBefore || toolbox.changedPaths().isEmpty())) {
+            if (talk && reply.toolCalls.isEmpty() && (session.work.editSeq == editsBefore || toolbox.changedPaths().isEmpty() || host.isTakenBack())) {
                 val earlier = announced
                 if (earlier != null && TalkReply.isDone(reply.text)) return answeredBefore(session, earlier)
                 if (earlier != null || !TalkReply.announces(reply.text)) return answered(session, reply.text)
@@ -233,7 +233,7 @@ internal class CoreLoop(
         session: CoreSession,
         summary: String,
     ): String? {
-        if (session.finishRejections >= MAX_FINISH_REJECTIONS) return null
+        if (session.finishRejections >= MAX_FINISH_REJECTIONS || host.isTakenBack()) return null
         for (layer in layers) {
             val gaps = guarded(session, layer, emptyList()) { layer.onFinish(session, summary) }
             if (gaps.isEmpty()) continue

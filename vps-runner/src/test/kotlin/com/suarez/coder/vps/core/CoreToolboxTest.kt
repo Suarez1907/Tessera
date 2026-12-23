@@ -299,7 +299,7 @@ class CoreToolboxTest {
         repo.commit()
         repo.write("open.txt", "not committed\n")
         assertEquals(listOf("open.txt"), repo.toolbox.changedPaths())
-        assertEquals(setOf("merged.txt", "open.txt"), CoreToolbox(repo.root, repo.tools, base = base).changedPaths().toSet())
+        assertEquals(setOf("merged.txt", "open.txt"), CoreToolbox(repo.root, repo.tools, base = { base }).changedPaths().toSet())
     }
 
     @Test

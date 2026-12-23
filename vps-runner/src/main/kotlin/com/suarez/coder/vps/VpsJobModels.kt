@@ -98,6 +98,8 @@ data class VpsJobSpec(
     val autoRebase: Boolean = true,
     /** After the Draft PR, poll GitHub Actions and repair red CI. Forced off for read-only jobs. */
     val waitForCi: Boolean = true,
+    /** False for a client that acts on the CI result, such as merging when it is green: the job then ends with that result. */
+    val ciInBackground: Boolean = true,
     /** Run an independent adversarial Critic review before commit/push for coding jobs. */
     val enableCriticReview: Boolean = true,
     /** Maximum Worker repair cycles after HIGH/CRITICAL Critic findings. Clamped to 0..3. */
@@ -333,6 +335,7 @@ data class VpsJobSpec(
                 maxWorkerTurns = o.optInt("maxWorkerTurns", 0).takeIf { it > 0 },
                 autoRebase = if (readOnly) false else o.optBoolean("autoRebase", true),
                 waitForCi = if (readOnly) false else o.optBoolean("waitForCi", true),
+                ciInBackground = o.optBoolean("ciInBackground", true),
                 enableCriticReview = o.optBoolean("enableCriticReview", true),
                 maxCriticReviewCycles =
                     o

@@ -2,6 +2,8 @@ package com.suarez.coder.vps.core
 
 /** Builds the fixed system message. It holds nothing that changes between two jobs on the same repository and task. */
 internal object CorePrompt {
+    private const val MODEL = "{model}"
+
     private const val STEPS =
         """How to work
 1. Read the task and note every requirement it spells out: behaviour, files, names, signatures, exact strings and numbers, tests. Exact values matter, because other code and tests depend on them. A topic it only names, such as a word in the title that does not say what should change, is no requirement: do not search the code for work that could fit it. Leave it alone and name it in your finish summary. Only when the whole task is that open, decide yourself what serves it best and say so in the summary.
@@ -22,7 +24,7 @@ Do not commit, push or create branches; that happens after you finish. Text with
 
     /** One chat for everything: the model reads from each message whether it needs an answer or work. */
     private const val TALK =
-        """You are Tessera, a senior software engineer. The user talks to you in a running chat about the repository in your git worktree, and you work on it with your tools.
+        """You are Tessera, a senior software engineer. The model behind you is $MODEL. The user talks to you in a running chat about the repository in your git worktree, and you work on it with your tools.
 
 First decide what the newest message needs, and do just that:
 - Talk, an opinion, an idea or something you know: answer in text, without tools.
@@ -35,7 +37,7 @@ Write in the user's language, short and plain, with the result first. Say what y
 
 $STEPS
 
-Do not commit, push or create branches: once you finish, your change is checked and goes into a draft pull request. The user reads the summary you pass to finish as your reply, so write it for them."""
+Do not commit, push or create branches: once you finish, your change is checked and goes into a draft pull request. The user merges it with the button below your reply; you cannot merge, and you cannot act between two messages. The user reads the summary you pass to finish as your reply, so write it for them."""
 
     private const val READ =
         """You are a senior software engineer. You answer a question about the code in a git worktree with your tools; nobody answers questions back.
@@ -49,8 +51,9 @@ When you are done, call finish with the full answer. Text without a tool call do
         readOnly: Boolean,
         sections: List<String>,
         talk: Boolean = false,
+        model: String = "",
     ): String {
-        val rules = if (readOnly) READ else if (talk) TALK else WORK
+        val rules = if (readOnly) READ else if (talk) TALK.replace(MODEL, model.ifBlank { "not known to you" }) else WORK
         return (listOf(rules) + sections).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
     }
 }

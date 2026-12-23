@@ -42,6 +42,7 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `stuck` | Aynı hata üç farklı düzenlemeden sağ çıkarsa başka bir neden aramasını ister. | yok |
 | `wrapup` | İlk yeşil testte görevi ve açık kalanları yeniden gösterir. | yok |
 | `landing` | Bütçenin ya da turların %65'i ve %88'i dolunca haber verir. | yok |
+| `merge` | `finish` sırasında dosyalarda çakışma işareti ya da yarım kalmış bir rebase varsa işi bitirmez. | yok |
 | `contract` | `finish` sırasında görevde açıkça yazan dosya, bildirim ve beklentileri kodla karşılaştırır. | yok |
 | `verify` | `finish` sırasında değişen türleri anan testleri koşar. | derleme süresi |
 | `suite` | Modelin istediği bütün Android test takımını önce aynı testlere indirir. | yok |
@@ -70,10 +71,15 @@ Modelin gördükleri istemcide de gösterilebilir: `tool_result` olayındaki `pi
 - **Sohbet ve soru:** Düz yanıtla biter. Derleme, commit ve PR olmaz. Bitiş olayında `answered: true` ve `answer` bulunur.
 - **Kod işi:** Yukarıdaki döngü ve denetimlerle yürür, taslak PR ile biter. Sonraki mesaj aynı PR'a ekler; PR birleşmişse yeni PR açılır.
 - **Kaldığı yerden sürme:** Konuşma `conversations/` klasöründe 13 gün saklanır (gizli değerler maskelenir). Sonraki mesaj önceki okumaları ve değişiklikleri bilerek, sağlayıcının önbelleğinden başlar. Durdurulan ya da teslim edilemeyen değişiklik çalışma kopyasına geri konur; arada değişen dosyalar modele söylenir.
+- **Geri alma:** Kullanıcı vazgeçerse model dosyaları eski hâline getirir. Açık PR'ın getirdiği her şey geri alındıysa PR kapatılır ve bitiş olayında `prClosed: true` bulunur; bir bölümü geri alındıysa aynı PR'a eklenir.
+- **CI ve çakışma:** Sonraki mesajda model, açık PR'ın hedef dalla çakışıp çakışmadığını ve CI'ın hangi adımda neden geçmediğini bilir. Başarısız adımın bütün çıktısı çalışma kopyasında `.tessera/tmp/ci-<ad>.log` dosyasında durur.
+- **Değişen dallar:** Hedef dal iş sürerken ilerlediyse değişiklik üzerine taşınır. Çakışırsa hedef dal birleştirilir ve model çakışmayı dosyalarda çözer. İşin kendi dalına bu sırada başkasının gönderdiği commit'ler de birleştirilir; birleşmiyorsa iş hatayla biter ve üzerlerine yazılmaz.
 - **Sıra:** Sohbet mesajı dolu sunucuda da hemen başlar, ancak dosya değiştirmeden ya da derlemeden önce sıradan yer alır.
 - **İş sürerken yazılan mesaj:** `POST /v2/jobs/{id}/messages {"text": "...", "images": [...]}` çalışan işe ulaşır; model onu bir sonraki adımından önce okur. CI beklenirken gelen soru da yanıtlanır, istenen değişiklik aynı PR'a eklenir. İş bitmek üzereyse 409 döner ve okunmayan mesajlar bitiş olayındaki `unreadMessages` alanında geri gelir.
 - **Görsel:** `conversation.images` ve mesajdaki `images` alanı en çok on görsel taşır: `{"mime": "image/jpeg", "data": "<base64>"}`. Görebilen model görselin kendisini alır. Göremeyen model (örneğin Ergo) için işin görebilen başka bir modeli, Bedrock'ta Nova 2 Lite, görselde ne olduğunu yazar; `pictures` olayı bu metni ve modeli gösterir. Görebilen model yoksa işçi bunu kullanıcıya söyler.
 - **Canlı metin:** `GET /v2/jobs/{id}/events` isteğine `X-Tessera-Live: 1` başlığı eklenince yazılmakta olan yanıt da `live` olaylarıyla gelir (`offset` kadar karakter kalır, `text` eklenir). Bu olaylar saklanmaz.
+
+Yerel testleri son beş PR'da CI ile aynı sonucu veren depolarda iş, CI'ı beklemeden biter (`ciStatus: "BACKGROUND"`). Sonuca göre davranan istemci, örneğin yeşil CI'da kendiliğinden birleştiren uygulama, `ciInBackground: false` gönderir; iş o zaman sonucu bekler.
 
 `conversation` göndermeyen istemci ve `wheel`/`minimal` döngüleri eskisi gibi `prompt` ile çalışır.
 

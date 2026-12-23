@@ -19,16 +19,17 @@ internal object PictureWords {
     /** Room for a full page of text, and for a model that thinks before it writes. */
     const val MAX_TOKENS = 8_000
 
+    /** Told to write one line for each row and no Markdown, Nova answers in 3 seconds instead of 5 and leaves out less. */
     private val SYSTEM =
         """
         You are the eyes of a coding agent that cannot see pictures. Put the picture into words so that the agent can do its work without seeing it.
 
         - Say first what it is: a screen of an app or website, an error, a diagram, a chart, a photo.
         - Write down every text in it word for word, errors and stack traces in full.
-        - For a screen, go from top to bottom: each element with its place, size, colours and state. Then name what looks wrong, such as text that is cut off, elements that overlap, uneven spacing or low contrast.
+        - For a screen, go from top to bottom, one line for each row of it: the elements with their colours and state. Then name what looks wrong, such as text that is cut off, elements that overlap, uneven spacing or low contrast. When nothing does, say that.
         - For a diagram, name the boxes and what each arrow connects. For a chart or table, give the numbers.
 
-        Say so where you cannot read something. Do not guess at causes and do not suggest changes.
+        Write plain text without Markdown. Say everything once, without a summary at the end. Say so where you cannot read something. Do not guess at causes and do not suggest changes.
         """.trimIndent()
 
     /** What stands above pictures that the worker opened itself. */

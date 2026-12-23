@@ -131,6 +131,9 @@ class JobResumeService(
 
     companion object {
         const val DEFAULT_CHECKPOINT_TURN_INTERVAL = 4
-        fun commitMessage(turn: Int): String = "wip(vps): checkpoint turn $turn"
+
+        /** Begins the message of every commit that only keeps unfinished work. */
+        const val CHECKPOINT_PREFIX = "wip(vps): checkpoint"
+        fun commitMessage(turn: Int): String = "$CHECKPOINT_PREFIX turn $turn"
     }
 }

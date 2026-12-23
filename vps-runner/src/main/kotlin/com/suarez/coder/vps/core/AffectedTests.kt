@@ -14,7 +14,7 @@ internal class AffectedTests(
     /** The Gradle command for a repository that has a Gradle build but no `gradlew`; null when there is none. */
     private val gradleWithoutWrapper: String? = null,
     /** The commit the change is measured against. */
-    private val base: String = TreeState.HEAD,
+    private val base: () -> String = { TreeState.HEAD },
     /** Runs a read-only command in the worktree and returns its output. */
     private val run: (List<String>) -> String,
 ) {
@@ -229,7 +229,7 @@ internal class AffectedTests(
     private fun changedNames(files: List<String>): List<String> =
         files.flatMap { path ->
             val lines = File(root, path).takeIf { it.isFile }?.readLines() ?: return@flatMap emptyList<String>()
-            val hunks = HUNK.findAll(run(listOf("git", "diff", "-U0", base, "--", path)))
+            val hunks = HUNK.findAll(run(listOf("git", "diff", "-U0", base(), "--", path)))
             hunks.flatMap { hunk ->
                 val from = hunk.groupValues[1].toInt()
                 val count = hunk.groupValues[2].ifEmpty { "1" }.toInt()
@@ -242,7 +242,7 @@ internal class AffectedTests(
     /** Names that other modules can use and whose declaration the change removed or rewrote. */
     private fun rewrittenDeclarations(files: List<String>): Set<String> =
         files.flatMapTo(LinkedHashSet()) { path ->
-            val before = SourceOutline.visibleSignatures(path, run(listOf("git", "show", "$base:$path")).lines())
+            val before = SourceOutline.visibleSignatures(path, run(listOf("git", "show", "${base()}:$path")).lines())
             val after = SourceOutline.visibleSignatures(path, File(root, path).takeIf { it.isFile }?.readLines().orEmpty()).toSet()
             before.filterNot { it in after }.map { it.name }
         }
