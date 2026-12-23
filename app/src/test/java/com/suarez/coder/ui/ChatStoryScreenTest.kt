@@ -393,7 +393,8 @@ class ChatStoryScreenTest {
         compose.onNodeWithTag("chat_input_field").assertTextContains("Testi de ekle")
         assertNull("the composer has it now", vm.returnedDraft)
         assertEquals(listOf("Düzelt"), said())
-        assertEquals(emptyList<String>(), outside.asked.filter { it.startsWith("POST") })
+        // The words are back in the composer, so the runner may get ready; no job starts and no code moves.
+        assertEquals(emptyList<String>(), outside.asked.filter { it.startsWith("POST") } - "POST /v2/jobs/warm")
         // What the dropped answer cost is no part of the one before, but was still spent.
         compose.onNodeWithTag("work_story_head").assertTextContains("1 adım · 1 dosya değişti")
         assertEquals(listOf(0.05), vm.messages.filterIsInstance<ChatMessage.UsageRecord>().map { it.actualUsd })
