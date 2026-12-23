@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class SessionMeta(
     val id: String,
@@ -76,11 +77,8 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         if (messages.none { it is ChatMessage.User }) {
             if (branch == null && projectId == null) return
             if (messages.isNotEmpty()) {
-                val f = log(id)
-                val tmp = File(dir, "$id.jsonl.tmp")
                 val text = messages.joinToString("") { MessageJson.encode(it).toString() + "\n" }
-                tmp.writeText(text)
-                if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+                replace(log(id), text)
                 written[id] = messages.toList()
                 lastWriteBytes = text.length.toLong()
             }
@@ -111,10 +109,8 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
             if (text.isNotEmpty()) f.appendText(text)
             text.length.toLong()
         } else {
-            val tmp = File(dir, "$id.jsonl.tmp")
             val text = messages.joinToString("") { MessageJson.encode(it).toString() + "\n" }
-            tmp.writeText(text)
-            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            replace(f, text)
             legacy(id).delete()
             text.length.toLong()
         }
@@ -287,7 +283,20 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
             if (!m.lastVpsEventId.isNullOrBlank()) obj.put("lastVpsEventId", m.lastVpsEventId)
             arr.put(obj)
         }
-        indexFile.writeText(arr.toString())
+        replace(indexFile, arr.toString())
+    }
+
+    /** Whoever reads [f] meanwhile, and an app that dies in the middle, has the old text or the new one and never a part. */
+    private fun replace(
+        f: File,
+        text: String,
+    ) {
+        val tmp = File(dir, "${f.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(f)) {
+            f.delete()
+            tmp.renameTo(f)
+        }
     }
 
     /** The single chat.json of earlier versions becomes the first session. */
@@ -300,6 +309,12 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
     }
 
     companion object {
+        private val stores = ConcurrentHashMap<File, SessionStore>()
+
+        /** The chats of the app whose folder is [filesDir]. One store for all, because two would overwrite each other's list. */
+        fun of(filesDir: File): SessionStore =
+            stores.computeIfAbsent(filesDir.absoluteFile) { SessionStore(File(it, "chats"), legacyChat = File(it, "chat.json")) }
+
         /** Where the file with something an agent saw lies once it was loaded. [picture] is the one of its step, [filesDir] the folder of the app. */
         fun sightFile(
             filesDir: File?,
