@@ -360,5 +360,10 @@ fun diffFilesFor(toolName: String, args: org.json.JSONObject): List<DiffFile>? =
 
 @Composable
 fun rememberDiffFiles(text: String?): List<DiffFile>? = remember(text) {
-    text?.takeIf { it.contains("<<<<<<< SEARCH") }?.let { DiffLines.fromSearchReplace(it) }?.takeIf { it.isNotEmpty() }
+    when {
+        text == null -> null
+        text.contains("<<<<<<< SEARCH") -> DiffLines.fromSearchReplace(text)
+        text.contains("\n@@ -") || text.startsWith("@@ -") -> DiffLines.fromUnified(listOf(text))
+        else -> null
+    }?.takeIf { files -> files.any { it.blocks.isNotEmpty() } }
 }

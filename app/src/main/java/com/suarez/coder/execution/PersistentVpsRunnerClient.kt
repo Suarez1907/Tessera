@@ -23,9 +23,11 @@ import org.json.JSONArray
 import com.suarez.coder.vps.VpsJobDetail
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.URLEncoder
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -75,6 +77,8 @@ class PersistentVpsRunnerClient(
         val baseUrl: String,
         val apiKey: String,
         val locked: Boolean,
+        /** How long the model may think. Empty leaves it to the runner. */
+        val effort: String = "",
     ) {
         fun toJson(): JSONObject =
             JSONObject()
@@ -84,6 +88,25 @@ class PersistentVpsRunnerClient(
                 .put("baseUrl", baseUrl)
                 .put("apiKey", apiKey)
                 .put("locked", locked)
+                .also { if (effort.isNotEmpty()) it.put("effort", effort) }
+
+        companion object {
+            fun of(
+                role: String,
+                endpoint: RoleBindingResolver.ResolvedEndpoint,
+                locked: Boolean = endpoint.locked,
+                /** The effort for a role that has none of its own. */
+                effort: String = "",
+            ) = ModelBindingPayload(
+                role = role,
+                provider = endpoint.ref.provider.name,
+                model = endpoint.ref.model,
+                baseUrl = endpoint.baseUrl,
+                apiKey = endpoint.apiKey,
+                locked = locked,
+                effort = endpoint.effortOverride ?: effort,
+            )
+        }
     }
 
     data class RedLines(
@@ -111,6 +134,8 @@ class PersistentVpsRunnerClient(
         val autoRebase: Boolean = true,
         /** Poll GitHub Actions after the Draft PR. */
         val waitForCi: Boolean = true,
+        /** False when the CI result decides what happens next, as with merging on green CI: the job then ends with that result. */
+        val ciInBackground: Boolean = true,
         /** Run an independent adversarial Critic review before commit/push. */
         val enableCriticReview: Boolean = true,
         /** Maximum Worker repair cycles after HIGH/CRITICAL Critic findings (clamped 0..3). */
@@ -159,7 +184,53 @@ class PersistentVpsRunnerClient(
          * evolution moved in a real job. Applied last, so it is exactly what the measurement ran with.
          */
         val tuning: JSONObject? = null,
+        /** The chat this message belongs to. Null for a job that stands alone, such as one of a bot. */
+        val conversation: Conversation? = null,
     )
+
+    /**
+     * One message of a chat. The runner lets the model decide whether to answer, to read or to change code, and goes on
+     * where the last job of the same chat stopped. A runner that knows no chats works on the prompt of the job instead.
+     */
+    data class Conversation(
+        val id: String,
+        /** The message as the user sees it in the chat. */
+        val message: String,
+        /** What was said before it, oldest first, for a runner that does not remember this chat. */
+        val history: List<Turn> = emptyList(),
+        /** Files of the pictures attached to the message, as [com.suarez.coder.media.ImagePrep] wrote them. */
+        val images: List<String> = emptyList(),
+        /** Set once the user went back to an earlier point of the chat. */
+        val wentBack: WentBack? = null,
+        /** The chat that this one was split off from, or empty. The runner starts the new one with the code of that point. */
+        val splitFrom: String = "",
+    ) {
+        data class Turn(
+            val fromUser: Boolean,
+            val text: String,
+            /** How many pictures came with it. */
+            val pictures: Int = 0,
+        )
+
+        data class WentBack(
+            /** How many turns of the history were left then. Later ones were said after it. */
+            val at: Int,
+            val keepsCode: Boolean,
+        )
+
+        fun toJson(): JSONObject {
+            val json = JSONObject().put("id", id).put("message", message).put("history", JSONArray(history.map { turnJson(it) }))
+            if (images.isNotEmpty()) json.put("images", picturesJson(images))
+            if (wentBack != null) json.put("wentBack", JSONObject().put("at", wentBack.at).put("keepsCode", wentBack.keepsCode))
+            if (splitFrom.isNotEmpty()) json.put("splitFrom", splitFrom)
+            return json
+        }
+
+        private fun turnJson(turn: Turn): JSONObject {
+            val json = JSONObject().put("role", if (turn.fromUser) "user" else "assistant").put("text", turn.text)
+            return if (turn.pictures > 0) json.put("images", turn.pictures) else json
+        }
+    }
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
     data class FreePoolEndpointPayload(
@@ -299,6 +370,21 @@ class PersistentVpsRunnerClient(
         val failureSummary: FailureSummary?
             get() = parseFailureSummary(json)
 
+        /** True when the job ended with an answer and changed nothing. */
+        val isAnswer: Boolean
+            get() = json?.optBoolean("answered", false) == true
+
+        /** What the model said to the user at the end; empty for runners that only write a report. */
+        val answer: String
+            get() = json?.optString("answer").orEmpty().trim()
+
+        /** Messages of the user that reached the job too late to be read. */
+        val unreadMessages: List<String>
+            get() {
+                val unread = json?.optJSONArray("unreadMessages") ?: return emptyList()
+                return (0 until unread.length()).map { unread.optString(it).trim() }.filter { it.isNotEmpty() }
+            }
+
         val isStalled: Boolean
             get() = effectiveType in STALLED_EVENT_TYPES || effectiveStatus in STALLED_EVENT_TYPES
 
@@ -356,6 +442,8 @@ class PersistentVpsRunnerClient(
     class PersistentRunnerException(
         val code: Int,
         message: String,
+        /** HTTP 409: the job that already works on this chat or branch. */
+        val runningJobId: String = "",
     ) : IOException(message)
 
     /** Wake sonrası benimsenen adres. [notice] yalnızca sslip.io IP değişiminde doludur. */
@@ -396,6 +484,7 @@ class PersistentVpsRunnerClient(
         req.maxWorkerTurns?.takeIf { it > 0 }?.let { payload.put("maxWorkerTurns", it) }
         payload.put("autoRebase", req.autoRebase)
         payload.put("waitForCi", req.waitForCi)
+        if (!req.ciInBackground) payload.put("ciInBackground", false)
         payload.put("enableCriticReview", req.enableCriticReview)
         payload.put("maxCriticReviewCycles", req.maxCriticReviewCycles.coerceIn(0, 3))
         payload.put("maxCiRepairCycles", req.maxCiRepairCycles.coerceIn(0, 5))
@@ -440,6 +529,7 @@ class PersistentVpsRunnerClient(
             if (req.evalBaseSha.isNotBlank()) payload.put("evalBaseSha", req.evalBaseSha.trim())
             if (req.evalVerifyCommand.isNotBlank()) payload.put("evalVerifyCommand", req.evalVerifyCommand.trim())
         }
+        req.conversation?.let { payload.put("conversation", it.toJson()) }
         req.tuning?.let { t -> t.keys().forEach { k -> payload.put(k, t.get(k)) } }
         return payload
     }
@@ -506,33 +596,45 @@ class PersistentVpsRunnerClient(
     }
 
     /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */
-    suspend fun createJob(req: CreateJobRequest): CreatedJob {
+    suspend fun createJob(req: CreateJobRequest): CreatedJob = postJob("/v2/jobs", req)
+
+    /**
+     * `POST {sandboxUrl}/v2/jobs/go-back`: takes the code of a chat and its pull requests back to where the chat ends now. No
+     * model works for that. A runner that does not know it answers with 404.
+     */
+    suspend fun goBack(req: CreateJobRequest): CreatedJob = postJob("/v2/jobs/go-back", req)
+
+    private suspend fun postJob(
+        path: String,
+        req: CreateJobRequest,
+    ): CreatedJob {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
         val payload = buildCreateJobPayload(req)
         val b =
             Request
                 .Builder()
-                .url("$cleanBaseUrl/v2/jobs")
+                .url("$cleanBaseUrl$path")
                 .header("Accept", "application/json")
                 .withAuth()
                 .post(payload.toString().toRequestBody(JSON_MEDIA))
         val client =
             http
                 .newBuilder()
-                .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .callTimeout(CREATE_TIMEOUT_MS + uploadMs(req.conversation?.images.orEmpty()), TimeUnit.MILLISECONDS)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .build()
         val res = Http.execute(b.build(), client)
         if (res.code !in 200..299) {
-            throw PersistentRunnerException(res.code, "VPS /v2/jobs hatası (${res.code}): ${res.body.take(300)}")
+            val running = if (res.code == 409) runCatching { JSONObject(res.body).optString("jobId") }.getOrDefault("") else ""
+            throw PersistentRunnerException(res.code, "VPS $path hatası (${res.code}): ${res.body.take(300)}", running)
         }
         val obj =
             runCatching { JSONObject(res.body) }.getOrNull()
-                ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs JSON yanıtı")
+                ?: throw PersistentRunnerException(res.code, "Geçersiz $path JSON yanıtı")
         val jobId = obj.optString("jobId").ifBlank { obj.optString("job_id") }.ifBlank { obj.optString("id") }
         if (jobId.isBlank()) {
-            throw PersistentRunnerException(res.code, "VPS /v2/jobs yanıtında jobId eksik")
+            throw PersistentRunnerException(res.code, "VPS $path yanıtında jobId eksik")
         }
         val status = obj.optString("status", "queued").ifBlank { "queued" }
         val branch = obj.optString("branch", "").ifBlank { null }
@@ -780,6 +882,8 @@ class PersistentVpsRunnerClient(
         jobId: String,
         initialLastEventId: String? = null,
         idleTimeoutMs: Long = 65_000L,
+        /** Also what the model is writing right now, as `live` events. They have no id and are never sent again. */
+        live: Boolean = false,
         onEvent: suspend (JobEvent) -> Unit,
         onReconnect: (suspend (attempt: Int, lastEventId: String?, reason: String) -> Unit)? = null,
         onReconnected: (suspend (lastEventId: String?) -> Unit)? = null,
@@ -812,6 +916,7 @@ class PersistentVpsRunnerClient(
                     .header("Cache-Control", "no-cache")
                     .withAuth()
             lastEventId?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Last-Event-ID", it) }
+            if (live) reqBuilder.header("X-Tessera-Live", "1")
 
             var receivedAnyInAttempt = false
             var failureReason: String? = null
@@ -1002,22 +1107,25 @@ class PersistentVpsRunnerClient(
     suspend fun sendMessage(
         jobId: String,
         text: String,
+        images: List<String> = emptyList(),
     ): Boolean {
         if (cleanBaseUrl.isBlank() || text.isBlank()) return false
         return withContext(Dispatchers.IO) {
             val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
+            val body = JSONObject().put("text", text)
+            if (images.isNotEmpty()) body.put("images", picturesJson(images))
             val req =
                 Request
                     .Builder()
                     .url("$cleanBaseUrl/v2/jobs/$encodedId/messages")
                     .header("Accept", "application/json")
                     .withAuth()
-                    .post(JSONObject().put("text", text).toString().toRequestBody(JSON_MEDIA))
+                    .post(body.toString().toRequestBody(JSON_MEDIA))
                     .build()
             val client =
                 http
                     .newBuilder()
-                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .callTimeout(CONTROL_TIMEOUT_MS + uploadMs(images), TimeUnit.MILLISECONDS)
                     .followRedirects(false)
                     .followSslRedirects(false)
                     .build()
@@ -1025,6 +1133,30 @@ class PersistentVpsRunnerClient(
                 val res = Http.execute(req, client)
                 res.code in 200..299 && (runCatching { JSONObject(res.body).optBoolean("ok", false) }.getOrDefault(false))
             }.getOrDefault(false)
+        }
+    }
+
+    /** `GET {sandboxUrl}/v2/jobs/{jobId}/pictures/{number}`: what the agent saw in a step, or null when it is not there. [picture] is `jobId/number`. */
+    suspend fun fetchPicture(picture: String): ByteArray? {
+        val number = picture.substringAfterLast('/').toIntOrNull()
+        val jobId = picture.substringBeforeLast('/', "")
+        if (cleanBaseUrl.isBlank() || number == null || jobId.isEmpty()) return null
+        val req =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl/v2/jobs/${URLEncoder.encode(jobId, "UTF-8")}/pictures/$number")
+                .withAuth()
+                .build()
+        val client = http.newBuilder().callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false).build()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                client.newCall(req).execute().use { res ->
+                    val body = res.body ?: return@use null
+                    // The runner sends small copies. More than this is something else.
+                    body.source().request(MAX_PICTURE_BYTES + 1)
+                    if (res.isSuccessful && body.source().buffer.size <= MAX_PICTURE_BYTES) body.bytes() else null
+                }
+            }.getOrNull()
         }
     }
 
@@ -1580,6 +1712,22 @@ class PersistentVpsRunnerClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
+        private const val MAX_PICTURE_BYTES = 3_000_000L
+
+        /** A phone on a weak network still sends this much in a second. */
+        private const val SLOWEST_UPLOAD_BYTES = 40_000L
+
+        /** How much longer a request may take because of the pictures in it. */
+        private fun uploadMs(images: List<String>): Long = images.sumOf { File(it).length() } * 4 / 3 * 1_000L / SLOWEST_UPLOAD_BYTES
+
+        /** The pictures as the runner takes them. One whose file is gone is left out. */
+        private fun picturesJson(images: List<String>): JSONArray =
+            JSONArray(
+                images.map(::File).filter { it.isFile }.map { file ->
+                    val mime = if (file.extension.equals("png", ignoreCase = true)) "image/png" else "image/jpeg"
+                    JSONObject().put("mime", mime).put("data", Base64.getEncoder().encodeToString(file.readBytes()))
+                },
+            )
 
         /** `GET /v2/jobs?limit=N` varsayılanı (P6: tam kalıcı geçmiş; sunucu `limit=0` → tümü). */
         const val DEFAULT_JOBS_LIST_LIMIT = 100
@@ -2251,14 +2399,13 @@ class PersistentVpsRunnerClient(
                                 RoleBindingResolver.isLocked(settings, role)
                             }
                         }
-                    ModelBindingPayload(
+                    ModelBindingPayload.of(
                         // Tessera's configured Verifier is the independent Critic in VPS jobs.
                         role = if (role == AgentRole.VERIFIER) "critic" else role.id,
-                        provider = resolved.ref.provider.name,
-                        model = resolved.ref.model,
-                        baseUrl = resolved.baseUrl,
-                        apiKey = resolved.apiKey,
+                        endpoint = resolved,
                         locked = isLocked,
+                        // The choice on the chat screen is for the model that does the work.
+                        effort = if (role == AgentRole.IMPLEMENTER || role == AgentRole.AGENT) settings.thinkingLevel.takeIf { it != "auto" }.orEmpty() else "",
                     )
                 }
             val escalation = escalationBindings(settings)

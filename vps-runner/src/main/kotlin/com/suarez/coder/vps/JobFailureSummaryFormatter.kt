@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.llm.ModelRefusedException
 import org.json.JSONObject
 import java.util.Locale
 
@@ -28,6 +29,7 @@ object JobFailureSummaryFormatter {
         TIMEOUT("zaman aşımı"),
         LOOP_BREAKER("tekrar eden araç çağrısı döngüsü"),
         VERIFY_FAILED("doğrulama komutu başarısız"),
+        REFUSED("model isteği yanıtlamadı"),
         UNKNOWN("bilinmeyen hata"),
     }
 
@@ -89,6 +91,7 @@ object JobFailureSummaryFormatter {
         val error = input.lastError.orEmpty().lowercase(Locale.ROOT)
         return when {
             status == "cancelled" || status == "canceled" -> Category.CANCELLED
+            ModelRefusedException.TEXT.lowercase(Locale.ROOT) in error -> Category.REFUSED
             AUTH_REGEX.containsMatchIn(error) -> Category.AUTH
             QUOTA_REGEX.containsMatchIn(error) -> Category.QUOTA
             CONTEXT_REGEX.containsMatchIn(error) -> Category.CONTEXT_LIMIT
@@ -128,6 +131,7 @@ object JobFailureSummaryFormatter {
             Category.TIMEOUT -> "${resume.replaceFirstChar { it.uppercase() }}; tekrarlarsa görevi daralt."
             Category.LOOP_BREAKER -> "Görevi daralt ve düzenlenecek dosyayı ya da çalıştırılacak komutu açıkça ver, sonra $resume."
             Category.VERIFY_FAILED -> "Başarısız komutun çıktısındaki hatayı düzelterek $resume."
+            Category.REFUSED -> "İşi başka sözlerle anlat ya da başka bir modelle başlat."
             Category.UNKNOWN -> "İş olaylarındaki son hatayı incele, sonra $resume."
         }
     }
@@ -193,7 +197,7 @@ object JobFailureSummaryFormatter {
     internal fun redact(text: String): String =
         SECRET_PATTERNS.fold(text) { acc, regex -> regex.replace(acc, "[gizli]") }
 
-    private val NOT_RESUMABLE = setOf(Category.AUTH, Category.QUOTA)
+    private val NOT_RESUMABLE = setOf(Category.AUTH, Category.QUOTA, Category.REFUSED)
 
     private const val RATE_LIMIT_COUNT_THRESHOLD = 3
     private const val MAX_PARAGRAPH_CHARS = 700

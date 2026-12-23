@@ -3,7 +3,7 @@ package com.suarez.coder.llm
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Eleven major LLM families supported across Gemini, DeepSeek and OpenRouter. */
+/** Twelve major LLM families supported across Gemini, DeepSeek, Bedrock and OpenRouter. */
 enum class ModelFamily(val label: String) {
     ANTHROPIC("Anthropic Claude"),
     OPENAI("OpenAI GPT / o-Serisi"),
@@ -16,6 +16,7 @@ enum class ModelFamily(val label: String) {
     MOONSHOT_KIMI("Moonshot Kimi"),
     MISTRAL("Mistral Devstral / Codestral"),
     META_LLAMA_NEMOTRON("Meta Llama & NVIDIA Nemotron"),
+    AMAZON("Amazon Ergo"),
 }
 
 /** Provider-specific reasoning control contract. */
@@ -159,22 +160,23 @@ data class ModelPreset(
 }
 
 /**
- * Central registry of 47 curated model presets across 11 LLM families, with alias/prefix resolution,
+ * Central registry of curated model presets across 11 LLM families, with alias/prefix resolution,
  * family-level fallback synthesis for unseen model versions, and JSON override merging.
  */
 object ModelPresetRegistry {
 
-    val PRESETS: List<ModelPreset> = listOf(
-        // ---- 1. ANTHROPIC CLAUDE (5) ----
-        ModelPreset(
-            id = "anthropic/claude-opus-4.6",
-            displayName = "Claude Opus 4.6",
+    /** Claude from 4.6 on: it reads a million tokens, writes up to 128,000 and takes an effort, but no sampling settings. */
+    private fun claude(line: String, version: String): ModelPreset {
+        val slug = "claude-$line-${version.replace('.', '-')}"
+        return ModelPreset(
+            id = "anthropic/claude-$line-$version",
+            displayName = "Claude ${line.replaceFirstChar { it.uppercase() }} $version",
             family = ModelFamily.ANTHROPIC,
-            aliases = listOf("claude-opus-4-6", "anthropic/claude-opus-4-6", "claude-opus-4.6"),
-            contextWindow = 200_000,
+            aliases = listOf(slug, "anthropic/$slug", "claude-$line-$version").distinct(),
+            contextWindow = 1_000_000,
             maxOutputTokens = 128_000,
-            defaultArchitectMaxOut = 16_384,
-            defaultEditorMaxOut = 16_384,
+            defaultArchitectMaxOut = 32_000,
+            defaultEditorMaxOut = 32_000,
             editorTemperature = null,
             architectTemperature = null,
             topP = null,
@@ -182,38 +184,32 @@ object ModelPresetRegistry {
             supportsTopP = false,
             thinkingMode = ThinkingMode.EFFORT,
             defaultArchitectThinking = "high",
-            defaultEditorThinking = "low",
-            reasoningMaxTokens = 8_192,
+            defaultEditorThinking = ClaudeModel.DEFAULT_EFFORT,
+            reasoningMaxTokens = null,
             cacheStrategy = CacheStrategy.EXPLICIT_BREAKPOINTS,
             supportsParallelToolCalls = true,
             supportsStrictJson = false,
             editFormat = EditFormatPreference.SEARCH_REPLACE,
             watchdogProseLimit = 1_400,
-        ),
-        ModelPreset(
-            id = "anthropic/claude-sonnet-4.6",
-            displayName = "Claude Sonnet 4.6",
-            family = ModelFamily.ANTHROPIC,
-            aliases = listOf("claude-sonnet-4-6", "anthropic/claude-sonnet-4-6", "claude-sonnet-4.6"),
-            contextWindow = 200_000,
-            maxOutputTokens = 64_000,
-            defaultArchitectMaxOut = 16_384,
-            defaultEditorMaxOut = 16_384,
-            editorTemperature = 0.0,
-            architectTemperature = 0.2,
-            topP = null,
-            supportsTemperature = true,
-            supportsTopP = false,
-            thinkingMode = ThinkingMode.EFFORT,
-            defaultArchitectThinking = "high",
-            defaultEditorThinking = "low",
-            reasoningMaxTokens = 4_096,
-            cacheStrategy = CacheStrategy.EXPLICIT_BREAKPOINTS,
-            supportsParallelToolCalls = true,
-            supportsStrictJson = false,
-            editFormat = EditFormatPreference.SEARCH_REPLACE,
-            watchdogProseLimit = 1_400,
-        ),
+        )
+    }
+
+    val PRESETS: List<ModelPreset> = listOf(
+        // ---- 1. ANTHROPIC CLAUDE (17) ----
+        claude("fable", "5.2"),
+        claude("fable", "5.1"),
+        claude("fable", "5"),
+        claude("opus", "5.6"),
+        claude("opus", "5.5"),
+        claude("opus", "5"),
+        claude("opus", "4.8"),
+        claude("opus", "4.7"),
+        claude("opus", "4.6"),
+        claude("sonnet", "5.6"),
+        claude("sonnet", "5.5"),
+        claude("sonnet", "5"),
+        claude("sonnet", "4.6"),
+        claude("haiku", "5.5"),
         ModelPreset(
             id = "anthropic/claude-opus-4.5",
             displayName = "Claude Opus 4.5",
@@ -268,7 +264,7 @@ object ModelPresetRegistry {
             family = ModelFamily.ANTHROPIC,
             aliases = listOf("claude-haiku-4-5", "anthropic/claude-3.5-haiku", "claude-3-5-haiku"),
             contextWindow = 200_000,
-            maxOutputTokens = 32_768,
+            maxOutputTokens = 64_000,
             defaultArchitectMaxOut = 8_192,
             defaultEditorMaxOut = 12_288,
             editorTemperature = 0.0,
@@ -633,7 +629,7 @@ object ModelPresetRegistry {
             displayName = "DeepSeek V4 Pro / R2",
             family = ModelFamily.DEEPSEEK,
             aliases = listOf("deepseek-v4-pro", "deepseek/deepseek-r2", "deepseek-r2"),
-            contextWindow = 163_840,
+            contextWindow = 1_000_000,
             maxOutputTokens = 65_536,
             defaultArchitectMaxOut = 16_384,
             defaultEditorMaxOut = 16_384,
@@ -656,8 +652,8 @@ object ModelPresetRegistry {
             id = "deepseek/deepseek-v4.1-flash",
             displayName = "DeepSeek V4.1 Flash",
             family = ModelFamily.DEEPSEEK,
-            aliases = listOf("deepseek-v4.1-flash-1017", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek/deepseek-v4"),
-            contextWindow = 163_840,
+            aliases = listOf("deepseek-v4.1-flash-1017", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek/deepseek-v4", "deepseek-flash"),
+            contextWindow = 1_000_000,
             maxOutputTokens = 32_768,
             defaultArchitectMaxOut = 12_288,
             defaultEditorMaxOut = 16_384,
@@ -1338,6 +1334,32 @@ object ModelPresetRegistry {
             editFormat = EditFormatPreference.SEARCH_REPLACE,
             watchdogProseLimit = 1_100,
         ),
+        // AWS model card, read on 2026-12-22. Ergo always reasons at one fixed effort and part of the output limit goes to
+        // that, so AWS asks for a limit of at least 8,192 tokens; below it answers come back empty.
+        ModelPreset(
+            id = "amazon.ergo-1.0",
+            displayName = "Amazon Ergo 1.0",
+            family = ModelFamily.AMAZON,
+            aliases = listOf("ergo-1.0"),
+            contextWindow = 1_048_568,
+            maxOutputTokens = 131_072,
+            defaultArchitectMaxOut = 16_384,
+            defaultEditorMaxOut = 16_384,
+            editorTemperature = null,
+            architectTemperature = null,
+            topP = null,
+            supportsTemperature = false,
+            supportsTopP = false,
+            thinkingMode = ThinkingMode.NONE,
+            defaultArchitectThinking = null,
+            defaultEditorThinking = null,
+            reasoningMaxTokens = null,
+            cacheStrategy = CacheStrategy.IMPLICIT,
+            supportsParallelToolCalls = true,
+            supportsStrictJson = true,
+            editFormat = EditFormatPreference.SEARCH_REPLACE,
+            watchdogProseLimit = 1_200,
+        ),
     )
 
     private val byExact: Map<String, ModelPreset> by lazy {
@@ -1349,7 +1371,26 @@ object ModelPresetRegistry {
         map
     }
 
+    /** Claude on Anthropic's own API, the current models first. */
+    val ANTHROPIC_CURATED_MODELS: List<String> = listOf(
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-haiku-5-5",
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5",
+    )
+
+    /** The efforts a person can choose for [modelId], lowest first. Those above "high" show only where the model has them. */
+    fun effortChoices(modelId: String): List<String> = ClaudeModel(modelId).efforts.ifEmpty { listOf("low", "medium", "high") }
+
     val BEDROCK_CURATED_MODELS: List<String> = listOf(
+        "us.anthropic.claude-opus-5-6",
+        "us.anthropic.claude-sonnet-5-6",
+        "us.anthropic.claude-haiku-5-5",
         "anthropic.claude-sonnet-4-6",
         "anthropic.claude-opus-4-6",
         "anthropic.claude-haiku-4-5",
@@ -1468,6 +1509,7 @@ object ModelPresetRegistry {
         return base.copy(
             id = norm.ifBlank { "deepseek/deepseek-v4.1-flash" },
             displayName = modelId.trim().ifBlank { "AMD Token Lab" },
+            contextWindow = if (norm.contains("deepseek") && norm.contains("v4")) base.contextWindow else 163_840,
             editorTemperature = 0.1,
             architectTemperature = 0.2,
             thinkingMode = if (norm.contains("deepseek") && norm.contains("v4")) base.thinkingMode else ThinkingMode.NONE,
@@ -1530,7 +1572,7 @@ object ModelPresetRegistry {
     /** Synthesizes a family-aware safe preset for unseen future model versions. */
     private fun synthesizeFallback(norm: String): ModelPreset = when {
         norm.contains("claude") || norm.startsWith("anthropic/") ->
-            PRESETS.first { it.id == "anthropic/claude-sonnet-4.6" }.copy(id = norm, displayName = norm)
+            PRESETS.first { it.id == "anthropic/claude-opus-5.6" }.copy(id = norm, displayName = norm)
         norm.startsWith("openai/o") || Regex("^o[1345](-|$)").containsMatchIn(norm.substringAfterLast('/')) || norm.contains("gpt-5") ->
             PRESETS.first { it.id == "openai/gpt-5.4" }.copy(id = norm, displayName = norm)
         norm.contains("gpt-") || norm.startsWith("openai/") ->
@@ -1542,7 +1584,10 @@ object ModelPresetRegistry {
         norm.contains("gemini") ->
             PRESETS.first { it.id == "gemini-2.5-flash" }.copy(id = norm, displayName = norm)
         norm.contains("deepseek") && (norm.contains("v4") || norm.contains("r1") || norm.contains("r2") || norm.contains("reason")) ->
-            PRESETS.first { it.id == "deepseek/deepseek-v4-pro" }.copy(id = norm, displayName = norm)
+            PRESETS.first { it.id == "deepseek/deepseek-v4-pro" }.let { v4 ->
+                // Only V4 is known to read a million tokens.
+                v4.copy(id = norm, displayName = norm, contextWindow = if (norm.contains("v4")) v4.contextWindow else 163_840)
+            }
         norm.contains("deepseek") ->
             PRESETS.first { it.id == "deepseek/deepseek-chat" }.copy(id = norm, displayName = norm)
         norm.contains("qwen4") || norm.contains("qwen-4") || norm.contains("qwen3-max") || norm.contains("thinking") || norm.contains("qwq") ->

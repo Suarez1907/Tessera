@@ -71,6 +71,10 @@ class LogEvolutionTest {
         assertTrue(AxisScheduler(emptyList()).openAxes().all { it in EvolvableConfig.MEASURED_AXES })
     }
 
+    @Test fun aCandidateAlwaysDiffersFromItsParent() {
+        repeat(200) { assertTrue("seed $it", EvolvableConfig.DEFAULT.mutate(5, Random(it)).diff(EvolvableConfig.DEFAULT).isNotEmpty()) }
+    }
+
     @Test fun configMutatesOnlyItsAxisInsideBounds() {
         val r = Random(4)
         var c = EvolvableConfig.DEFAULT
@@ -166,8 +170,8 @@ class LogEvolutionTest {
     }
 
     /**
-     * End to end with a deterministic fake world: the true pass probability peaks at spinBreakerThreshold = 5 and
-     * l1RecentTurns = 6 (both reach the replay, so evolution is allowed to move them). Rounds must only ever accept real improvements, and the champion must get better.
+     * End to end with a deterministic fake world: the true pass probability peaks at gear3Files = 12 with the review
+     * layer on (both reach the replay, so evolution is allowed to move them). Rounds must only ever accept real improvements, and the champion must get better.
      */
     @Test fun roundsAcceptOnlyRealImprovementsAndTheChampionImproves() = runBlocking {
         val pool = ReplayScenarioPool(null)
@@ -175,7 +179,7 @@ class LogEvolutionTest {
         repeat(40) { pool.add(sc(it, listOf("bugfix", "ui", "feature")[it % 3], 1 + it % 3, at = 0L, used = true)) }
         repeat(16) { pool.add(sc(100 + it, listOf("bugfix", "ui")[it % 2], 1, at = now - 1000, used = false)) }
         fun truth(c: EvolvableConfig): Double =
-            (0.92 - 0.15 * abs(c.int("vps.spinBreakerThreshold") - 5) - 0.04 * abs(c.int("vps.l1RecentTurns") - 6)).coerceIn(0.05, 0.95)
+            (0.92 - 0.07 * abs(c.int("wheel.gear3Files") - 12) - (if (c.bool("core.review")) 0.0 else 0.12)).coerceIn(0.05, 0.95)
         val executor = ScenarioExecutor { s, c, attempt ->
             val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
             ScenarioRun(s.id, u < truth(c), 0.01, 3)
@@ -205,7 +209,7 @@ class LogEvolutionTest {
         var measuring = false
         val executor = ScenarioExecutor { s, c, attempt ->
             if (!measuring) seenInRounds += s.id
-            val good = c.int("vps.spinBreakerThreshold") >= 4
+            val good = c.int("wheel.gear3Files") >= 8
             val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
             ScenarioRun(s.id, u < (if (good) 0.9 else 0.4), 0.01, 3)
         }

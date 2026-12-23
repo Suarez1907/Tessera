@@ -127,6 +127,7 @@ class VpsFreeTierPlannerFailoverTest {
             githubApiBase = github.url("/").toString().trimEnd('/'),
             watchdogHardStopMs = 3_600_000L,
             retrySleeper = { /* no wall-clock sleep in unit tests */ },
+            pacingSleeper = { },
             toolsFactory = { _, dir ->
                 dir.mkdirs()
                 defaultTools(dir)

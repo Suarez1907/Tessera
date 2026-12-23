@@ -93,6 +93,7 @@ class StickyRouteRecordingTest {
         val runner = VpsWheelJobRunner(
             workspacesRoot = tempRoot, gradleTask = "testDebugUnitTest", maxWorkerTurns = 6,
             githubApiBase = github.url("/").toString().trimEnd('/'), toolsFactory = { _, dir -> tools(dir) },
+            retrySleeper = { }, // the Retry-After minute
         )
         val registry = VpsJobRegistry()
         val job = registry.create(spec, "job-sticky")

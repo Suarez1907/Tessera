@@ -1,0 +1,77 @@
+package com.suarez.coder.vps.core
+
+import com.suarez.coder.vps.core.BuildCommands.Kind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class BuildCommandsTest {
+    @Test
+    fun recognizesBuildsAndTests() {
+        assertEquals(Kind.TEST, BuildCommands.kindOfLine("./gradlew :core:test --tests '*.FooTest' 2>&1 | tail -40"))
+        assertEquals(Kind.TEST, BuildCommands.kindOfLine("cd android && timeout 600 ./gradlew testDebugUnitTest"))
+        assertEquals(Kind.BUILD, BuildCommands.kindOfLine("JAVA_OPTS=-Xmx1g ./gradlew :core:compileKotlin -q"))
+        assertEquals(Kind.TEST, BuildCommands.kindOfLine("cargo test -p taktikx-core"))
+        assertEquals(Kind.BUILD, BuildCommands.kindOfLine("cargo clippy --all-targets -- -D warnings"))
+        assertEquals(Kind.TEST, BuildCommands.kindOfLine("python3 -m pytest -q tests"))
+        assertEquals(Kind.TEST, BuildCommands.kindOfLine("npm test"))
+        assertEquals(Kind.TEST, BuildCommands.kindOfLine("sed -i 's/a/b/' x.kt; if ./gradlew test | grep -q FAILED; then echo bad; fi"))
+    }
+
+    @Test
+    fun leavesOtherCommandsAlone() {
+        assertNull(BuildCommands.kindOfLine("git status"))
+        assertNull(BuildCommands.kindOfLine("./gradlew tasks"))
+        assertNull(BuildCommands.kindOfLine("./gradlew ktlintFormat"))
+        assertNull(BuildCommands.kindOfLine("cat gradlew"))
+        assertNull(BuildCommands.kindOfLine("grep -rn 'cargo test' README.md"))
+        assertNull(BuildCommands.kindOfLine("grep -n \"a|./gradlew test\" notes.md"))
+        assertNull(BuildCommands.kindOfLine("cat <<'EOF' > run.sh\n./gradlew test | tail\nEOF\n"))
+    }
+
+    @Test
+    fun aTestFilterIsNoTask() {
+        assertNull(BuildCommands.kindOfLine("./gradlew help --tests test"))
+        assertEquals(Kind.BUILD, BuildCommands.kindOfLine("./gradlew assembleDebug -x test"))
+    }
+
+    @Test
+    fun splitsAShellLineWithoutBreakingQuotes() {
+        val parts = BuildCommands.parts("rg 'a|b' src | head -3 && echo \"x; y\" 2>&1 || true # done | here\nls")
+        assertEquals(listOf("rg 'a|b' src", "head -3", "echo \"x; y\" 2>&1", "true", "ls"), parts.map { it.text })
+        assertEquals(listOf(true, false, false, false, false), parts.map { it.piped })
+    }
+
+    @Test
+    fun logsOnlyPipedBuilds() {
+        assertEquals(
+            "./gradlew test 2>&1 | tee -p -a '/w/l.log'  | tail -5",
+            BuildCommands.withLog("./gradlew test 2>&1 | tail -5", "/w/l.log"),
+        )
+        assertEquals("./gradlew test && git diff | head", BuildCommands.withLog("./gradlew test && git diff | head", "/w/l.log"))
+    }
+
+    @Test
+    fun removesNoDaemonFromGradleOnly() {
+        assertEquals("./gradlew :core:test -q | tail", BuildCommands.withoutNoDaemon("./gradlew :core:test --no-daemon -q | tail"))
+        assertEquals("echo --no-daemon", BuildCommands.withoutNoDaemon("echo --no-daemon"))
+    }
+
+    @Test
+    fun runsOnlyTheNamedTasksAgain() {
+        for ((asked, better) in listOf(
+            "./gradlew :core:test --rerun-tasks 2>&1 | tail -40" to "./gradlew :core:test --rerun 2>&1 | tail -40",
+            "./gradlew --rerun-tasks :core:test :app:testDebugUnitTest --tests '*A' -x lint && ls" to "./gradlew :core:test --rerun :app:testDebugUnitTest --rerun --tests '*A' -x lint && ls",
+            "cd app && ../gradlew \":core:compileKotlin\" --rerun-tasks > out.log" to "cd app && ../gradlew \":core:compileKotlin\" --rerun > out.log",
+        )) assertEquals(better, BuildCommands.withNarrowRerun(asked))
+        for (kept in listOf("./gradlew :core:check --rerun-tasks", "./gradlew --rerun-tasks", "./gradlew :core:test", "rg -- '--rerun-tasks' docs")) {
+            assertEquals(kept, BuildCommands.withNarrowRerun(kept))
+        }
+    }
+
+    @Test
+    fun pipelineStatusReplacesTheStaleOne() {
+        val statuses = BuildCommands.parseStatuses(listOf("S 0", "C cd x", "S 0", "C ./gradlew test 2>&1", "S 0", "C tail -1", "S 1 0"))
+        assertEquals(listOf(0, 1, 0), statuses.map { it.code })
+    }
+}

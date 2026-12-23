@@ -502,9 +502,9 @@ class VpsJobEventStoreTest {
     ) {
         val job = s.registry.jobs[jobId]!!
         val t0 = System.currentTimeMillis()
-        while (!job.terminal && System.currentTimeMillis() - t0 < timeoutMs) {
+        while (!s.registry.hasEnded(jobId) && System.currentTimeMillis() - t0 < timeoutMs) {
             Thread.sleep(20)
         }
-        assertTrue("Job did not become terminal in time: $jobId", job.terminal)
+        assertTrue("Job did not become terminal in time: $jobId", job.terminal && s.registry.hasEnded(jobId))
     }
 }

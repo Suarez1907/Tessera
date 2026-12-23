@@ -18,14 +18,17 @@ import java.util.Locale
  */
 object BedrockConverseClient {
     const val ERGO_MODEL: String = "us.amazon.ergo-1.0"
+
+    /** The same model without a fixed region. AWS charges 10% less for it than for [ERGO_MODEL]. */
+    const val ERGO_GLOBAL_MODEL: String = "global.amazon.ergo-1.0"
     const val NOVA_2_LITE_MODEL: String = "us.amazon.nova-2-lite-v1:0"
     const val BEDROCK_PROVIDER: String = "aws_bedrock"
 
     /** Models served through Converse, exact match on the trimmed, lowercased id. */
-    val CONVERSE_MODELS: List<String> = listOf(ERGO_MODEL, NOVA_2_LITE_MODEL)
+    val CONVERSE_MODELS: List<String> = listOf(ERGO_MODEL, ERGO_GLOBAL_MODEL, NOVA_2_LITE_MODEL)
 
     /** Models that reject the `temperature` field. It is never sent to them. */
-    private val NO_TEMPERATURE_MODELS: Set<String> = setOf(ERGO_MODEL)
+    private val NO_TEMPERATURE_MODELS: Set<String> = setOf(ERGO_MODEL, ERGO_GLOBAL_MODEL)
 
     private const val SUFFIX_OPENAI_V1 = "/openai/v1"
 
@@ -62,6 +65,7 @@ object BedrockConverseClient {
      * - A `cachePoint` closes the message right before the newest user or tool turn, so the stable history is cached.
      * - [tools] is the OpenAI tool array (`{"type":"function","function":{...}}`); null sends no toolConfig.
      * - [temperature] is dropped for models in [NO_TEMPERATURE_MODELS].
+     * - [mustCallTool] takes no answer without a tool call.
      */
     fun buildRequestBody(
         model: String,
@@ -69,6 +73,7 @@ object BedrockConverseClient {
         tools: JSONArray?,
         maxTokens: Int,
         temperature: Double?,
+        mustCallTool: Boolean = false,
     ): JSONObject {
         val system = JSONArray()
         val groups = ArrayList<Group>()
@@ -82,8 +87,7 @@ object BedrockConverseClient {
                 }
                 "user" -> {
                     newestIdx = i
-                    val text = textOf(m)
-                    if (text.isNotBlank()) groups.addTurn(i, "user", JSONObject().put("text", text))
+                    userBlocks(m).forEach { groups.addTurn(i, "user", it) }
                 }
                 "assistant" -> {
                     val reasoningBlocks = m.optJSONArray("converse_reasoning_blocks")
@@ -153,7 +157,9 @@ object BedrockConverseClient {
         }
         body.put("inferenceConfig", inference)
         if (tools != null && tools.length() > 0) {
-            body.put("toolConfig", JSONObject().put("tools", toolSpecs(tools)))
+            val config = JSONObject().put("tools", toolSpecs(tools))
+            if (mustCallTool) config.put("toolChoice", JSONObject().put("any", JSONObject()))
+            body.put("toolConfig", config)
         }
         return body
     }
@@ -204,7 +210,7 @@ object BedrockConverseClient {
                 .put("prompt_tokens", promptTokens)
                 .put("completion_tokens", outputTokens)
                 .put("total_tokens", promptTokens + outputTokens)
-                .put("prompt_tokens_details", JSONObject().put("cached_tokens", cacheRead))
+                .put("prompt_tokens_details", JSONObject().put("cached_tokens", cacheRead).put("cache_write_tokens", cacheWrite))
         val finish =
             when (json.optString("stopReason")) {
                 "tool_use" -> "tool_calls"
@@ -240,6 +246,12 @@ object BedrockConverseClient {
                     .joinToString("\n")
             else -> ""
         }
+    }
+
+    private fun userBlocks(m: JSONObject): List<JSONObject> {
+        val said = if (PictureParts.isPictured(m)) PictureParts.read(m) else UserMessage(textOf(m))
+        return listOf(said.text).filter { it.isNotBlank() }.map { JSONObject().put("text", it) } +
+            said.pictures.map { JSONObject().put("image", JSONObject().put("format", it.mime.substringAfter('/')).put("source", JSONObject().put("bytes", it.data))) }
     }
 
     private fun argsObject(raw: Any?): JSONObject =

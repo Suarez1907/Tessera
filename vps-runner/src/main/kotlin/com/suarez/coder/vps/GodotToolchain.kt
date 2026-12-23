@@ -338,7 +338,23 @@ object GodotToolchain {
         }
     }
 
+    /** What the worker cannot read in the files of a project: that the engine is here, and what runs before delivery. */
+    fun describe(plan: Plan): String {
+        val imports = plan.projects.map { it.first }.distinct().joinToString(" && ") { "godot --headless --path $it --import" }
+        val checks = plan.checks.joinToString("\n") { "- " + (if (it.workdir == ".") "" else "cd ${it.workdir} && ") + it.label }
+        return "Godot is installed as `godot`. Import before the first run and after a new class or asset, with a timeout_sec of 900: $imports\n" +
+            "These checks run before your change is delivered. Run the one that covers it yourself:\n$checks"
+    }
+
     // ------------------------------------------------------------------ run
+
+    /** Gives every project without imports those that an earlier job of this repository kept. A first import can take minutes. */
+    fun restoreImports(
+        plan: Plan,
+        root: File,
+        repoKey: String,
+        envProvider: (String) -> String? = System::getenv,
+    ) = plan.projects.forEach { (project, engine) -> restoreImportCache(File(root, project), repoKey, project, engine, envProvider) }
 
     /**
      * Imports every project once (reusing a per-repo `.godot` cache), then runs the checks. Exit code is the first

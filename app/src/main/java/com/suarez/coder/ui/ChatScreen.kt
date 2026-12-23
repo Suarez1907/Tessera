@@ -21,12 +21,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,11 +37,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -55,6 +60,7 @@ import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
@@ -66,6 +72,7 @@ import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Difference
@@ -83,7 +90,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -105,14 +111,17 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -123,24 +132,35 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.suarez.coder.R
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.apk.ApkInstaller
 import com.suarez.coder.apk.ApkLinks
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.execution.ChatMark
+import com.suarez.coder.execution.JobTranscript
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.Delivery
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.ToolCall
 import com.suarez.coder.media.ImagePrep
@@ -149,6 +169,7 @@ import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.orchestrator.TaskStatus
 import com.suarez.coder.report.ReportStatus
 import com.suarez.coder.report.ResultSummaryFormatter
+import com.suarez.coder.ui.components.EffortChips
 import com.suarez.coder.ui.components.ResultSummaryCard
 import com.suarez.coder.ui.components.TesseraCircularProgressRing
 import com.suarez.coder.ui.components.TesseraDarkSapphireCard
@@ -160,8 +181,18 @@ import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
+import com.suarez.coder.ui.chat.CiTone
 import com.suarez.coder.ui.chat.ChatComposerBar
 import com.suarez.coder.ui.chat.ChatEmptyState
+import com.suarez.coder.ui.chat.ChatMarkLine
+import com.suarez.coder.ui.chat.DeliveryCard
+import com.suarez.coder.ui.chat.GoingBackDialog
+import com.suarez.coder.ui.chat.WayBack
+import com.suarez.coder.ui.chat.WorkStory
+import com.suarez.coder.ui.chat.WorkStoryView
+import com.suarez.coder.ui.chat.ciWords
+import com.suarez.coder.ui.chat.phaseOf
+import com.suarez.coder.ui.chat.storyOf
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
@@ -175,8 +206,14 @@ import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraSurfaces
 import com.suarez.coder.ui.theme.TesseraTone
 import com.suarez.coder.wheel.NpuImpactTelemetry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -222,6 +259,27 @@ private sealed class DItem {
         val m: ChatMessage,
         override val key: String,
         val impact: TurnImpact? = null,
+        /** How long the answer took and what it cost, when no other line says so. */
+        val meta: String = "",
+        /** Later messages of the chat did not deliver to the same pull request again. */
+        val isNewestDelivery: Boolean = false,
+    ) : DItem()
+
+    /** The work of a job that told its steps. */
+    data class Story(
+        override val key: String,
+        val story: WorkStory,
+        /** Nothing came after it. It goes on as long as the chat runs; without a run it was stopped here. */
+        val isOpen: Boolean,
+        val isInLastTurn: Boolean,
+        val elapsedMs: Long = 0,
+        val costUsd: Double = 0.0,
+    ) : DItem()
+
+    /** The user went back to here, or this chat was split off here. */
+    data class Mark(
+        override val key: String,
+        val mark: ChatMessage.Notice,
     ) : DItem()
 
     data class OmniRouteChip(
@@ -300,6 +358,65 @@ private fun extractCostFromText(steps: List<TraceStep>): Double {
     return 0.0
 }
 
+/**
+ * A turn in which a job told its steps. The work between the message and the answer becomes a story; what the job said when
+ * it delivered or ended stays an answer of its own.
+ */
+private fun addStoryTurn(
+    turn: List<Pair<Int, ChatMessage>>,
+    isLastTurn: Boolean,
+    agent: Agent,
+    out: MutableList<DItem>,
+) {
+    val from = out.size
+    val lastStep = turn.indexOfLast { (_, m) -> (m as? ChatMessage.Notice)?.step != null }
+    val part = ArrayList<Pair<Int, ChatMessage>>()
+
+    fun closePart(isOpen: Boolean) {
+        val story = storyOf(part.map { it.second })
+        if (story != null) {
+            out += DItem.Story("story-${part.first().first}", story, isOpen, isLastTurn)
+        } else {
+            part.forEach { (idx, m) -> out += DItem.Msg(m, "p$idx") }
+        }
+        part.clear()
+    }
+
+    turn.forEachIndexed { at, (idx, m) ->
+        when {
+            m is ChatMessage.User -> out += DItem.Msg(m, "m$idx")
+            m is ChatMessage.Assistant && m.text.isNotBlank() && (m.delivery != null || at > lastStep) -> {
+                closePart(isOpen = false)
+                out += DItem.Msg(m, "a$idx")
+            }
+            m is ChatMessage.Notice && m.isError -> {
+                closePart(isOpen = false)
+                out += DItem.Msg(m, "err$idx")
+            }
+            m is ChatMessage.RouteInfo && m.omniCapability != null -> out += DItem.OmniRouteChip(key = "omni-$idx", route = m)
+            m is ChatMessage.Notice && NpuImpactTelemetry.parseBadgeNotice(m.text) != null -> Unit
+            m is ChatMessage.Notice || m is ChatMessage.Assistant || m is ChatMessage.Summary -> part += idx to m
+        }
+    }
+    closePart(isOpen = true)
+    val last = out.indexOfLast { it is DItem.Story }
+    if (last < from) return
+    val usages = turn.mapNotNull { it.second as? ChatMessage.UsageRecord }
+    out[last] = (out[last] as DItem.Story).copy(elapsedMs = usages.sumOf { it.elapsedMs }, costUsd = agent.sessionCost(usages))
+}
+
+/** Time and price of an answer that a job gave without any step. */
+private fun metaOf(
+    usages: List<ChatMessage.UsageRecord>,
+    agent: Agent,
+): String =
+    usages.filter { it.elapsedMs > 0 }.let { jobs ->
+        listOfNotNull(
+            jobs.sumOf { it.elapsedMs }.takeIf { it > 0 }?.let { DurationFormatter.formatDurationTr(it) },
+            agent.sessionCost(jobs).takeIf { it > 0 }?.let { Pricing.formatUsd(it) },
+        ).joinToString(" · ")
+    }
+
 private fun buildItems(
     messages: List<ChatMessage>,
     agent: Agent,
@@ -313,7 +430,9 @@ private fun buildItems(
     val chunks = ArrayList<List<Pair<Int, ChatMessage>>>()
     var current = ArrayList<Pair<Int, ChatMessage>>()
     messages.forEachIndexed { idx, msg ->
-        if (msg is ChatMessage.User && current.isNotEmpty()) {
+        // What stands behind a mark is no part of the turn above it.
+        val isBorder = msg is ChatMessage.User || ChatMark.isMark(msg) || ChatMark.isMark(current.lastOrNull()?.second)
+        if (isBorder && current.isNotEmpty()) {
             chunks += current
             current = ArrayList()
         }
@@ -322,6 +441,15 @@ private fun buildItems(
     if (current.isNotEmpty()) chunks += current
 
     for (chunk in chunks) {
+        val (at, first) = chunk.first()
+        if (ChatMark.isMark(first)) {
+            out += DItem.Mark("mark$at", first as ChatMessage.Notice)
+            continue
+        }
+        if (chunk.any { (_, m) -> (m as? ChatMessage.Notice)?.step != null }) {
+            addStoryTurn(chunk, isLastTurn = chunk === chunks.last(), agent, out)
+            continue
+        }
         val userEntry = chunk.firstOrNull()?.takeIf { it.second is ChatMessage.User }
         if (userEntry != null) {
             out += DItem.Msg(userEntry.second, "m${userEntry.first}")
@@ -455,8 +583,16 @@ private fun buildItems(
         }
 
         assistantEntries.lastOrNull()?.let { (idx, a) ->
-            out += DItem.Msg(a, "a$idx", impact = turnImpact)
+            out += DItem.Msg(a, "a$idx", impact = turnImpact, meta = metaOf(usages, agent))
         }
+    }
+    val delivered = HashSet<String>()
+    for (i in out.indices.reversed()) {
+        // The pull requests above a split belong to the other chat.
+        if (ChatMark.sourceOf((out[i] as? DItem.Mark)?.mark) != null) break
+        val item = out[i] as? DItem.Msg ?: continue
+        val delivery = (item.m as? ChatMessage.Assistant)?.delivery ?: continue
+        if (delivered.add(delivery.prUrl)) out[i] = item.copy(isNewestDelivery = true)
     }
     return out
 }
@@ -479,6 +615,21 @@ fun ChatScreen(
             onAccept = { vm.acceptDataConsent() },
             onDecline = { vm.declineDataConsent() },
         )
+    }
+    vm.returnedDraft?.let { words ->
+        LaunchedEffect(words) {
+            // What was typed in the meantime stays below it.
+            input = listOf(words, input).filter { it.isNotBlank() }.joinToString("\n\n")
+            vm.onInputChanged(input)
+            vm.returnedDraft = null
+        }
+    }
+    var wayBack by remember { mutableStateOf<WayBack?>(null) }
+    wayBack?.let { way ->
+        GoingBackDialog(way, stopsWork = vm.running, onDismiss = { wayBack = null }) { withCode ->
+            wayBack = null
+            vm.goBackTo(way.turn, withCode)
+        }
     }
     var showContext by remember { mutableStateOf(false) }
     var showSheet by remember { mutableStateOf(false) }
@@ -546,11 +697,7 @@ fun ChatScreen(
                 .toSet()
         }
 
-    val hasLiveStream = vm.running && !vm.streamingText.isNullOrBlank()
-    LaunchedEffect(vm.messages.size, vm.running, hasLiveStream) {
-        val count = items.size + (if (hasLiveStream) 1 else 0) + if (vm.running) 1 else 0
-        if (count > 0) listState.animateScrollToItem(count - 1)
-    }
+    val followsEnd = rememberFollowsEnd(listState, jumpOn = vm.messages.count { it is ChatMessage.User })
 
     val openMenu: () -> Unit = onOpenDrawer ?: { scope.launch { fallbackDrawer.open() } }
 
@@ -581,121 +728,127 @@ fun ChatScreen(
                 },
             ) { pad ->
                 Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        item(key = "chat-neural-flow") {
-                            AutonomousNeuralFlowCard(
-                                vm = vm,
-                                telemetry = telemetry,
-                                hasCompletedTurn = lastCapsuleKey != null,
-                            )
-                        }
-                        item(key = "chat-bento-widgets") {
-                            ChatBentoOverviewRow(vm = vm)
-                        }
-                        if (items.isEmpty() && vm.crashBanner == null && vm.webhookEvents.isEmpty() && vm.pendingSpec == null) {
-                            item {
-                                ChatEmptyState(onPickStarter = { starter ->
-                                    input = starter.prompt
-                                    vm.onInputChanged(starter.prompt)
-                                })
-                            }
-                        }
-                        vm.crashBanner?.let { item(key = "crash-banner") { CrashRecoveryBanner { vm.fixLastCrash() } } }
-                        vm.runError?.let { err ->
-                            item(key = "run-error-banner") {
-                                RunErrorBanner(err, onRetry = vm::compressAndRetry, onDismiss = vm::dismissRunError)
-                            }
-                        }
-                        if (vm.webhookEvents.isNotEmpty()) {
-                            item(key = "webhook-banner") {
-                                WebhookEventsBanner(vm.webhookEvents, onFix = vm::resolveWebhookEvent, onDismiss = vm::dismissWebhookEvents)
-                            }
-                        }
-                        vm.pendingSpec?.let { card -> item(key = "spec-card") { SpecCard(card, vm::approveSpec, vm::cancelSpec) } }
-                        items(items, key = { it.key }) { item ->
-                            when (item) {
-                                is DItem.OmniRouteChip -> {
-                                    OmniRoutingChipRow(item.route)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (vm.showsPlanCards) {
+                                item(key = "chat-neural-flow") {
+                                    AutonomousNeuralFlowCard(
+                                        vm = vm,
+                                        telemetry = telemetry,
+                                        hasCompletedTurn = lastCapsuleKey != null,
+                                    )
                                 }
-
-                                is DItem.TraceCapsule -> {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TraceCapsuleRow(
-                                            item = item,
-                                            active = vm.running && item.key == lastCapsuleKey,
-                                            onOverrideArchitect = { vm.rerunAsArchitect() },
-                                        )
-                                        ApkActions(vm, item.apkText, skipUrls = shownApkUrls)
+                                item(key = "chat-bento-widgets") {
+                                    ChatBentoOverviewRow(vm = vm)
+                                }
+                            }
+                            if (items.isEmpty() && vm.crashBanner == null && vm.webhookEvents.isEmpty() && vm.pendingSpec == null) {
+                                item {
+                                    ChatEmptyState(onPickStarter = { starter ->
+                                        input = starter.prompt
+                                        vm.onInputChanged(starter.prompt)
+                                    })
+                                }
+                            }
+                            vm.crashBanner?.let { item(key = "crash-banner") { CrashRecoveryBanner { vm.fixLastCrash() } } }
+                            vm.runError?.let { err ->
+                                item(key = "run-error-banner") {
+                                    RunErrorBanner(err, onRetry = vm::compressAndRetry, onDismiss = vm::dismissRunError)
+                                }
+                            }
+                            if (vm.webhookEvents.isNotEmpty()) {
+                                item(key = "webhook-banner") {
+                                    WebhookEventsBanner(vm.webhookEvents, onFix = vm::resolveWebhookEvent, onDismiss = vm::dismissWebhookEvents)
+                                }
+                            }
+                            vm.pendingSpec?.let { card -> item(key = "spec-card") { SpecCard(card, vm::approveSpec, vm::cancelSpec) } }
+                            items(items, key = { it.key }) { item ->
+                                when (item) {
+                                    is DItem.OmniRouteChip -> {
+                                        OmniRoutingChipRow(item.route)
                                     }
-                                }
 
-                                is DItem.Msg -> {
-                                    when (val m = item.m) {
-                                        is ChatMessage.User -> {
-                                            val turn = userTurnByMsg[m] ?: 0
-                                            UserBubble(m.text, m.images, { vm.rewindToTurn(turn) }, { vm.forkFromTurn(turn) })
+                                    is DItem.TraceCapsule -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TraceCapsuleRow(
+                                                item = item,
+                                                active = vm.running && item.key == lastCapsuleKey,
+                                                onOverrideArchitect = { vm.rerunAsArchitect() },
+                                            )
+                                            ApkActions(vm, item.apkText, skipUrls = shownApkUrls)
                                         }
+                                    }
 
-                                        is ChatMessage.Assistant -> {
-                                            Surface(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(18.dp),
-                                                color = if (isDark) SapphirePalette.Panel else Color(0xFFF3F5F8),
-                                                border =
-                                                    BorderStroke(
-                                                        0.5.dp,
-                                                        if (isDark) SapphirePalette.SpecularRim else Color(0xFFE9EDF2),
-                                                    ),
-                                            ) {
-                                                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                                    MarkdownText(m.text)
-                                                    ApkActions(vm, m.text)
-                                                    item.impact?.let { imp ->
-                                                        AutonomousImpactReportBlock(imp)
-                                                    }
-                                                }
+                                    is DItem.Story -> {
+                                        val running = vm.running && item.isOpen && item.isInLastTurn
+                                        WorkStoryView(item.story, running, stopped = item.isOpen && !running, item.elapsedMs, item.costUsd, vm::loadSight)
+                                    }
+
+                                    is DItem.Mark -> {
+                                        ChatMarkLine(item.mark)
+                                    }
+
+                                    is DItem.Msg -> {
+                                        when (val m = item.m) {
+                                            is ChatMessage.User -> {
+                                                val turn = userTurnByMsg[m]
+                                                UserBubble(
+                                                    m.text,
+                                                    m.images,
+                                                    onRewind = {
+                                                        val way = turn?.let { WayBack.of(vm.messages, it) }
+                                                        if (way?.changesCode == true) wayBack = way else if (way != null) vm.goBackTo(way.turn)
+                                                    },
+                                                    onFork = { if (turn != null) vm.splitAt(turn) },
+                                                )
+                                            }
+
+                                            is ChatMessage.Assistant -> {
+                                                AnswerView(vm, m, item)
+                                            }
+
+                                            is ChatMessage.Notice -> {
+                                                NoticeItem(m.text, m.detail, m.isError)
+                                            }
+
+                                            is ChatMessage.Summary -> {
+                                                NoticeItem("Eski mesajlar özetlendi", m.text, false)
+                                            }
+
+                                            is ChatMessage.RouteInfo -> {
+                                                Unit
+                                            }
+
+                                            is ChatMessage.ContextBlock -> {
+                                                Unit
+                                            }
+
+                                            else -> {
+                                                Unit
                                             }
                                         }
-
-                                        is ChatMessage.Notice -> {
-                                            NoticeItem(m.text, m.detail, m.isError)
-                                        }
-
-                                        is ChatMessage.Summary -> {
-                                            NoticeItem("Eski mesajlar özetlendi", m.text, false)
-                                        }
-
-                                        is ChatMessage.RouteInfo -> {
-                                            Unit
-                                        }
-
-                                        is ChatMessage.ContextBlock -> {
-                                            Unit
-                                        }
-
-                                        else -> {
-                                            Unit
-                                        }
                                     }
                                 }
                             }
-                        }
-                        vm.activePlan?.let { plan -> item(key = "plan-${plan.id}") { PlanCard(vm, plan) } }
-                        val liveStream = vm.streamingText
-                        if (vm.running && !liveStream.isNullOrBlank()) {
-                            item(key = "streaming-assistant") {
-                                StreamingAssistantView(
-                                    text = liveStream,
-                                    aura = if (activeAura == AuraState.IDLE) AuraState.STREAMING else activeAura,
-                                )
+                            vm.activePlan?.let { plan -> item(key = "plan-${plan.id}") { PlanCard(vm, plan) } }
+                            val liveStream = vm.streamingText
+                            if (vm.running && !liveStream.isNullOrBlank()) {
+                                item(key = "streaming-assistant") {
+                                    StreamingAssistantView(
+                                        text = liveStream,
+                                        aura = if (activeAura == AuraState.IDLE) AuraState.STREAMING else activeAura,
+                                    )
+                                }
                             }
+                            if (vm.running) item(key = "running") { RunningRow(vm) }
+                            item(key = END_KEY) { Spacer(Modifier.height(1.dp)) }
                         }
-                        if (vm.running) item(key = "running") { RunningRow(vm) }
+                        if (!followsEnd.value) JumpToEnd(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)) { followsEnd.value = true }
                     }
 
                     vm.pending?.let { p ->
@@ -785,15 +938,6 @@ fun ChatScreen(
                                     vm.docs.firstOrNull { it.name == name }?.let { vm.removeDocument(it.id) }
                                 }
                             }
-                            ChatAttachmentBar(
-                                photoCount = vm.attachments.size,
-                                hasTranscript = vm.messages.isNotEmpty(),
-                                onPhotos = { vm.addImages(it) },
-                                onDocuments = { vm.addDocuments(it) },
-                                onShareTranscript = {
-                                    Toast.makeText(context, vm.shareChatTranscript(), Toast.LENGTH_SHORT).show()
-                                },
-                            )
                             SlashSuggestions(input, vm.settings.promptTemplates) { text ->
                                 input = text
                                 vm.onInputChanged(text)
@@ -801,10 +945,9 @@ fun ChatScreen(
                             InputRow(
                                 text = input,
                                 running = vm.running,
-                                hasAttachments = vm.attachments.isNotEmpty(),
-                                visualProofEnabled = vm.visualProofEnabled,
-                                visualProofHighlighted = vm.attachments.isNotEmpty(),
-                                onToggleVisualProof = { vm.toggleVisualProof() },
+                                hasAttachments = vm.attachments.isNotEmpty() || vm.docs.any { it.text != null },
+                                jobListens = vm.running && vm.currentSessionId in vm.vpsChats,
+                                options = { ComposerOptions(vm, onOpenSheet = { showSheet = true }) },
                                 queuedPrompts = vm.pendingChatPrompts.toList(),
                                 pendingRuns = vm.pendingRunsForCurrentSession,
                                 onCancelPendingRun = { vm.cancelPendingRun(it) },
@@ -819,10 +962,7 @@ fun ChatScreen(
                                     input = it
                                     vm.onInputChanged(it)
                                 },
-                                onSend = {
-                                    vm.send(input)
-                                    if (vm.visionWarning == null) input = ""
-                                },
+                                onSend = { if (vm.send(input)) input = "" },
                                 onStop = { vm.stop() },
                                 onPick = {
                                     val msg = photoRoomMessage(vm.attachments.size)
@@ -846,11 +986,6 @@ fun ChatScreen(
                                         Toast.makeText(context, "Bu cihazda ses tanıma bulunamadı", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                            )
-                            ComposerModelCapsule(
-                                vm = vm,
-                                isDark = isDark,
-                                onOpenSheet = { showSheet = true },
                             )
                         }
                     }
@@ -951,6 +1086,7 @@ private fun ChatTopBar(
     onRepo: () -> Unit = {},
 ) {
     var overflowMenu by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val s = vm.settings
     val isDark = LocalIsDark.current
     val repo = vm.headerRepo.substringAfterLast('/').ifBlank { "coder" }
@@ -1080,7 +1216,7 @@ private fun ChatTopBar(
                     text = { Text(stringResource(R.string.ui_sohbeti_dosya_olarak_paylas)) },
                     onClick = {
                         overflowMenu = false
-                        vm.shareChatTranscript()
+                        Toast.makeText(context, vm.shareChatTranscript(), Toast.LENGTH_SHORT).show()
                     },
                 )
                 DropdownMenuItem(
@@ -1661,6 +1797,122 @@ private fun TraceNoticeRow(step: TraceStep.Notice) {
     }
 }
 
+/** What the assistant said, on the plain canvas like the live text before it, and what it delivered. */
+@Composable
+private fun AnswerView(
+    vm: ChatViewModel,
+    message: ChatMessage.Assistant,
+    item: DItem.Msg,
+) {
+    val words = remember(message) { JobTranscript.wordsOf(message) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (words.isNotBlank()) MarkdownText(words)
+        ApkActions(vm, message.text)
+        message.delivery?.let { delivery ->
+            if (item.isNewestDelivery && delivery.isOpen && !vm.running) KeepCurrent(vm, delivery)
+            DeliveryCard(
+                delivery = delivery,
+                newest = item.isNewestDelivery,
+                loadDiff = { vm.diffOf(delivery) },
+                onRefresh = { vm.refreshDelivery(delivery) },
+                onMerge = { vm.mergeDelivery(delivery) },
+                onSay = if (vm.running) null else vm::sendForTap,
+            )
+        }
+        item.impact?.let { AutonomousImpactReportBlock(it) }
+        if (words.isNotBlank()) AnswerFoot(words, item.meta)
+    }
+}
+
+private const val ASK_GITHUB_AGAIN_MS = 30_000L
+
+/**
+ * Asks GitHub how the pull request stands when its card comes into sight, and again and again while its checks run. Checks
+ * that have ended start again when the code goes back.
+ */
+@Composable
+private fun KeepCurrent(
+    vm: ChatViewModel,
+    delivery: Delivery,
+) {
+    val number = delivery.prNumber ?: return
+    val owner = LocalLifecycleOwner.current
+    var askedAt by rememberSaveable(delivery.prUrl) { mutableLongStateOf(0L) }
+    LaunchedEffect(delivery.prUrl) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(askedAt + ASK_GITHUB_AGAIN_MS - System.currentTimeMillis())
+                askedAt = System.currentTimeMillis()
+                vm.refreshDelivery(vm.lastDelivery(number) ?: break)
+                snapshotFlow { vm.lastDelivery(number) }.first { it != null && it.isOpen && ciWords(it).second == CiTone.OPEN }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnswerFoot(
+    words: String,
+    meta: String,
+) {
+    val clipboard = LocalClipboardManager.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        IconButton(onClick = { clipboard.setText(AnnotatedString(words)) }, modifier = Modifier.offset(x = (-7).dp).size(28.dp)) {
+            Icon(Icons.Outlined.ContentCopy, "Yanıtı kopyala", tint = coder.muted.copy(alpha = 0.75f), modifier = Modifier.size(14.dp))
+        }
+        if (meta.isNotEmpty()) Text(meta, style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = coder.muted, maxLines = 1)
+    }
+}
+
+private const val END_KEY = "chat-end"
+
+/**
+ * Keeps the end of the chat in view while new text and steps arrive. A drag of the user stops that, so nobody is pulled
+ * away while reading; coming back to the end or a new message ([jumpOn]) starts it again.
+ */
+@Composable
+private fun rememberFollowsEnd(
+    state: LazyListState,
+    jumpOn: Int,
+): MutableState<Boolean> {
+    val follows = remember { mutableStateOf(true) }
+    LaunchedEffect(jumpOn) { follows.value = true }
+    LaunchedEffect(state) { state.interactionSource.interactions.collect { if (it is DragInteraction.Start) follows.value = false } }
+    LaunchedEffect(state) {
+        snapshotFlow { !state.canScrollForward && !state.isScrollInProgress }.collect { isAtEnd -> if (isAtEnd) follows.value = true }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { follows.value && state.canScrollForward }.collect { isBehind ->
+            if (!isBehind) return@collect
+            try {
+                state.animateScrollToItem(state.layoutInfo.totalItemsCount - 1)
+            } catch (_: CancellationException) {
+                // The user took over the scrolling. Only the end of the screen itself ends this.
+                currentCoroutineContext().ensureActive()
+            }
+        }
+    }
+    return follows
+}
+
+@Composable
+private fun JumpToEnd(
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = TesseraSurfaces.elevated(isDark),
+        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
+        shadowElevation = 4.dp,
+        modifier = modifier.testTag("chat_jump_to_end"),
+    ) {
+        Icon(Icons.Rounded.ArrowDownward, "En sona git", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.padding(9.dp).size(18.dp))
+    }
+}
+
 @Composable
 private fun StreamingAssistantView(
     text: String,
@@ -1780,105 +2032,73 @@ private fun GlassApprovalCard(
     }
 }
 
+/** What the next message goes to and how: the model, the router and the visual proof. */
 @Composable
-private fun ComposerModelCapsule(
+private fun ComposerOptions(
     vm: ChatViewModel,
-    isDark: Boolean,
     onOpenSheet: () -> Unit,
 ) {
     val s = vm.settings
-    val modelLabel =
+    val model =
         if (s.architectMode) {
-            "${shortModel(vm.agent.architectRef().model)} · ${shortModel(vm.agent.editorRef().model)} ▾"
+            "${shortModel(vm.agent.architectRef().model)} · ${shortModel(vm.agent.editorRef().model)}"
         } else {
-            "${shortModel(vm.agent.singleRef().model)} ▾"
+            shortModel(vm.agent.singleRef().model)
         }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    ComposerChip(model, active = false, trailing = Icons.Rounded.ExpandMore, onClick = onOpenSheet)
+    ComposerChip(
+        "@tessera",
+        active = vm.isOmniModeActive(),
+        Modifier.testTag("omni_mode_toggle"),
+        leading = Icons.Outlined.AutoAwesome,
+        onClick = { vm.setOmniRouterEnabled(!vm.settings.omniRouterEnabled) },
+    )
+    ComposerChip(
+        stringResource(R.string.ui_gorsel_kanit),
+        active = vm.visualProofEnabled || vm.attachments.isNotEmpty(),
+        enabled = !vm.running,
+        onClick = { vm.toggleVisualProof() },
+    )
+    if (s.contextFiles.isNotEmpty()) {
+        Text("${s.contextFiles.size} dosya", style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = coder.muted, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ComposerChip(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leading: ImageVector? = null,
+    trailing: ImageVector? = null,
+    onClick: () -> Unit,
+) {
+    val accent = if (LocalIsDark.current) SapphirePalette.SapphireAccent else TesseraSpatialPalette.PrimaryBlue
+    val ink = (if (active) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)).let { if (enabled) it else it.copy(alpha = 0.40f) }
+    val idle = if (LocalIsDark.current) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = if (active) accent.copy(alpha = 0.14f) else idle,
+        modifier = modifier.pressScale(targetScale = 0.95f, hapticOnPress = false),
     ) {
         Row(
-            modifier = Modifier.weight(1f, fill = false),
+            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Surface(
-                onClick = onOpenSheet,
-                shape = CircleShape,
-                color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant,
-                modifier =
-                    Modifier
-                        .weight(1f, fill = false)
-                        .pressScale(targetScale = 0.95f, hapticOnPress = false),
-            ) {
-                Text(
-                    modelLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                )
-            }
-            val omniActive = vm.isOmniModeActive()
-            Surface(
-                onClick = { vm.setOmniRouterEnabled(!vm.settings.omniRouterEnabled) },
-                shape = CircleShape,
-                color =
-                    if (omniActive) {
-                        TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f)
-                    } else if (isDark) {
-                        SapphirePalette.Interactive
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                border = if (omniActive) BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.55f)) else null,
-                modifier =
-                    Modifier
-                        .pressScale(targetScale = 0.95f, hapticOnPress = false)
-                        .testTag("omni_mode_toggle"),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = if (omniActive) TesseraSpatialPalette.PrimaryBlue else coder.muted,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        "@tessera",
-                        style =
-                            MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (omniActive) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                        color =
-                            if (omniActive) {
-                                TesseraSpatialPalette.PrimaryBlue
-                            } else {
-                                MaterialTheme.colorScheme.onSurface.copy(
-                                    alpha = 0.78f,
-                                )
-                            },
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-        if (s.contextFiles.isNotEmpty()) {
+            leading?.let { Icon(it, contentDescription = null, tint = ink, modifier = Modifier.size(13.dp)) }
             Text(
-                "${s.contextFiles.size} dosya",
-                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                color = coder.muted,
-                modifier = Modifier.padding(end = 6.dp),
+                label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 132.dp),
             )
+            trailing?.let { Icon(it, contentDescription = null, tint = ink, modifier = Modifier.size(15.dp)) }
         }
     }
 }
@@ -1888,15 +2108,14 @@ private fun InputRow(
     text: String,
     running: Boolean,
     hasAttachments: Boolean,
+    jobListens: Boolean = false,
     onChange: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onPick: () -> Unit,
     onMic: () -> Unit,
     onPickDocument: () -> Unit = {},
-    visualProofEnabled: Boolean = false,
-    visualProofHighlighted: Boolean = false,
-    onToggleVisualProof: () -> Unit = {},
+    options: @Composable RowScope.() -> Unit = {},
     pendingVoiceTranscript: String = "",
     onClearVoiceTranscript: () -> Unit = {},
     queuedPrompts: List<String> = emptyList(),
@@ -1909,19 +2128,6 @@ private fun InputRow(
     onCancelPendingRun: (String) -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth()) {
-        // Top composer toolbar: Görsel Kanıt lives here, out of the text field row.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            FilterChip(
-                selected = visualProofEnabled || visualProofHighlighted,
-                onClick = onToggleVisualProof,
-                enabled = !running,
-                label = { Text(stringResource(R.string.ui_gorsel_kanit), style = MaterialTheme.typography.labelSmall) },
-            )
-        }
         pendingRuns.forEachIndexed { index, record ->
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -1992,12 +2198,14 @@ private fun InputRow(
             text = text,
             running = running,
             hasAttachments = hasAttachments,
+            jobListens = jobListens,
             onChange = onChange,
             onSend = onSend,
             onStop = onStop,
             onPickImage = onPick,
             onPickDocument = onPickDocument,
             onMic = onMic,
+            options = options,
         )
     }
 }
@@ -2266,24 +2474,7 @@ private fun ControlSheet(
         )
 
         Text(stringResource(R.string.ui_dusunme), style = MaterialTheme.typography.labelLarge, color = coder.muted)
-        val levels = listOf("auto" to "Oto", "low" to "low", "medium" to "medium", "high" to "high")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            levels.forEachIndexed { i, (lv, label) ->
-                SegmentedButton(
-                    selected = s.thinkingLevel == lv,
-                    onClick = { vm.setThinking(lv) },
-                    shape = SegmentedButtonDefaults.itemShape(i, levels.size),
-                    colors =
-                        SegmentedButtonDefaults.colors(
-                            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            activeBorderColor = Color.Transparent,
-                            inactiveBorderColor = Color.Transparent,
-                        ),
-                ) { Text(label) }
-            }
-        }
+        EffortChips(s.thinkingLevel, vm.workerModel(), onSelect = vm::setThinking)
 
         HorizontalDivider(color = coder.border)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2496,6 +2687,7 @@ private fun UserBubble(
     var menu by remember { mutableStateOf(false) }
     var expanded by rememberSaveable(text) { mutableStateOf(false) }
     val isDark = LocalIsDark.current
+    val clipboard = LocalClipboardManager.current
     val isLongPaste = text.length > 600
     val sizeKb = text.toByteArray(Charsets.UTF_8).size / 1024.0
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -2511,7 +2703,12 @@ private fun UserBubble(
                 modifier =
                     Modifier
                         .padding(start = 42.dp)
-                        .pointerInput(text) {
+                        .semantics(mergeDescendants = true) {
+                            onLongClick("Geri sar, buradan yeni sohbet başlat veya kopyala") {
+                                menu = true
+                                true
+                            }
+                        }.pointerInput(text) {
                             detectTapGestures(onLongPress = { menu = true })
                         },
             ) {
@@ -2584,7 +2781,7 @@ private fun UserBubble(
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.ui_buraya_geri_sar), style = MaterialTheme.typography.bodyMedium) },
-                    leadingIcon = { Icon(Icons.Outlined.History, "Geri sar") },
+                    leadingIcon = { Icon(Icons.Outlined.History, null) },
                     onClick = {
                         menu = false
                         onRewind()
@@ -2592,10 +2789,18 @@ private fun UserBubble(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.ui_buradan_catalla_fork), style = MaterialTheme.typography.bodyMedium) },
-                    leadingIcon = { Icon(Icons.Outlined.AccountTree, "Çatalla") },
+                    leadingIcon = { Icon(Icons.Outlined.AccountTree, null) },
                     onClick = {
                         menu = false
                         onFork()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.ui_metni_kopyala), style = MaterialTheme.typography.bodyMedium) },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                    onClick = {
+                        menu = false
+                        clipboard.setText(AnnotatedString(text))
                     },
                 )
             }
@@ -2619,17 +2824,19 @@ private fun RunningRow(vm: ChatViewModel) {
         val clockText = DurationFormatter.formatLiveClock((now - runStart).coerceAtLeast(0L))
         val progressRef = vm.lastMeaningfulProgressMs.takeIf { it > 0L } ?: runStart
         val sinceText = DurationFormatter.formatSinceTr((now - progressRef).coerceAtLeast(0L))
-        val actionLabel =
-            vm.liveToolName?.takeIf { it.isNotBlank() }
-                ?: vm.status?.trim()?.takeIf { it.isNotBlank() }
-                ?: "Çalışıyor"
-        val stepLabel = "Adım ${vm.liveStepCount.coerceAtLeast(1)}"
+        // A job that tells its steps shows them above this line, so what it does right now is all that is left to say.
+        val turn = vm.messages.takeLastWhile { it !is ChatMessage.User }
+        val tellsSteps = turn.any { (it as? ChatMessage.Notice)?.step != null }
+        val status = vm.status?.trim()?.takeIf { it.isNotBlank() }
+        val text =
+            when {
+                vm.pending != null -> "Onay bekleniyor… · $clockText"
+                tellsSteps -> "${runningStepOf(turn)?.let { phaseOf(it) } ?: status ?: "Çalışıyor"} · $clockText"
+                vm.liveStepCount == 0 -> "${status ?: "Çalışıyor"} · $clockText"
+                else -> "${vm.liveToolName?.takeIf { it.isNotBlank() } ?: status ?: "Çalışıyor"} · Adım ${vm.liveStepCount} · $clockText · Son ilerleme $sinceText"
+            }
         Text(
-            if (vm.pending != null) {
-                "Onay bekleniyor… · $clockText"
-            } else {
-                "$actionLabel · $stepLabel · $clockText · Son ilerleme $sinceText"
-            },
+            text,
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = coder.muted,
             maxLines = 2,

@@ -18,10 +18,14 @@ import com.suarez.coder.cost.ProviderBalanceClient
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
+import com.suarez.coder.data.Settings
 import com.suarez.coder.execution.HotSandboxBackend
+import com.suarez.coder.execution.JobTranscript
 import com.suarez.coder.llm.ChatMessage
-import com.suarez.coder.llm.ToolCall
+import com.suarez.coder.llm.Delivery
+import com.suarez.coder.llm.NoticeCode
 import com.suarez.coder.llm.Usage
+import com.suarez.coder.llm.WorkStep
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
 import com.suarez.coder.mesh.DeterministicTrajectoryRecorder
 import com.suarez.coder.wheel.ThinkingEffort
@@ -29,8 +33,6 @@ import com.suarez.coder.wheel.WheelGear
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.wheel.WheelTelemetrySnapshot
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -189,11 +191,14 @@ class ReadmeScreenshotsCaptureTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         seedCostLedger(app)
         seedTrajectories(app)
+        // A chat takes its repository when it is opened, so the settings come first.
+        Settings(app).run {
+            defaultRepo = demoRepo
+            contextRepo = demoRepo
+        }
         val vm = ChatViewModel(app)
         vm.settings.themeMode = "spatial"
         vm.settings.agslQualityMode = com.suarez.coder.ui.shader.AgslQualityMode.POWER_SAVE_0FPS
-        vm.settings.defaultRepo = demoRepo
-        vm.settings.contextRepo = demoRepo
         vm.settings.architectMode = true
         vm.settings.smartRouting = true
         vm.settings.architectModel = "gemini/gemini-4-hydrogen"
@@ -229,37 +234,44 @@ class ReadmeScreenshotsCaptureTest {
         vm.settings.embeddingGemmaModelUrl = OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2.defaultUrl
     }
 
+    private fun step(
+        number: Int,
+        tool: String,
+        target: String,
+        added: Int = 0,
+        removed: Int = 0,
+    ) = WorkStep(number, tool, target, WorkStep.State.DONE, added, removed).let { ChatMessage.Notice(it.title(), code = NoticeCode.VPS_STEP, step = it) }
+
+    /** A question that is only answered, then a task that ends in a pull request, both in one chat. */
     private fun seedChatMessages(vm: ChatViewModel) {
+        val delivery =
+            Delivery(
+                prUrl = "https://github.com/$demoRepo/pull/12",
+                branch = "feat/priority-filter",
+                ci = "GREEN",
+                files = listOf(Delivery.ChangedFile("src/list.py", 21, 4), Delivery.ChangedFile("tests/test_list.py", 34, 0), Delivery.ChangedFile("README.md", 6, 1)),
+                checks = listOf(Delivery.Check("python3 -m pytest -q", passed = true)),
+                durationMs = 49_600,
+                costUsd = 0.06,
+            )
         vm.messages.clear()
-        val read = ToolCall(
-            "c1", "github_read_files",
-            JSONObject().put("repo", demoRepo).put("paths", JSONArray(listOf("src/engine.js", "src/ui.js"))),
-        )
-        val patch = ToolCall(
-            "c2", "github_apply_diff",
-            JSONObject().put("repo", demoRepo).put("branch", "feat/demo").put("diff", "x"),
-        )
         vm.messages.addAll(
             listOf(
-                ChatMessage.User("Demo projesine kademeli zorluk artışı olan 5 yeni seviye ekle"),
-                ChatMessage.RouteInfo(
-                    "Karar 1 → Mimar Modu (gemini-4-hydrogen + gemini-3.8-flash, %91 güven, zorluk 2.4/3) • 3/48 dosya seçildi • 240 ms",
-                    "detay", "COMPLEX_ARCHITECT", false,
-                ),
-                ChatMessage.Notice("🗺 Repo haritası: 48 dosya, ~5.2k token (önbellekten, demo165)", "harita"),
-                ChatMessage.Assistant("", listOf(read)),
-                ChatMessage.ToolResult("c1", read.name, "src/engine.js, src/ui.js okundu"),
-                ChatMessage.UsageRecord("gemini-4-hydrogen", "architect", Usage(21_000, 1_400, 18_480, 600)),
-                ChatMessage.Assistant("", listOf(patch)),
-                ChatMessage.ToolResult("c2", patch.name, "commit ok"),
+                ChatMessage.User("Görevler nereye kaydediliyor?"),
+                ChatMessage.Assistant("Ev dizinindeki `~/.tasks.json` dosyasına ([store.py](src/store.py):18). Dosya bozulursa yedeği alınır ve boş listeyle devam edilir."),
+                ChatMessage.UsageRecord("us.amazon.ergo-1.0", "vps", Usage(input = 9_100, cached = 6_400, output = 310), actualUsd = 0.009, elapsedMs = 9_400),
+                ChatMessage.User("Listeye önceliğe göre süzme ekle"),
+                step(1, "read_file", "src/list.py"),
+                step(2, "rg_search", "priority"),
+                step(3, "edit_file", "src/list.py", added = 21, removed = 4),
+                step(4, "edit_file", "tests/test_list.py", added = 34),
+                step(5, "run_shell", "python3 -m pytest -q"),
                 ChatMessage.Assistant(
-                    "✅ Plan uygulandı.\n\n`src/engine.js` +64 −3 · `src/ui.js` +18 −2\n" +
-                        "https://github.com/$demoRepo/commit/demoabc",
+                    JobTranscript.closing("`list --priority high` artık yalnız o öncelikteki görevleri gösteriyor. Bilinmeyen bir öncelik, seçenekleri söyleyen bir hata verir.", delivery),
+                    model = "us.amazon.ergo-1.0",
+                    delivery = delivery,
                 ),
-                ChatMessage.Notice(
-                    "💰 Karar 6.1k→0 \$0.00061 · Mimar (gemini-4-hydrogen) 142k→4.1k \$0.118 · Toplam \$0.121 · önbellek %88",
-                    "adımlar",
-                ),
+                ChatMessage.UsageRecord("us.amazon.ergo-1.0", "vps", Usage(input = 133_700, cached = 113_900, output = 8_700), actualUsd = 0.06, elapsedMs = 49_600),
             ),
         )
     }
@@ -279,10 +291,11 @@ class ReadmeScreenshotsCaptureTest {
 
     @Test fun chatWheel() {
         val vm = demoVm()
+        // The cards of the phone's own loop would push the conversation out of the picture.
+        setVmState(vm, "wheelTelemetry", WheelTelemetrySnapshot())
         seedChatMessages(vm)
         compose.setContent { CoderTheme("spatial") { ChatScreen(vm) {} } }
         compose.waitForIdle()
-        // Sinir ağı akışı + Wheel v2 telemetri pill'leri en üstte görünsün.
         val list = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
         // Kapalı çekmece (drawer) listesi de ScrollToIndex tanımlar; yalnızca ekrandaki (x >= 0) sohbet listesini seç.
         val all = compose.onAllNodes(list)

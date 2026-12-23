@@ -2,6 +2,7 @@ package com.suarez.coder.council
 
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.data.Provider
+import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.Usage
 import org.json.JSONArray
@@ -241,8 +242,8 @@ data class KonseyConfig(
             Provider.AMD_TOKENLAB to listOf("DeepSeek-V4.1-Flash", "Gemma-4-31B-IT"),
             Provider.GEMINI to listOf("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-2.5-pro"),
             Provider.AZURE_AI to listOf("gpt-5.4", "gpt-5.4-pro", "o3", "DeepSeek-R1"),
-            Provider.OPENROUTER to listOf("anthropic/claude-sonnet-4.6", "openai/gpt-5.4", "deepseek/deepseek-v4-pro"),
-            Provider.ANTHROPIC to listOf("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"),
+            Provider.OPENROUTER to listOf("anthropic/claude-sonnet-5.6", "openai/gpt-5.4", "deepseek/deepseek-v4-pro"),
+            Provider.ANTHROPIC to ModelPresetRegistry.ANTHROPIC_CURATED_MODELS,
             Provider.DEEPSEEK to listOf("deepseek-reasoner", "deepseek-chat"),
         )
 

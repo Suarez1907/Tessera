@@ -176,14 +176,25 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** Short model names for the compact control bar: gemini-4-hydrogen -> H4, gemini-3.8-flash -> 3.8F. */
+private const val SHORT_MODEL_CHARS = 14
+
+/** Bedrock ids name the region, the vendor and a revision around the model: us.amazon.nova-2-lite-v1:0. */
+private val BEDROCK_PREFIX = Regex("^((us|eu|apac|global)\\.)?[a-z]+\\.(?=[a-z])")
+private val REVISION = Regex("(-\\d{8})?(-v\\d+(:\\d+)?)?$")
+private val CLAUDE = Regex("^claude-([a-z]+)-(\\d+)(?:-(\\d{1,2}))?$")
+
+/** Short model names for the compact control bar: gemini-4-hydrogen -> H4, gemini-3.8-flash -> 3.8F, claude-opus-5-6 -> Opus 5.6. */
 fun shortModel(model: String): String {
-    val m = model.lowercase().substringAfterLast('/') // OpenRouter ids: vendor/model
+    val m = model.lowercase().substringAfterLast('/').replace(BEDROCK_PREFIX, "").replace(REVISION, "") // OpenRouter ids: vendor/model
     Regex("^gemini-4-([a-z])").find(m)?.let { return it.groupValues[1].uppercase() + "4" }
     Regex("^gemini-(\\d+(?:\\.\\d+)?)-(flash-lite|flash|pro)").find(m)?.let {
         val suffix = when (it.groupValues[2]) { "flash-lite" -> "FL"; "flash" -> "F"; else -> "P" }
         return it.groupValues[1] + suffix
     }
+    CLAUDE.find(m)?.let {
+        val (family, major, minor) = it.destructured
+        return family.replaceFirstChar(Char::uppercase) + " " + listOf(major, minor).filter(String::isNotEmpty).joinToString(".")
+    }
     if (m.startsWith("deepseek")) return "DS-" + m.removePrefix("deepseek-").take(6)
-    return model.substringAfterLast('/').take(10)
+    return m.take(SHORT_MODEL_CHARS).trimEnd('-', '.')
 }

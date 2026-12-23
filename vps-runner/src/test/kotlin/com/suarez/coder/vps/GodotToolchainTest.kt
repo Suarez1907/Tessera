@@ -174,6 +174,16 @@ class GodotToolchainTest {
             val cached = File(home, "import-cache").listFiles().orEmpty()
             assertEquals(1, cached.size)
             assertTrue(File(cached.single(), "cache").isFile)
+            // The worker's own runs in the next worktree start from it too, but not a look at the project's files.
+            File(root, "game/.godot").deleteRecursively()
+            val tools = VpsLocalTools(root = root, envProvider = { env[it] })
+            tools.godotImports = lazy { GodotToolchain.restoreImports(plan, root, "o/r") { env[it] } }
+            tools.runRawShell("cat game/project.godot; ls game")
+            assertFalse(File(root, "game/.godot").exists())
+            tools.runRawShell("cd game && godot --headless -- --check")
+            assertTrue(File(root, "game/.godot/cache").isFile)
+            val note = GodotToolchain.describe(plan)
+            assertTrue(note, "godot --headless --path game --import" in note && "\n- cd game && godot --headless -- --autotest\n" in note)
         } finally {
             root.deleteRecursively()
             home.deleteRecursively()

@@ -10,11 +10,14 @@ internal object LessonPrompt {
     private const val START = "\n\n[Past job lessons]\n"
     private const val END = "\n[/Past job lessons]"
 
+    /** What the model itself can do better. The other lessons are for whoever looks after the runner. */
+    private val FOR_THE_MODEL = setOf(LessonCategory.WORKTREE_SANDBOX_BLOCK, LessonCategory.WATCHDOG_STALL, LessonCategory.TEST_FAILURE)
+
     suspend fun select(task: String, lessons: List<JobLesson>): String {
         val selected =
             SkillAndLessonDietSelector(
                 config = SkillAndLessonDietSelector.DietConfig(maxLessons = MAX_LESSONS, minConfidence = 0f),
-            ).select(task, emptyList(), lessons).lessons
+            ).select(task, emptyList(), lessons.filter { it.category in FOR_THE_MODEL }.distinctBy { it.category }).lessons
         val lines = mutableListOf<String>()
         for (lesson in selected) {
             val line = "- ${lesson.category.guidance}"

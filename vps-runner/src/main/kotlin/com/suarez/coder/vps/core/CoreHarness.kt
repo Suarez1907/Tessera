@@ -1,0 +1,117 @@
+package com.suarez.coder.vps.core
+
+import com.suarez.coder.vps.VpsJobSpec
+import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.harness.HarnessFlagOverrides
+import com.suarez.coder.vps.harness.MinimalCodingLoop
+import com.suarez.coder.vps.llm.Picture
+import org.json.JSONObject
+import java.io.File
+
+/** Puts the core together for one worktree: tools, layers, limits and the fixed system message. */
+internal class CoreHarness(
+    worktreeRoot: File,
+    private val tools: VpsLocalTools,
+    private val setup: Setup,
+    private val host: CoreHost,
+    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages),
+) {
+    data class Setup(
+        val task: String,
+        /** What of [task] can be checked without a model. */
+        val contract: TaskContract = TaskContract.extract(task),
+        val readOnly: Boolean = false,
+        /** True when [task] is one message of a running chat: the model may answer it instead of working on it. */
+        val talk: Boolean = false,
+        /** Users ask which model they are talking to. */
+        val model: String = "",
+        val limits: CoreLimits = CoreLimits(),
+        val switches: LayerSwitches,
+        /** Blocks for the system message, such as the repository's own rules and start hints. */
+        val sections: List<String> = emptyList(),
+        /** Lessons of earlier jobs. They stand last, where the runner can cut them off for a model that does not need them. */
+        val lessons: String = "",
+        /** True when another model reviews the change after this loop, so a review inside it would only repeat that. */
+        val reviewedLater: Boolean = false,
+        /** The commit that the change is measured against. */
+        val base: () -> String = { TreeState.HEAD },
+        /** See [CoreToolbox]. */
+        val reveal: (String) -> String = { it },
+        /** What the user attached to [task], for a worker that can see. */
+        val pictures: List<Picture> = emptyList(),
+        /** Null when the job may not use the internet. */
+        val web: WebTools? = null,
+        /** Null when this machine has no browser. */
+        val pages: PageView? = null,
+    )
+
+    private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }
+
+    /** At a finish the layers are asked in this order: cheap checks first, the build next, the second opinion last. */
+    val layers: List<CoreLayer> =
+        buildList {
+            add(LandingLayer(setup.limits, setup.readOnly) { host.spentUsd() ?: it.costUsd })
+            add(LoopLayer(host))
+            if (!setup.readOnly) add(ArchitectLayer(host, toolbox, setup.limits, ::diffOf, isQuestion = setup.talk && setup.task.trimEnd().endsWith("?")))
+            if (!setup.readOnly) add(StartLayer(setup.contract, worktreeRoot, setup.talk))
+            add(BatchLayer(setup.readOnly))
+            add(MapLayer(TaskMap(worktreeRoot, toolbox.tree::files), host))
+            if (setup.readOnly) return@buildList
+            add(SuiteLayer(setup.task, toolbox, affected, host))
+            add(MergeLayer(toolbox.tree))
+            add(WrapUpLayer(setup.contract, worktreeRoot, toolbox))
+            add(ContractLayer(setup.contract, worktreeRoot, toolbox))
+            add(VerifyLayer(toolbox, affected, host))
+            add(TestsFirstLayer(setup.contract, worktreeRoot, toolbox))
+            if (!setup.reviewedLater) add(ReviewLayer(toolbox, host, ::diffOf))
+            add(StuckLayer())
+            add(CheckpointLayer(toolbox, affected, host))
+        }.filter { setup.switches.isOn(it.id, it.cost, it.onByDefault) }
+
+    private val loop = CoreLoop(toolbox, layers, setup.limits, host, talk = setup.talk)
+
+    /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
+    fun newSession(context: String = ""): CoreSession {
+        val sections = setup.sections + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.lessons
+        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk, setup.model), setup.task, withNotes(context), setup.pictures)
+    }
+
+    /** Goes on with the [earlier] messages of the chat. They stay as they are, the system message too, so the provider still has them in its cache. */
+    fun continueSession(
+        earlier: List<JSONObject>,
+        /** What the provider counted for [earlier]. */
+        earlierTokens: Long,
+        context: String = "",
+    ): CoreSession = CoreSession.continuing(earlier, earlierTokens, setup.task, withNotes(context), setup.pictures)
+
+    private fun withNotes(context: String): String = (layers.map { optional { it.taskNote(setup.task) } } + context).filter { it.isNotBlank() }.joinToString("\n\n")
+
+    suspend fun work(session: CoreSession): CoreOutcome = loop.run(session)
+
+    /** The whole change of the job as a diff, new files included. The repository's own index stays as it is. */
+    private fun diffOf(paths: List<String>): String {
+        val tree = toolbox.tree.snapshot() ?: return ""
+        return tools.runCommand(listOf("git", "diff", "--no-color", "--no-ext-diff", setup.base(), tree, "--") + paths).output
+    }
+
+    /** Text that only helps: without it the job runs just the same. */
+    private fun optional(text: () -> String): String = runCatching(text).getOrDefault("")
+
+    companion object {
+        const val ENV_FLAG = "TESSERA_CORE_HARNESS"
+        const val NAME = "core"
+
+        /** The job's own choice counts first, then its flags, then the runner's environment. [byDefault] decides when none of them names a loop. */
+        fun isEnabled(
+            spec: VpsJobSpec,
+            env: (String) -> String?,
+            byDefault: Boolean = false,
+        ): Boolean {
+            val chosen = spec.harness.trim()
+            if (chosen.isNotEmpty()) return chosen.equals(NAME, ignoreCase = true)
+            val mode = env(MinimalCodingLoop.ENV_MODE)?.trim().orEmpty()
+            val otherwise = if (mode.isEmpty() && !MinimalCodingLoop.isEnabled(spec, env)) byDefault else mode.equals(NAME, ignoreCase = true)
+            return HarnessFlagOverrides(spec.harnessFlags).isEnabled(ENV_FLAG, env, defaultValue = otherwise)
+        }
+    }
+}

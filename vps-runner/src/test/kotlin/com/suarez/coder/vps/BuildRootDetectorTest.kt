@@ -42,6 +42,16 @@ class BuildRootDetectorTest {
     }
 
     @Test
+    fun cargoPartIsWhatTheRustBuildIsMadeOf() {
+        val repo = tmp.newFolder("mixed")
+        val backend = File(repo, "backend")
+        val changed = listOf("backend/crates/a/src/lib.rs", "backend/config/weights.toml", "backend/README.md", "android/app/src/main/A.kt", "Cargo.lock", "tool/x.rs")
+        assertEquals(changed.take(2), BuildRootDetector.cargoPart(repo, backend, changed, alone = false))
+        assertEquals("next to a Gradle build", listOf("backend/crates/a/src/lib.rs", "Cargo.lock", "tool/x.rs"), BuildRootDetector.cargoPart(repo, repo, changed, alone = false))
+        assertEquals("a repository of its own", changed - "backend/README.md", BuildRootDetector.cargoPart(repo, repo, changed, alone = true))
+    }
+
+    @Test
     fun localToolsRunsNestedGradleWrapperInItsBuildRoot() {
         val repo = tmp.newFolder("monorepo")
         File(repo, "android").mkdirs()

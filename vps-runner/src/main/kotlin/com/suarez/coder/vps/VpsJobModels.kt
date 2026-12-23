@@ -1,5 +1,7 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.conversation.ConversationSpec
+import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.TaskComplexity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +17,8 @@ data class VpsModelBinding(
     val baseUrl: String = "",
     var apiKey: String = "",
     val locked: Boolean = false,
+    /** How hard the model is to think, `low` to `max`, as the user chose it for this role. Empty: the loop decides. */
+    val effort: String = "",
 )
 
 /**
@@ -69,7 +73,8 @@ data class VpsFreePoolEndpoint(
 data class VpsJobSpec(
     val repo: String,
     val baseBranch: String,
-    val newBranch: String,
+    /** The branch the work goes to. A job of a chat moves to the branch of the chat's open pull request once it starts. */
+    var newBranch: String,
     val prompt: String,
     val bindings: List<VpsModelBinding> = emptyList(),
     var githubToken: String = "",
@@ -92,6 +97,8 @@ data class VpsJobSpec(
     val autoRebase: Boolean = true,
     /** After the Draft PR, poll GitHub Actions and repair red CI. Forced off for read-only jobs. */
     val waitForCi: Boolean = true,
+    /** False for a client that acts on the CI result, such as merging when it is green: the job then ends with that result. */
+    val ciInBackground: Boolean = true,
     /** Run an independent adversarial Critic review before commit/push for coding jobs. */
     val enableCriticReview: Boolean = true,
     /** Maximum Worker repair cycles after HIGH/CRITICAL Critic findings. Clamped to 0..3. */
@@ -195,8 +202,13 @@ data class VpsJobSpec(
      * Empty (default) keeps every flag on its env/default resolution; old payloads never send the key.
      */
     val harnessFlags: Map<String, Boolean> = emptyMap(),
-    /** Optional harness selector (`"minimal"` for MinimalCodingLoop, blank/`"wheel"` for default wheel). */
+    /**
+     * Which worker loop runs the job: `"core"` (the plain loop with switchable layers), `"minimal"` (the plain loop
+     * alone) or `"wheel"`. Blank leaves the choice to the runner.
+     */
     val harness: String = "",
+    /** The chat this job is a message of; null for a job of its own. Only the core goes on with a chat, the other loops work from [prompt]. */
+    val conversation: ConversationSpec? = null,
 ) {
     /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */
     fun escalationTiers(): List<VpsModelBinding> =
@@ -248,12 +260,13 @@ data class VpsJobSpec(
 
     fun clampedSpinBreakerMaxHandoffs(): Int = spinBreakerMaxHandoffs.coerceIn(0, MAX_SPIN_BREAKER_MAX_HANDOFFS)
 
-    /** finally bloğunda çağrılır: tüm API/GitHub token'larını bellekten siler. */
+    /** finally bloğunda çağrılır: tüm API/GitHub token'larını ve kullanıcının görsellerini bellekten siler. */
     fun wipeSecrets() {
         githubToken = ""
         apiKey = ""
         bindings.forEach { it.apiKey = "" }
         freeTierPool.forEach { it.apiKey = "" }
+        conversation?.pictures = emptyList()
     }
 
     companion object {
@@ -319,6 +332,7 @@ data class VpsJobSpec(
                 maxWorkerTurns = o.optInt("maxWorkerTurns", 0).takeIf { it > 0 },
                 autoRebase = if (readOnly) false else o.optBoolean("autoRebase", true),
                 waitForCi = if (readOnly) false else o.optBoolean("waitForCi", true),
+                ciInBackground = o.optBoolean("ciInBackground", true),
                 enableCriticReview = o.optBoolean("enableCriticReview", true),
                 maxCriticReviewCycles =
                     o
@@ -403,6 +417,7 @@ data class VpsJobSpec(
                 complexityRouting = strictBoolean(o, "complexityRouting"),
                 complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
                 harness = o.optString("harness").trim(),
+                conversation = ConversationSpec.fromJson(o.optJSONObject("conversation")),
                 harnessFlags =
                     runCatching {
                         val raw = o.optJSONObject("harnessFlags") ?: return@runCatching emptyMap()
@@ -597,6 +612,7 @@ data class VpsJobSpec(
                 baseUrl = rawBaseUrl.ifBlank { defaultBaseUrlForProvider(provider) },
                 apiKey = b.optString("apiKey"),
                 locked = b.optBoolean("locked", false),
+                effort = LlmRequestParams.chosenEffort(b.optString("effort")),
             )
         }
     }

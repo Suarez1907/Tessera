@@ -7,7 +7,7 @@ import java.util.TreeMap
 /**
  * Rebuilds one OpenAI chat-completions answer from its SSE chunks (`choices[0].delta`).
  * [toChatCompletion] returns the same JSON shape a non-streaming response has, so the caller's parser does not change:
- * content and reasoning_content are joined, tool-call argument deltas are joined by their `index`, and usage comes
+ * content and reasoning are joined, tool-call argument deltas are joined by their `index`, and usage comes
  * from the final chunk that carries it (`stream_options.include_usage`).
  */
 class OpenAiStreamAccumulator {
@@ -18,7 +18,7 @@ class OpenAiStreamAccumulator {
     }
 
     private val content = StringBuilder()
-    private val reasoning = StringBuilder()
+    private val thoughts = StringBuilder()
     private val calls = TreeMap<Int, CallParts>()
     private var finishReason: String? = null
     private var usage: JSONObject? = null
@@ -27,6 +27,26 @@ class OpenAiStreamAccumulator {
     /** Number of chunks received so far. */
     val chunks: Int get() = chunkCount
 
+    /** The answer and the thoughts as far as they have come. */
+    val text: String get() = content.toString()
+    val reasoning: String get() = thoughts.toString()
+
+    /** The tool call that is being written, blank before the first one, and the length of its arguments so far. */
+    val openCall: String get() = calls.lastEntry()?.value?.name?.toString().orEmpty()
+    val openCallChars: Int get() = calls.lastEntry()?.value?.arguments?.length ?: 0
+
+    /** Characters of reasoning so far; 0 as soon as the answer itself has begun. */
+    val thinkingChars: Int get() = if (content.isBlank() && calls.isEmpty()) thoughts.length else 0
+
+    /** True when the server has said nothing yet that makes up an answer: no text, no call, no end mark and no bill. */
+    val isUnanswered: Boolean get() = finishReason == null && usage == null && content.isBlank() && calls.isEmpty()
+
+    /** Ends the answer here, as the server's output limit would. The server's own token count is lost with the rest of the stream. */
+    fun cutOff() {
+        finishReason = "length"
+        if (usage == null) usage = JSONObject().put("completion_tokens", (content.length + thoughts.length) / CHARS_PER_TOKEN)
+    }
+
     fun add(chunk: JSONObject) {
         chunkCount++
         chunk.optJSONObject("usage")?.let { usage = it }
@@ -34,7 +54,7 @@ class OpenAiStreamAccumulator {
         nonNullString(choice, "finish_reason")?.takeIf { it.isNotBlank() }?.let { finishReason = it }
         val delta = choice.optJSONObject("delta") ?: return
         nonNullString(delta, "content")?.let { content.append(it) }
-        nonNullString(delta, "reasoning_content")?.let { reasoning.append(it) }
+        ReasoningField.textOf(delta)?.let { thoughts.append(it) }
         val arr = delta.optJSONArray("tool_calls") ?: return
         for (i in 0 until arr.length()) {
             val entry = arr.optJSONObject(i) ?: continue
@@ -50,7 +70,7 @@ class OpenAiStreamAccumulator {
     fun toChatCompletion(): JSONObject {
         val message = JSONObject().put("role", "assistant")
         message.put("content", if (content.isEmpty() && calls.isNotEmpty()) JSONObject.NULL else content.toString())
-        if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
+        if (thoughts.isNotEmpty()) message.put(ReasoningField.STORED, reasoning)
         if (calls.isNotEmpty()) {
             val arr = JSONArray()
             calls.values.forEachIndexed { i, c ->
@@ -78,4 +98,8 @@ class OpenAiStreamAccumulator {
 
     private fun nonNullString(obj: JSONObject, key: String): String? =
         if (obj.has(key) && !obj.isNull(key)) obj.optString(key) else null
+
+    private companion object {
+        const val CHARS_PER_TOKEN = 4
+    }
 }

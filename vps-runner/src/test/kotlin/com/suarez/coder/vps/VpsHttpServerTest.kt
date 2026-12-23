@@ -82,6 +82,27 @@ class VpsHttpServerTest {
     }
 
     @Test
+    fun aChatGoesBackOnARouteOfItsOwn() {
+        val specs = CopyOnWriteArrayList<VpsJobSpec>()
+        val s =
+            start(
+                object : VpsJobEngine {
+                    override suspend fun run(ctx: VpsJobContext) {
+                        specs += ctx.spec
+                    }
+                },
+            )
+        val chat = """{"id":"c1","message":"","history":[{"role":"user","text":"hi"}],"wentBack":{"at":1}}"""
+        val (code, response) = post(s, "/v2/jobs/go-back", JSONObject(jobBody("main")).put("newBranch", "feat/back").put("conversation", JSONObject(chat)).toString())
+        assertEquals(response, 200, code)
+        awaitTerminal(s, JSONObject(response).getString("jobId"))
+        assertTrue(specs.single().conversation!!.goesBackOnly)
+
+        assertEquals("there is no chat to go back in", 400, post(s, "/v2/jobs/go-back", jobBody("main")).first)
+        assertEquals(1, specs.size)
+    }
+
+    @Test
     fun terminal_failure_is_available_to_the_next_job_at_start() {
         val root = java.nio.file.Files.createTempDirectory("vps-lessons-").toFile()
         val received = CopyOnWriteArrayList<LessonCategory>()
@@ -228,6 +249,43 @@ class VpsHttpServerTest {
         assertEquals(200, code)
         assertTrue("keepalive bekleniyordu:\n$stream", stream.contains(": keepalive"))
         assertTrue(stream.contains("event: completed"))
+    }
+
+    @Test
+    fun theReplyIsShownWhileItGrowsToClientsThatAskForIt() {
+        val watched = CountDownLatch(1)
+        val engine = object : VpsJobEngine {
+            override suspend fun run(ctx: VpsJobContext) {
+                ctx.emit("progress", JSONObject().put("message", "adım-1"))
+                watched.await(5, TimeUnit.SECONDS)
+                val reply = com.suarez.coder.vps.llm.OpenAiStreamAccumulator()
+                ctx.live.begin()
+                for (word in listOf("Mer", "haba")) {
+                    delay(150)
+                    reply.add(JSONObject("""{"choices":[{"delta":{"content":"$word"}}]}"""))
+                    ctx.live.update(reply)
+                }
+                delay(150)
+                ctx.complete("completed", JSONObject().put("summary", "bitti"))
+            }
+        }
+        val s = start(engine)
+        val jobId = JSONObject(post(s, "/v2/jobs", jobBody()).second).getString("jobId")
+        val answers =
+            listOf("1", "0").map {
+                client.newCall(Request.Builder().url(url(s, "/v2/jobs/$jobId/events")).header("Authorization", "Bearer sekret").header("X-Tessera-Live", it).build()).execute()
+            }
+        watched.countDown()
+        val (live, plain) = answers.map { answer -> answer.use { it.body!!.string() } }
+
+        val pieces = Regex("event: live\ndata: (.*)\n").findAll(live).map { JSONObject(it.groupValues[1]) }.toList()
+        val text = pieces.fold("") { shown, piece -> shown.take(piece.getInt("offset")) + piece.getString("text") }
+        assertEquals(live, "Merhaba", text)
+        assertEquals(listOf(0, 0, 3), pieces.map { it.getInt("offset") })
+        assertTrue(live, live.trimEnd().lines().last().contains("bitti"))
+        assertFalse(plain, plain.contains("event: live"))
+        assertTrue(plain, plain.contains("event: completed"))
+        assertFalse("a live piece is no stored event", get(s, "/v2/jobs/$jobId/events").second.contains("Merhaba"))
     }
 
     @Test

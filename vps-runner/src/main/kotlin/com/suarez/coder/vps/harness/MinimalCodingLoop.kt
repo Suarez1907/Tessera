@@ -473,9 +473,8 @@ internal class MinimalCodingLoop(
         val command = args.optString("command").trim()
         if (command.isEmpty()) return "ERROR: command must not be empty."
         val timeoutSec = args.optInt("timeout_sec", DEFAULT_SHELL_TIMEOUT_SEC).coerceIn(5, MAX_SHELL_TIMEOUT_SEC)
-        VpsLocalTools.shellWorktreeBlockReason(command, worktreeRoot)?.let { reason ->
-            return "exit=126\nBLOCKED: $reason"
-        }
+        val blocked = VpsLocalTools.shellBlockReason(command) ?: VpsLocalTools.shellWorktreeBlockReason(command, worktreeRoot)
+        if (blocked != null) return "exit=126\nBLOCKED: $blocked"
         val started = System.nanoTime()
         val raw = tools.runRawShell(command, timeoutSec)
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)

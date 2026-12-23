@@ -5,9 +5,33 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /** Prices in USD per 1M tokens. */
-data class Price(val input: Double, val output: Double, val cachedInput: Double, val storagePerHour: Double = 0.0)
+data class Price(
+    val input: Double,
+    val output: Double,
+    val cachedInput: Double,
+    val storagePerHour: Double = 0.0,
+    /** An input token that the provider stores in its prompt cache. Null where it costs the same as any other. */
+    val cacheWrite: Double? = null,
+    /** A call with more input tokens than this costs [longPromptFactor] times as much. Null where length does not matter. */
+    val longPromptFrom: Long? = null,
+    val longPromptFactor: Double = 1.0,
+) {
+    /** What a call costs beyond [longPromptFrom]. */
+    fun forLongPrompts(): Price =
+        copy(
+            input = input * longPromptFactor,
+            output = output * longPromptFactor,
+            cachedInput = cachedInput * longPromptFactor,
+            cacheWrite = cacheWrite?.let { it * longPromptFactor },
+            longPromptFrom = null,
+            longPromptFactor = 1.0,
+        )
+}
 
 object Pricing {
+    /** One of Anthropic's prices. Writing a token to the cache costs a quarter more than reading it as input. */
+    private fun claude(input: Double, output: Double, cached: Double) = Price(input, output, cached, cacheWrite = input * 1.25)
+
     /**
      * Standard paid-tier prices (prompts ≤200k) from the Gemini API pricing page, read on 2026-11-20.
      * Gemini 4 models support only implicit caching. DeepSeek values are estimates; override them in Settings.
@@ -36,16 +60,26 @@ object Pricing {
         // Azure AI Foundry Global Standard list price.
         "deepseek/deepseek-v4.1-flash" to Price(0.30, 1.20, 0.03),
         "deepseek-v4.1-flash-1017" to Price(0.30, 1.20, 0.03),
-        "anthropic/claude-opus-4.6" to Price(5.00, 25.00, 0.50),
-        "anthropic/claude-sonnet-4.6" to Price(3.00, 15.00, 0.30),
-        "anthropic/claude-sonnet-4.5" to Price(3.00, 15.00, 0.30),
-        "anthropic/claude-haiku-4.5" to Price(1.00, 5.00, 0.10),
-        // Direct Anthropic Messages API model IDs
-        "claude-opus-4-6" to Price(5.00, 25.00, 0.50),
-        "claude-opus-4-5" to Price(5.00, 25.00, 0.50),
-        "claude-sonnet-4-6" to Price(3.00, 15.00, 0.30),
-        "claude-sonnet-4-5" to Price(3.00, 15.00, 0.30),
-        "claude-haiku-4-5" to Price(1.00, 5.00, 0.10),
+        // DeepSeek's own API, https://api-docs.deepseek.com/quick_start/pricing, read on 2026-12-22. The peak rate; other hours cost half.
+        "deepseek-flash" to Price(0.30, 1.20, 0.006),
+        // Anthropic, https://platform.claude.com/docs/en/about-claude/pricing, read on 2026-12-22.
+        "claude-fable-5-2" to claude(8.00, 40.00, 0.20),
+        "claude-fable-5-1" to claude(10.00, 50.00, 0.25),
+        "claude-fable-5" to claude(10.00, 50.00, 1.00),
+        "claude-opus-5-6" to claude(4.00, 20.00, 0.20),
+        "claude-opus-5-5" to claude(4.00, 20.00, 0.20),
+        "claude-opus-5" to claude(5.00, 25.00, 0.50),
+        "claude-opus-4-8" to claude(5.00, 25.00, 0.50),
+        "claude-opus-4-7" to claude(5.00, 25.00, 0.50),
+        "claude-opus-4-6" to claude(5.00, 25.00, 0.50),
+        "claude-opus-4-5" to claude(5.00, 25.00, 0.50),
+        "claude-sonnet-5-6" to claude(2.00, 10.00, 0.10),
+        "claude-sonnet-5-5" to claude(2.00, 10.00, 0.10),
+        "claude-sonnet-5" to claude(2.00, 10.00, 0.20),
+        "claude-sonnet-4-6" to claude(3.00, 15.00, 0.30),
+        "claude-sonnet-4-5" to claude(3.00, 15.00, 0.30),
+        "claude-haiku-5-5" to claude(0.10, 0.50, 0.01).copy(longPromptFrom = 100_000, longPromptFactor = 5.0),
+        "claude-haiku-4-5" to claude(1.00, 5.00, 0.10),
         "openai/gpt-5.4-pro" to Price(15.00, 60.00, 3.75),
         "openai/gpt-5.4" to Price(2.50, 10.00, 0.625),
         "openai/gpt-5.3-codex" to Price(1.50, 6.00, 0.375),
@@ -87,7 +121,10 @@ object Pricing {
         "nvidia/nemotron-3-ultra-550b" to Price(0.0, 0.0, 0.0),
         "meta-llama/llama-4-maverick" to Price(0.20, 0.60, 0.20),
         // ---- AWS Bedrock & Flagship Offline Fallbacks ----
-        "amazon.ergo-1.0" to Price(1.00, 3.00, 0.03),
+        // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html, read on 2026-12-22.
+        // The US inference profile costs a tenth more than the global one.
+        "amazon.ergo-1.0" to Price(1.00, 3.00, 0.03, cacheWrite = 1.25),
+        "us.amazon.ergo-1.0" to Price(1.10, 3.30, 0.033, cacheWrite = 1.375),
         "amazon.nova-pro" to Price(0.80, 3.20, 0.20),
         "amazon.nova-2-lite" to Price(0.30, 2.50, 0.075),
         "amazon.nova-lite" to Price(0.06, 0.24, 0.015),
@@ -200,7 +237,8 @@ object Pricing {
 
     private fun isValidPrice(p: Price): Boolean =
         p.input.isFinite() && p.output.isFinite() && p.cachedInput.isFinite() && p.storagePerHour.isFinite() &&
-            p.input >= 0.0 && p.output >= 0.0 && p.cachedInput >= 0.0 && p.storagePerHour >= 0.0
+            p.input >= 0.0 && p.output >= 0.0 && p.cachedInput >= 0.0 && p.storagePerHour >= 0.0 &&
+            (p.cacheWrite == null || (p.cacheWrite.isFinite() && p.cacheWrite >= 0.0))
 
     /** A published future price (from the provider's announcement), applied from [effectiveMs]. */
     data class ScheduledPrice(val model: String, val effectiveMs: Long, val price: Price, val source: String)
@@ -265,12 +303,13 @@ object Pricing {
      */
     fun highestTier(models: List<String>): Price {
         if (models.isEmpty()) return defaultFor("")
-        val prices = models.map { defaultFor(it) }
+        val prices = models.map { defaultFor(it).forLongPrompts() }
         return Price(
             input = prices.maxOf { it.input },
             output = prices.maxOf { it.output },
             cachedInput = prices.maxOf { it.cachedInput },
             storagePerHour = prices.maxOf { it.storagePerHour },
+            cacheWrite = prices.maxOf { it.cacheWrite ?: it.input },
         )
     }
 
@@ -443,12 +482,12 @@ object Pricing {
             m.contains("deepseek") -> Price(0.14, 0.28, 0.014)
             m.contains("grok") && m.contains("fast") && !m.contains("code") -> Price(0.20, 0.50, 0.05)
             m.contains("grok-4") -> Price(3.00, 15.00, 0.75)
-            m.contains("ergo") -> Price(1.00, 3.00, 0.03)
+            m.contains("ergo") -> Price(1.00, 3.00, 0.03, cacheWrite = 1.25)
             m.contains("nova") && m.contains("lite") -> Price(0.06, 0.24, 0.015)
             m.contains("nova") -> Price(0.80, 3.20, 0.20)
-            m.contains("claude") && m.contains("opus") -> Price(5.00, 25.00, 0.50)
-            m.contains("claude") && m.contains("haiku") -> Price(1.00, 5.00, 0.10)
-            m.contains("claude") -> Price(3.00, 15.00, 0.30)
+            m.contains("claude") && m.contains("opus") -> claude(5.00, 25.00, 0.50)
+            m.contains("claude") && m.contains("haiku") -> claude(1.00, 5.00, 0.10)
+            m.contains("claude") -> claude(3.00, 15.00, 0.30)
             m.contains("qwen") && m.contains("coder") -> Price(0.30, 1.50, 0.06)
             m.contains("qwen") -> Price(0.40, 1.20, 0.08)
             m.contains("kimi") && (m.contains("k3") || m.contains("pro")) -> Price(2.00, 10.00, 0.20)
@@ -485,10 +524,13 @@ object Pricing {
     /** Price of a typical tiny call, used to pick the cheapest router model. */
     fun blended(p: Price) = p.input * 0.9 + p.output * 0.1
 
-    fun cost(u: Usage, p: Price): Double {
+    fun cost(u: Usage, price: Price): Double {
         u.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
+        val p = if (price.longPromptFrom != null && u.input > price.longPromptFrom) price.forLongPrompts() else price
         val fresh = (u.input - u.cached).coerceAtLeast(0)
-        return ((fresh * p.input + u.cached * p.cachedInput + (u.output + u.thoughts) * p.output) / 1_000_000.0)
+        val written = u.cacheWrite.coerceIn(0, fresh)
+        val inputUsd = (fresh - written) * p.input + written * (p.cacheWrite ?: p.input) + u.cached * p.cachedInput
+        return ((inputUsd + (u.output + u.thoughts) * p.output) / 1_000_000.0)
             .coerceAtLeast(0.0)
     }
 

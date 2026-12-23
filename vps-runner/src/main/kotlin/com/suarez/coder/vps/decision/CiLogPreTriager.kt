@@ -88,7 +88,8 @@ class CiLogPreTriager(
         val start =
             when {
                 tail -> (lines.size - maxExcerptLines).coerceAtLeast(0)
-                else -> (anchor - CONTEXT_BEFORE).coerceIn(0, lines.size - 1)
+                // Near the end of the log there is more to see before the anchor than after it.
+                else -> minOf(anchor - CONTEXT_BEFORE, lines.size - maxExcerptLines).coerceAtLeast(0)
             }
         val end = (start + maxExcerptLines).coerceAtMost(lines.size)
         return lines.subList(start, end).map { it.trimEnd().take(maxLineChars) }.filter { it.isNotEmpty() }

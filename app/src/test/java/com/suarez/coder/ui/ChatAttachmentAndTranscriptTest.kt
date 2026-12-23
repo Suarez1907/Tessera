@@ -12,7 +12,7 @@ import java.io.File
  * Üç sohbet yüzeyinde ortak ek/export sözleşmesi:
  * - Fotoğraf sınırı 10 (tek kaynak: [ImagePrep.MAX_IMAGES]).
  * - Transcript Markdown biçimlendirme yardımcısı.
- * - Kaynak kablolaması: üç yüzey de ortak [ChatAttachmentBar] + belge seçici + paylaşımı kullanır.
+ * - Kaynak kablolaması: üç yüzey de fotoğraf ve belge seçici ile paylaşımı kullanır; Konsey ve Botlar ortak [ChatAttachmentBar] ile.
  */
 class ChatAttachmentAndTranscriptTest {
     private fun repoRoot(): File {
@@ -91,8 +91,8 @@ class ChatAttachmentAndTranscriptTest {
         assertTrue(attachments.contains("FileProvider.getUriForFile"))
         assertTrue(attachments.contains("DOCUMENT_MIME_TYPES"))
 
-        // Üç yüzey de ortak çubuğu kullanır.
-        assertTrue(chat.contains("ChatAttachmentBar("))
+        // Konsey ve Botlar ortak çubuğu kullanır. Sohbetin yazma alanında ekleme düğmeleri kendi satırındadır, paylaşım üst menüdedir.
+        assertTrue(chat.contains("PickMultipleVisualMedia(") && chat.contains("OpenMultipleDocuments"))
         assertTrue(konsey.contains("ChatAttachmentBar("))
         assertTrue(bots.contains("ChatAttachmentBar("))
 

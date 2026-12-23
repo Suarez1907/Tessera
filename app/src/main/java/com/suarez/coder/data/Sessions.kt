@@ -2,6 +2,7 @@ package com.suarez.coder.data
 
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.MessageJson
+import com.suarez.coder.llm.NoticeCode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -201,13 +202,37 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         updateVpsJob(id, vpsJobId = null, lastVpsEventId = null)
     }
 
-    /** Deletes the session and the screenshots only it referenced. */
+    /** Deletes the session and its pictures. */
     @Synchronized
     fun delete(id: String) {
-        val images = load(id).filterIsInstance<ChatMessage.User>().flatMap { it.images }
+        val pictures = load(id).flatMap(::picturesOf)
         log(id).delete(); legacy(id).delete(); written.remove(id)
         writeIndex(readIndex().filter { it.id != id })
-        images.forEach { runCatching { File(it).delete() } }
+        deleteUnshown(pictures)
+    }
+
+    @Synchronized
+    fun deletePicture(path: String) = deleteUnshown(listOf(Picture(File(path))))
+
+    /** A picture, and how a chat that shows it names it. */
+    private class Picture(val file: File, val name: String = file.name)
+
+    private fun picturesOf(m: ChatMessage): List<Picture> =
+        when (m) {
+            is ChatMessage.User -> m.images.map { Picture(File(it)) }
+            is ChatMessage.Notice -> listOfNotNull(m.step?.picture?.let { Picture(sightFile(dir.absoluteFile.parentFile, it), it.substringBefore('/')) })
+            else -> emptyList()
+        }
+
+    /** A chat that was split off shows the pictures of the one it came from, so a file can still be needed. */
+    private fun deleteUnshown(pictures: List<Picture>) {
+        val unshown = pictures.toMutableList()
+        for (meta in readIndex()) {
+            if (unshown.isEmpty()) return
+            val chat = runCatching { (log(meta.id).takeIf { it.exists() } ?: legacy(meta.id)).readText() }.getOrDefault("")
+            unshown.removeAll { it.name in chat }
+        }
+        unshown.forEach { runCatching { it.file.delete() } }
     }
 
     /** Sessions whose title, repo or text contains [query] (case-insensitive). */
@@ -221,9 +246,15 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         }
     }
 
-    private fun titleOf(messages: List<ChatMessage>): String =
-        (messages.firstOrNull { it is ChatMessage.User } as? ChatMessage.User)?.text?.lines()?.firstOrNull { it.isNotBlank() }
-            ?.trim()?.take(70) ?: "Sohbet"
+    private fun titleOf(messages: List<ChatMessage>): String {
+        // Two chats with the same beginning are told apart by what was said since they went separate ways.
+        val split = messages.indexOfLast { (it as? ChatMessage.Notice)?.code?.startsWith(NoticeCode.SPLIT_FROM) == true }
+        val words = titleFrom(messages.drop(split + 1)) ?: titleFrom(messages) ?: "Sohbet"
+        return if (split < 0) words else "↳ $words"
+    }
+
+    private fun titleFrom(messages: List<ChatMessage>): String? =
+        (messages.firstOrNull { it is ChatMessage.User } as? ChatMessage.User)?.text?.lines()?.firstOrNull { it.isNotBlank() }?.trim()?.take(70)
 
     private fun readIndex(): List<SessionMeta> = runCatching {
         val arr = JSONArray(indexFile.readText())
@@ -266,5 +297,13 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         val msgs = runCatching { MessageJson.fromJson(f.readText()) }.getOrDefault(emptyList())
         if (msgs.any { it is ChatMessage.User }) save(newId(), msgs, "", 0.0)
         f.renameTo(File(f.parentFile, "chat.json.migrated"))
+    }
+
+    companion object {
+        /** Where the file with something an agent saw lies once it was loaded. [picture] is the one of its step, [filesDir] the folder of the app. */
+        fun sightFile(
+            filesDir: File?,
+            picture: String,
+        ): File = File(File(filesDir, "images"), picture.replace(Regex("[^A-Za-z0-9_-]"), "-") + ".jpg")
     }
 }

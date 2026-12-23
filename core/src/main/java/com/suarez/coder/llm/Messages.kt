@@ -12,7 +12,7 @@ data class ToolCall(
     val signature: String? = null,
 )
 
-/** Token usage of one API call. [input] includes [cached]; [output] excludes [thoughts]. */
+/** Token usage of one API call. [input] includes [cached] and [cacheWrite]; [output] excludes [thoughts]. */
 data class Usage(
     val input: Long = 0,
     val output: Long = 0,
@@ -20,6 +20,8 @@ data class Usage(
     val thoughts: Long = 0,
     /** Provider-reported USD cost (`usage.cost` / `usage.total_cost`), when positive and finite. */
     val actualUsd: Double? = null,
+    /** Input tokens the provider stored in its prompt cache for later calls. Some charge more for them. */
+    val cacheWrite: Long = 0,
 ) {
     operator fun plus(o: Usage): Usage {
         val leftUsd = actualUsd?.takeIf { it.isFinite() && it > 0.0 }
@@ -37,6 +39,7 @@ data class Usage(
             cached = cached + o.cached,
             thoughts = thoughts + o.thoughts,
             actualUsd = combinedUsd,
+            cacheWrite = cacheWrite + o.cacheWrite,
         )
     }
 
@@ -74,6 +77,10 @@ sealed class ChatMessage {
         val model: String = "",
         /** VPS teslim raporu (yalnızca UI'da gösterilir; modele gönderilmez). */
         val deliveryReport: Any? = null,
+        /** What the job behind this answer delivered. Saved with the chat, never sent to the model. */
+        val delivery: Delivery? = null,
+        /** What Claude wrote, block by block, as JSON. It goes back to Claude like that; every other model gets [text] and [toolCalls]. */
+        val claudeBlocks: String? = null,
     ) : ChatMessage()
 
     data class ToolResult(
@@ -90,6 +97,8 @@ sealed class ChatMessage {
         val isError: Boolean = false,
         /** Machine-readable outcome ([NoticeCode]); logic reads this, never the translatable [text]. */
         val code: String? = null,
+        /** Set for a step of a job on the VPS; [detail] then holds its diff or the start of its output. */
+        val step: WorkStep? = null,
     ) : ChatMessage()
 
     /** Cost bookkeeping for one API call (or cache storage); never sent to the model. */
@@ -105,6 +114,8 @@ sealed class ChatMessage {
         val at: Long = System.currentTimeMillis(),
         /** Cost reported by the API itself (OpenRouter usage.cost); replaces the price-table estimate. */
         val actualUsd: Double? = null,
+        /** How long the work took, on a record that stands for a whole job. */
+        val elapsedMs: Long = 0,
     ) : ChatMessage()
 
     /** Everything model-visible before this marker is sent compacted; everything after it in full (append-only). */
@@ -289,6 +300,7 @@ object MessageJson {
                 o.put("t", "notice").put("text", m.text).put("err", m.isError)
                 m.detail?.let { o.put("detail", it) }
                 m.code?.let { o.put("code", it) }
+                m.step?.let { o.put("step", it.toJson()) }
             }
 
             is ChatMessage.Summary -> {
@@ -322,6 +334,7 @@ object MessageJson {
                     .put("disc", m.discount)
                     .put("at", m.at)
                     .also { j -> m.actualUsd?.let { j.put("usd", it) } }
+                    .also { j -> if (m.elapsedMs > 0) j.put("ms", m.elapsedMs) }
             }
 
             is ChatMessage.CompactMark -> {
@@ -345,6 +358,8 @@ object MessageJson {
                 o.put("t", "assistant").put("text", m.text).put("model", m.model)
                 m.reasoning?.let { o.put("reasoning", it) }
                 m.textSignature?.let { o.put("tsig", it) }
+                m.delivery?.let { o.put("delivery", it.toJson()) }
+                m.claudeBlocks?.let { o.put("blocks", it) }
                 val calls = JSONArray()
                 m.toolCalls.forEach { c ->
                     val co = JSONObject().put("id", c.id).put("name", c.name).put("args", c.args)
@@ -378,6 +393,7 @@ object MessageJson {
                     if (o.has("detail")) o.getString("detail") else null,
                     o.optBoolean("err"),
                     o.optString("code").ifBlank { null },
+                    o.optJSONObject("step")?.let { WorkStep.from(it) },
                 )
             }
 
@@ -411,6 +427,7 @@ object MessageJson {
                     o.optDouble("disc", 1.0),
                     o.optLong("at", 0L),
                     if (o.has("usd")) o.optDouble("usd") else null,
+                    o.optLong("ms"),
                 )
             }
 
@@ -443,6 +460,8 @@ object MessageJson {
                     reasoning = if (o.has("reasoning")) o.getString("reasoning") else null,
                     textSignature = if (o.has("tsig")) o.getString("tsig") else null,
                     model = o.optString("model"),
+                    delivery = o.optJSONObject("delivery")?.let { Delivery.from(it) },
+                    claudeBlocks = if (o.has("blocks")) o.getString("blocks") else null,
                 )
             }
         }
@@ -462,6 +481,18 @@ object NoticeCode {
     const val WATCHDOG_L3 = "watchdog_l3"
     const val HARD_STOP = "hard_stop"
     const val FREE_ONLY_BLOCK = "free_only_block"
+
+    /** A step of a job on the VPS, see [WorkStep]. */
+    const val VPS_STEP = "vps_step"
+
+    /** The user went back to this place in the chat, and the code goes back with it. */
+    const val WENT_BACK = "went_back"
+
+    /** The user went back to this place in the chat, but the code stays as it is. */
+    const val WENT_BACK_TALK_ONLY = "went_back_talk_only"
+
+    /** What stands above this place was copied from the chat whose id follows. */
+    const val SPLIT_FROM = "split_from:"
 
     /** The code of [n], or for legacy notices without one, the code its text used to imply. */
     fun of(n: ChatMessage.Notice): String? = n.code ?: infer(n)

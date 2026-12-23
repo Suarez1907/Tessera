@@ -358,7 +358,8 @@ class VpsWheelJobRunnerTest {
             val workerBody = JSONObject(requests[1].body.readUtf8())
             assertTrue(workerBody.has("reasoning_effort"))
             assertFalse(workerBody.has("thinking_level"))
-            assertTrue(workerBody.has("temperature"))
+            // Qwen: sunucusunun kendi örnekleme ayarı geçerli; 0.2'de aynı çağrıyı tekrarlıyor.
+            assertFalse(workerBody.has("temperature"))
 
             // 7) finally: tüm token'lar bellekten silindi
             assertEquals("", spec.githubToken)
@@ -1655,7 +1656,7 @@ class VpsWheelJobRunnerTest {
         )
         // Biçimden bağımsız regresyon koruması: reasoning_effort normalizer'dan geçer, thinking_level gönderilmez.
         assertTrue(
-            src.contains("GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue)") &&
+            src.contains("GeminiClient.normalizeGemini4ThinkingLevel(binding.model, effort)") &&
                 src.contains("\"reasoning_effort\""),
         )
         assertFalse(src.contains("body.put(\"thinking_level\""))

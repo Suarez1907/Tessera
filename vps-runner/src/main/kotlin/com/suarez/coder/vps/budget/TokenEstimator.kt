@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.budget
 
+import com.suarez.coder.vps.llm.PictureParts
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -31,7 +32,7 @@ object TokenEstimator {
     fun messageChars(value: Any?): Long =
         when (value) {
             null, JSONObject.NULL -> 0L
-            is String -> value.length.toLong()
+            is String -> if (PictureParts.isPicture(value)) PictureParts.ESTIMATED_CHARS else value.length.toLong()
             is JSONObject -> value.keys().asSequence().sumOf { messageChars(value.opt(it)) }
             is JSONArray -> (0 until value.length()).sumOf { messageChars(value.opt(it)) }
             else -> 0L

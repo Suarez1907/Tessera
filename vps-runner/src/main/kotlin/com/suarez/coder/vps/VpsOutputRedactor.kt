@@ -6,7 +6,13 @@ import org.json.JSONObject
 internal object VpsOutputRedactor {
     private val authHeader = Regex("(?i)\\bbearer\\s+[A-Za-z0-9._~+/-][^\\s,;\"'=]*")
     private val assignment = Regex("(?i)\\b(api[_-]?key|token|secret|password)\\s*[:=]\\s*[A-Za-z0-9_\\-+/=.]{8,}")
-    private val absolutePath = Regex("(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+")
+
+    /**
+     * Paths below the directories where a server keeps its own files. Everything else that starts with a slash belongs to the
+     * talk about the project: a route (`/api/users`), a glob, a file in the user's home (`~/.config/x`), a path in a container.
+     */
+    private val serverPath =
+        Regex("(?<![A-Za-z0-9_./:~*})>-])/(?:home|root|opt|tmp|var|mnt|srv|data|run|private|Users|workspaces?)/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+")
     private val windowsPath = Regex("(?i)\\b[A-Z]:\\\\(?:[^\\s\\\\\"']+\\\\)*[^\\s\\\\\"']+")
     private val secretKey = Regex("(?i)^(authorization|api[_-]?key|.*token|password|secret)$")
 
@@ -20,7 +26,7 @@ internal object VpsOutputRedactor {
         var result = VpsLocalTools.redactShellOutput(value, secrets.filter { it.length >= MIN_SECRET_CHARS })
         result = authHeader.replace(result, "***REDACTED***")
         result = assignment.replace(result, "$1=***REDACTED***")
-        result = absolutePath.replace(result, "[path]")
+        result = serverPath.replace(result, "[path]")
         return windowsPath.replace(result, "[path]")
     }
 

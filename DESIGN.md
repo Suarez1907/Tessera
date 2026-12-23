@@ -75,9 +75,13 @@ Klasik yuvarlak yeşil iOS/Material hap anahtar kullanılmaz. Tüm Bot / VPS / R
 ## 5. 5 Ekran Mimarisi
 
 1. **Sohbet & DAG (`ChatScreen`)**:
-   - En üstte akıcı Canvas veri çizgili koyu safir **Otonom Sinir Ağı Akışı** (`Plan → İşçi → Gate → PR ✓`).
-   - Altında 2 sütunlu **Bento Widget** satırı: Canvas dairesel DAG ilerleme halkası + FinOps KV-Cache kartı.
-   - Asistan yanıt kartında yavaşça akan çok renkli ince kenar ışıması (`TesseraMulticolorBorderCard`) ve **Otonom Çözüm ve Etki Raporu** bloğu.
+   - Tek konuşma: soru da kod isteği de aynı kutuya yazılır. Ekranda önce söz durur; iş kendini kısa tutar.
+   - **Yanıt** kartsız, tuvalin üstünde durur. Altında kopyalama, model, süre ve maliyet; kod, tablo, liste ve bağlantılar biçimlidir.
+   - **İşin öyküsü (`WorkStoryView`)**: iş sürerken son 7 adım (bakılan dosya, düzenleme, komut ve sonucu), bitince tek satır: "18 adım · 4 dosya değişti · 49 sn · $0.060". Dokununca adımlar ve farkları açılır.
+   - **Teslim kartı (`DeliveryCard`)**: PR, CI durumu, değişen dosyalar, çalışan kontroller. Fark sohbetten çıkmadan okunur. Birleştirme her zaman ayrı bir onay ister ve CI'ın o anki durumunu açıkça söyler.
+   - **Yazma alanı** tek karttır; model, `@tessera` ve ek seçenekleri mikrofonla gönder düğmesi arasındaki satırda durur.
+   - Yukarıyı okuyan biri yeni satır geldi diye aşağı çekilmez; "En sona git" düğmesi onu geri götürür.
+   - **Otonom Sinir Ağı Akışı** (`Plan → İşçi → Gate → PR ✓`) ile **Bento Widget** satırı (DAG halkası + KV-Cache) yalnız gösterecek bir plan ya da ölçüm varken görünür.
 2. **Botlar & Evrim (`BotsScreen` + `BotsDataTabs`)**:
    - Üstte 2'li Segmented Control: **`Paralel Botlar`** / **`Evrim Adayları`**.
    - Koyu safir mozaik ızgaralı **Sabah Brifingi** kartı (`ProactiveBriefingCard`).

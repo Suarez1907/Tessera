@@ -57,7 +57,7 @@ class ProactiveRunnerHardeningTest {
 
     @Test
     fun anthropicThinkingEnabledOmitsTemperatureAndTopP() {
-        val client = AnthropicClient("k", model = "claude-sonnet-4-6")
+        val client = AnthropicClient("k", model = "claude-sonnet-4-5")
         val body = client.buildRequestBody(
             system = "s",
             history = listOf(ChatMessage.User("merhaba")),
@@ -73,7 +73,7 @@ class ProactiveRunnerHardeningTest {
 
     @Test
     fun anthropicThinkingRequestedButBudgetClampedStillOmitsTemperature() {
-        val client = AnthropicClient("k", model = "claude-sonnet-4-6")
+        val client = AnthropicClient("k", model = "claude-sonnet-4-5")
         // max_tokens 1024'e kısılınca thinking bütçesi 0 olur; istek yine de thinking istiyor -> sampling alanları atlanır.
         val body = client.buildRequestBody(
             system = "s",
@@ -88,7 +88,7 @@ class ProactiveRunnerHardeningTest {
 
     @Test
     fun anthropicWithoutThinkingKeepsTemperature() {
-        val client = AnthropicClient("k", model = "claude-sonnet-4-6")
+        val client = AnthropicClient("k", model = "claude-sonnet-4-5")
         val body = client.buildRequestBody(
             system = "s",
             history = listOf(ChatMessage.User("merhaba")),

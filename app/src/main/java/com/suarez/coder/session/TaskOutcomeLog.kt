@@ -82,18 +82,20 @@ class TaskOutcomeLog(private val file: File) {
                     else -> null
                 }
             }
+            val delivery = run.mapNotNull { (it as? ChatMessage.Assistant)?.delivery }.lastOrNull()
             val card = texts.lastOrNull { VpsDeliveryReport.isCard(it) }
-            val prUrl = (card?.let { PR_URL.find(it)?.value } ?: texts.lastOrNull { PR_URL.containsMatchIn(it) }?.let { PR_URL.find(it)?.value })
+            val prUrl = (delivery?.prUrl?.ifEmpty { null } ?: card?.let { PR_URL.find(it)?.value } ?: texts.lastOrNull { PR_URL.containsMatchIn(it) }?.let { PR_URL.find(it)?.value })
                 .orEmpty()
-            val ci = card?.let { CI.find(it)?.groupValues?.get(1) }.orEmpty()
+            val ci = delivery?.ci ?: card?.let { CI.find(it)?.groupValues?.get(1) }.orEmpty()
             val notices = run.filterIsInstance<ChatMessage.Notice>()
             val errors = notices.filter { it.isError }.map { it.text.take(160) }
-            val vps = notices.any { it.text.startsWith("VPS Persistent görev başlatıldı") }
+            val vps = usage.any { it.role == "vps" } || notices.any { it.step != null || it.text.startsWith("VPS Persistent görev başlatıldı") }
             val outcome = when {
                 card != null && VpsDeliveryReport.isEmptyDelivery(card) -> Outcome.EMPTY_DELIVERY
                 prUrl.isNotBlank() && ci == "GREEN" -> Outcome.PR_GREEN
                 prUrl.isNotBlank() && ci in setOf("RED", "FAILED", "FAILURE") -> Outcome.PR_RED
                 prUrl.isNotBlank() -> Outcome.PR_PENDING
+                delivery != null && delivery.files.isNotEmpty() -> Outcome.PR_PENDING
                 notices.any { it.code == NoticeCode.STOPPED || it.code == NoticeCode.HARD_STOP } -> Outcome.STOPPED
                 errors.isNotEmpty() -> Outcome.ERROR
                 state.open -> Outcome.EMPTY_DELIVERY

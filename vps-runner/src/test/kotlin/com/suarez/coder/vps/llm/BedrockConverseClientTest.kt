@@ -47,6 +47,19 @@ class BedrockConverseClientTest {
         body.getJSONArray("messages").getJSONObject(index).getJSONArray("content")
 
     @Test
+    fun aPictureBecomesAnImageBlockAndTheCachePointStaysAtTheEnd() {
+        val said = UserMessage("What is wrong here?", listOf(Picture("image/jpeg", "/9j/4AAQ")))
+        val content = contentOf(build(nova, arr(sys("SYSTEM RULES"), JSONObject().put("role", "user").put("content", said.content()))), 0)
+
+        assertEquals("What is wrong here?", content.getJSONObject(0).getString("text"))
+        val image = content.getJSONObject(1).getJSONObject("image")
+        assertEquals("jpeg", image.getString("format"))
+        assertEquals("/9j/4AAQ", image.getJSONObject("source").getString("bytes"))
+        assertEquals("text", content.getJSONObject(2).keys().next())
+        assertEquals("default", content.getJSONObject(3).getJSONObject("cachePoint").getString("type"))
+    }
+
+    @Test
     fun systemPromptIsFollowedByCachePoint() {
         val body = build(nova, arr(sys("SYSTEM RULES"), user("hi")))
         val system = body.getJSONArray("system")
@@ -202,6 +215,7 @@ class BedrockConverseClientTest {
         val usage = VpsWheelJobRunner.parseUsageJson(JSONObject(BedrockConverseClient.toOpenAiShape(raw)).getJSONObject("usage"))
         assertEquals(120L, usage.input)
         assertEquals(90L, usage.cached)
+        assertEquals(20L, usage.cacheWrite)
         assertEquals(5L, usage.output)
     }
 
@@ -234,6 +248,7 @@ class BedrockConverseClientTest {
     @Test
     fun converseRoutingOnlyForBedrockProviderAndTheTwoModels() {
         assertTrue(BedrockConverseClient.isConverseBinding("aws_bedrock", ergo))
+        assertTrue(BedrockConverseClient.isConverseBinding("aws_bedrock", "global.amazon.ergo-1.0"))
         assertTrue(BedrockConverseClient.isConverseBinding("aws_bedrock", nova))
         assertFalse(BedrockConverseClient.isConverseBinding("aws_bedrock", "qwen.qwen3-coder-next"))
         assertFalse(BedrockConverseClient.isConverseBinding("azure_ai", ergo))

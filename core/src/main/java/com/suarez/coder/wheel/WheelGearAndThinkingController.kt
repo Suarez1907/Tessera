@@ -187,6 +187,8 @@ class WheelGearAndThinkingController {
         val isSplitTurn: Boolean = false,
         /** F7: the number of parts, when the caller knows it before the call. Null means unknown. */
         val splitPartCount: Int? = null,
+        /** The reply before this one was cut while the model was still thinking. Its thoughts are kept, so this turn acts on them. */
+        val followsCutThought: Boolean = false,
         /** G4: measured signals from the job. Applied only in auto effort mode. Null means no measured adjustment. */
         val measured: MeasuredEffortSignals? = null,
     )
@@ -417,6 +419,10 @@ class WheelGearAndThinkingController {
             reason = "Manuel efor kilidi ($rawRequested) korundu"
         } else {
             when {
+                ctx.followsCutThought -> {
+                    rawRequested = "low"
+                    reason = "Uzayan düşünme kesildi, sıra uygulamada"
+                }
                 // F7: a split never gets xhigh. A small split (2-3 parts) gets medium, and any other split gets high.
                 ctx.isSplitTurn -> {
                     val parts = ctx.splitPartCount

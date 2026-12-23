@@ -90,7 +90,7 @@ class ScreenshotTest {
         compose.onNode(androidx.compose.ui.test.hasText("adımda çözüldü", substring = true)).performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/chat_tools_open.png")
-        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F ▾", substring = true)).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F")).performClick()
         compose.waitForIdle()
         // The bottom sheet is its own window: capture that root.
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/chat_sheet.png")
@@ -160,7 +160,7 @@ class ScreenshotTest {
         compose.setContent { CoderTheme("oled") { ChatScreen(vm) {} } }
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/orchestrator_card.png")
-        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F ▾", substring = true)).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F")).performClick()
         compose.waitForIdle()
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/orchestrator_sheet.png")
     }

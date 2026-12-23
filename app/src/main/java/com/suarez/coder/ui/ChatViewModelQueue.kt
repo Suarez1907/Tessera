@@ -97,6 +97,7 @@ internal fun ChatViewModel.confirmThen(cmd: ChatDirectCommand) {
                 .GitHub { settings.githubToken }
         when (cmd) {
             is ChatDirectCommand.Merge -> {
+                lastDelivery(cmd.prNumber)?.let { return@launch mergeInWords(it) }
                 val own = prBySession[sid]
                 val n = if (cmd.prNumber > 0) cmd.prNumber else own?.takeIf { it.first.equals(repo, true) }?.second ?: 0
                 if (repo.isBlank() || n <= 0) {
@@ -180,7 +181,8 @@ internal fun ChatViewModel.advanceChatQueueAfterTerminal(
         )
         return null
     }
-    if (settings.autoMergeOnGreenCi && !mergedVerified) {
+    // An answer has nothing to merge.
+    if (settings.autoMergeOnGreenCi && !mergedVerified && terminal?.isAnswer != true) {
         pauseChatQueue("Otomatik merge doğrulanmadı (CI kırmızı veya merge başarısız); kuyruk duraklatıldı.")
         return null
     }
@@ -192,22 +194,49 @@ internal fun ChatViewModel.advanceChatQueueAfterTerminal(
 internal fun ChatViewModel.shouldPublishReleaseOnQueueEnd(mergedVerified: Boolean): Boolean =
     settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty() && !chatQueuePaused && mergedVerified
 
+/** A message that says nothing but "merge the pull request". A task that only mentions merging must never be taken for it. */
+private class MergeWords(
+    /** 0 when none is named. */
+    val number: Int,
+    val alsoMeansCode: Boolean,
+) {
+    companion object {
+        private val MERGE = setOf("merge", "mergele", "mergeleyelim", "mergeleyebilirsin")
+        private val JOIN = setOf("birleştir", "birleştirin", "birleştirelim", "birleştirebilirsin", "birleştirebiliriz")
+        private val AROUND =
+            setOf("tamam", "tamamdır", "olur", "evet", "peki", "hadi", "güzel", "süper", "harika", "şimdi", "artık", "lütfen", "o", "zaman") +
+                setOf("et", "edelim", "edebilirsin", "bunu", "onu", "pr", "prı", "pri", "pull", "request", "requesti", "maine", "ana", "dala") +
+                setOf("ok", "okay", "yes", "please", "now", "go", "ahead", "and", "it", "this", "that", "the")
+        private val NUMBER = Regex("""#?(\d{1,7})\p{L}{0,3}""")
+
+        fun read(lower: String): MergeWords? {
+            var number = 0
+            var merge = false
+            var join = false
+            for (word in lower.replace(Regex("['’]"), "").split(Regex("""[^\p{L}\p{N}#]+""")).filter { it.isNotEmpty() }) {
+                val named = NUMBER.matchEntire(word)
+                when {
+                    named != null && number == 0 -> number = named.groupValues[1].toInt()
+                    word in MERGE -> merge = true
+                    word in JOIN -> join = true
+                    word !in AROUND -> return null
+                }
+            }
+            return if (merge || join) MergeWords(number, alsoMeansCode = !merge) else null
+        }
+    }
+}
+
 internal fun ChatViewModel.parseDirectChatCommand(text: String): ChatDirectCommand? {
     val clean = text.trim()
     if (clean.isBlank() || clean.contains('\n') || clean.length > 60) return null
-    val lower = clean.lowercase()
-    // Narrow anchored patterns only: a coding prompt that merely mentions
-    // "merge et" mid-sentence must never be hijacked as a direct command.
-    val mergeMatch =
-        Regex("""^(?:pr\s*)?#?(\d+)(?:'?(?:u|ü|i|ı|a|e))?\s+(?:merge\s+et|mergele|merge)$""")
-            .matchEntire(lower)
-    if (mergeMatch != null) {
-        val n = mergeMatch.groupValues[1].toIntOrNull() ?: 0
-        return ChatDirectCommand.Merge(n.coerceAtLeast(0))
-    }
-    if (lower == "merge et" || lower == "mergele" || lower == "merge") {
+    val lower = clean.replace('İ', 'i').lowercase()
+    val merge = MergeWords.read(lower)
+    if (merge != null) {
+        // "birleştir" can also mean the code, so it only counts under a card that offers to merge.
+        val meant = !merge.alsoMeansCode || (!running && lastDelivery(merge.number)?.isOpen == true)
         // 0 = "this session's PR", resolved (and confirmed) in confirmThen.
-        return ChatDirectCommand.Merge(0)
+        return if (meant) ChatDirectCommand.Merge(merge.number) else null
     }
     val releaseMatch =
         Regex("""^release\s+(?:yayınla|yayinla|publish)(?:\s+(\S+))?$""").matchEntire(lower)

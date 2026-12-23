@@ -1,9 +1,12 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.UserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -24,6 +27,9 @@ class VpsJobRegistry(
     private val onLifecycleChanged: ((Job) -> Unit)? = null,
     private val serverSecrets: List<String> = emptyList(),
 ) {
+    /** What the workers looked at. Null without a [store], since nobody could ask for it later. */
+    internal val pictures: JobPictures? = store?.let { JobPictures(File(it.storageDir, "pictures")) }
+
     companion object {
         const val MAX_TERMINAL_JOBS = 50
         internal const val PAUSE_TIMEOUT_NANOS = 30L * 60 * 1_000_000_000
@@ -89,8 +95,11 @@ class VpsJobRegistry(
         internal var pauseStartedNanos = 0L
         internal var scheduler: VpsJobScheduler? = null
 
+        /** What the model is writing right now. */
+        val live = LiveReply(monitor, { VpsOutputRedactor.text(it, secrets()) })
+
         /** Messages the user sent while the job runs; the worker reads them at the start of its next turn. */
-        val inbox = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val inbox = java.util.concurrent.ConcurrentLinkedQueue<UserMessage>()
 
         @Volatile
         var coroutine: kotlinx.coroutines.Job? = null
@@ -233,6 +242,9 @@ class VpsJobRegistry(
             System.err.println("[vps-job-lifecycle] dinleyici atlandı: ${it.javaClass.simpleName}")
         }
     }
+
+    /** True when the stored record says that the job ended by itself, not by a restart. */
+    internal fun hasEnded(jobId: String): Boolean = store?.get(jobId)?.let { it.terminal && it.status != "interrupted" } == true
 
     /** Summary of [job] with the same values `GET /v2/jobs` shows for it. */
     internal fun summaryOf(job: Job): JobSummary = toSummary(job)
@@ -600,6 +612,9 @@ class VpsJobRegistry(
         var becameTerminal = false
         synchronized(job.monitor) {
             if (job.terminal) return
+            // What the user wrote too late for this job goes back to the client, which sends it as the next message.
+            val unread = generateSequence { job.inbox.poll() }.toList()
+            if (unread.isNotEmpty()) payload.put("unreadMessages", JSONArray(unread.map { it.text }))
             job.status = when (type) {
                 "completed", "done" -> "completed"
                 "cancelled", "canceled" -> "cancelled"
@@ -726,14 +741,23 @@ class VpsJobContext(
     val jobId: String get() = job.id
     val spec: VpsJobSpec get() = job.spec
     val isCancelled: Boolean get() = job.cancelled.get()
+    internal val live: LiveReply get() = job.live
 
     fun emit(type: String, payload: JSONObject = JSONObject()) {
         job.emit(type, payload)
     }
 
+    /** Keeps what the worker looked at, so that the chat can show it. Returns the number to ask for it. */
+    internal fun keepPicture(picture: Picture): Int? =
+        runCatching { registry.pictures?.keep(jobId, picture) }
+            .onFailure { System.err.println("[vps-job-pictures] not kept: ${it.javaClass.simpleName}") }
+            .getOrNull()
+
+    internal val hasUserMessages: Boolean get() = job.inbox.isNotEmpty()
+
     /** Takes the user's messages that arrived since the last call (oldest first). */
-    fun drainUserMessages(): List<String> {
-        val out = ArrayList<String>()
+    fun drainUserMessages(): List<UserMessage> {
+        val out = ArrayList<UserMessage>()
         while (true) out += job.inbox.poll() ?: break
         return out
     }
@@ -741,6 +765,15 @@ class VpsJobContext(
     fun complete(type: String, payload: JSONObject = JSONObject()) {
         registry.finish(job, type, payload)
     }
+
+    /** A chat message starts without a slot of the server, because talk needs none. Before it changes or builds something it takes one, and may have to wait. */
+    internal suspend fun takeSlot() {
+        if (takeFreeSlot()) return
+        job.scheduler?.takeSlot(jobId)
+        registry.reacquiredSlot(job)
+    }
+
+    internal fun takeFreeSlot(): Boolean = job.scheduler?.takeFreeSlot(jobId) ?: true
 
     /** Her tur başında çağrılır: iptalde fırlatır, pause'da bekler. */
     suspend fun checkpoint() {

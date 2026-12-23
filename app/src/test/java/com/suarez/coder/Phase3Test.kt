@@ -5,6 +5,7 @@ import com.suarez.coder.cost.LedgerEntry
 import com.suarez.coder.data.ProfileJson
 import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.SessionStore
+import com.suarez.coder.execution.ChatMark
 import com.suarez.coder.llm.ChatMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,6 +97,29 @@ class SessionStoreTest {
         assertFalse(img.exists())
         assertFalse(File(dir, "a.json").exists())
         assertTrue(store.load("a").isEmpty())
+    }
+
+    @Test fun aPictureGoesWithTheLastChatThatShowsIt() {
+        val root = tmp.newFolder("files")
+        val store = SessionStore(File(root, "chats"))
+        fun picture(name: String) = File(root, name).apply { parentFile!!.mkdirs(); writeText("x") }
+        val shot = picture("images/shot.jpg")
+        val typed = picture("images/typed.jpg")
+        val sight = SessionStore.sightFile(root, "job-1/2").apply { parentFile!!.mkdirs(); writeText("x") }
+        val seen = ChatMessage.Notice("Sayfa", step = com.suarez.coder.llm.WorkStep(1, "view_page", "index.html", picture = "job-1/2"))
+        val said = chat("ekran", shot.path) + seen
+        store.save("a", said, "me/app", 0.0)
+        store.save("b", ChatMark.splitOff(said + ChatMessage.User("devam"), said.size, "a") + ChatMessage.User("başka"), "me/app", 0.0)
+        assertEquals(listOf("↳ başka", "ekran"), store.list().map { it.title })
+
+        store.deletePicture(shot.path)
+        store.deletePicture(typed.path)
+        assertTrue("a chat shows it", shot.exists())
+        assertFalse(typed.exists())
+        store.delete("a")
+        assertTrue("the other chat shows it too", shot.exists() && sight.exists())
+        store.delete("b")
+        assertFalse(shot.exists() || sight.exists())
     }
 
     @Test fun legacyChatIsMigratedOnce() {

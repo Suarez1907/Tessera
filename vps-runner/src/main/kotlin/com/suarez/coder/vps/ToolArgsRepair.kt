@@ -89,7 +89,7 @@ object ToolArgsRepair {
             "Resend the call with a single strict JSON object (double-quoted keys, \\n-escaped newlines, no code fences)."
 
     /** Shown when the arguments end inside an open string or block: the output was cut off, not mis-quoted. */
-    private const val SPLIT_HINT =
+    internal const val SPLIT_HINT =
         "Tool arguments were cut off mid-string or mid-block, so the tool was NOT run. " +
             "Split the change into smaller patch_file calls, each with a short, complete old_text/new_text pair, " +
             "and do not resend one large content value."

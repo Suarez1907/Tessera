@@ -23,8 +23,12 @@ import com.suarez.coder.vps.chat.OpenAiCompatChatLlmClient
 import com.suarez.coder.vps.chat.VpsJobChatMirror
 import com.suarez.coder.vps.chat.VpsJobLifecycle
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
+import com.suarez.coder.vps.core.PictureFile
 import com.suarez.coder.vps.evolution.JobLessonLog
+import com.suarez.coder.vps.llm.Picture
+import com.suarez.coder.vps.llm.UserMessage
 import com.suarez.coder.vps.resume.JobResumeService
+import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.web.VpsChatWebTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +58,7 @@ import java.util.concurrent.Executors
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
+ *  - `GET  /v2/jobs/{id}/pictures/{n}`    → what the worker looked at in the step whose `tool_result` has `picture: n`
  */
 /**
  * Bearer token scopes. A token grants its scope and every scope below it: ADMIN > JOBS > READ.
@@ -233,6 +238,11 @@ class VpsHttpServer(
             runCatching { checkpointStore.recoverInterrupted() }
                 .onFailure { System.err.println("[job-checkpoint] recovery skipped: ${it.javaClass.simpleName}") }
                 .getOrDefault(emptyList())
+        // An ended job leaves the pending list last, so a restart at that moment still finds it there.
+        pendingJobStore.snapshot().map { it.jobId }.filter(registry::hasEnded).forEach {
+            pendingJobStore.remove(it)
+            resumableRequests.remove(it)
+        }
         val jobsToInterrupt = LinkedHashMap<String, VpsPendingJobStore.Entry>()
         pendingJobStore.snapshot().filterNot { it.status == "interrupted" }.forEach { jobsToInterrupt[it.jobId] = it }
         recoveredCheckpoints.forEach { checkpoint ->
@@ -327,6 +337,11 @@ class VpsHttpServer(
 
             path == "/v2/jobs" && exchange.requestMethod == "POST" -> {
                 createJob(exchange)
+            }
+
+            // A path of its own, so that a runner that does not know it starts no work.
+            path == "/v2/jobs/go-back" && exchange.requestMethod == "POST" -> {
+                createJob(exchange, goesBackOnly = true)
             }
 
             path == "/v2/chat/sessions" && exchange.requestMethod == "POST" -> {
@@ -438,6 +453,7 @@ class VpsHttpServer(
                 val events = EVENTS_PATH.matchEntire(path)
                 val control = CONTROL_PATH.matchEntire(path)
                 val message = MESSAGES_PATH.matchEntire(path)
+                val picture = PICTURE_PATH.matchEntire(path)
                 val report = REPORT_PATH.matchEntire(path)
                 val resume = RESUME_PATH.matchEntire(path)
                 val detail = DETAIL_PATH.matchEntire(path)
@@ -462,6 +478,10 @@ class VpsHttpServer(
 
                     events != null && exchange.requestMethod == "GET" -> {
                         streamEvents(exchange, decode(events.groupValues[1]))
+                    }
+
+                    picture != null && exchange.requestMethod == "GET" -> {
+                        sendPicture(exchange, decode(picture.groupValues[1]), picture.groupValues[2].toInt())
                     }
 
                     control != null && exchange.requestMethod == "POST" -> {
@@ -939,8 +959,13 @@ class VpsHttpServer(
         return ResumeOutcome.Started(newJobId, spec.newBranch, checkpoint?.headSha.orEmpty())
     }
 
-    private fun createJob(exchange: HttpExchange) {
+    /** Starts the job of a request. With [goesBackOnly] it takes a chat back to an earlier point and asks no model. */
+    private fun createJob(
+        exchange: HttpExchange,
+        goesBackOnly: Boolean = false,
+    ) {
         val obj = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
+        if (goesBackOnly) obj.optJSONObject("conversation")?.put("goesBackOnly", true)
         val jobId =
             "job-" +
                 UUID
@@ -949,9 +974,9 @@ class VpsHttpServer(
                     .replace("-", "")
                     .take(12)
         val spec = VpsJobSpec.fromJson(obj, jobId, envProvider)
-        if (spec.repo.isBlank()) {
+        if (spec.repo.isBlank() || goesBackOnly && spec.conversation == null) {
             spec.wipeSecrets()
-            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "repo alanı zorunlu"))
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", if (spec.repo.isBlank()) "repo alanı zorunlu" else "conversation alanı zorunlu"))
             return
         }
         // Same rules as the tool routes: a job's repo and branches are validated before anything touches git.
@@ -988,7 +1013,7 @@ class VpsHttpServer(
                     .put("ok", false)
                     .put("jobId", existingActiveId)
                     .put("branch", spec.newBranch)
-                    .put("error", "Aynı repo ve dal için aktif bir iş zaten çalışıyor ($existingActiveId)"),
+                    .put("error", "Aynı repo ve dal ya da aynı sohbet için aktif bir iş zaten çalışıyor ($existingActiveId)"),
             )
             return
         }
@@ -1003,7 +1028,7 @@ class VpsHttpServer(
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
     }
 
-    /** Registers a job unless one for the same repo and branch is still active. Returns (job, null) or (null, activeId). */
+    /** Registers a job unless one for the same repo and branch, or of the same chat, is still active. Returns (job, null) or (null, activeId). */
     private fun admitJob(
         spec: VpsJobSpec,
         jobId: String,
@@ -1011,9 +1036,10 @@ class VpsHttpServer(
         synchronized(jobCreationLock) {
             val duplicate =
                 registry.jobs.values.firstOrNull { existing ->
+                    val sameChat = spec.conversation != null && existing.spec.conversation?.id == spec.conversation.id
                     !existing.terminal &&
                         existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
-                        existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
+                        (sameChat || existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true))
                 }
             if (duplicate != null) null to duplicate.id else registry.create(spec, jobId) to null
         }
@@ -1163,6 +1189,7 @@ class VpsHttpServer(
         job.coroutine =
             jobScheduler.submit(
                 id = jobId,
+                needsSlot = spec.conversation == null,
                 onQueued = { pos ->
                     job.status = "queued"
                     job.emit(
@@ -1399,6 +1426,7 @@ class VpsHttpServer(
                 baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
                 apiKey = b.optString("apiKey"),
                 locked = b.optBoolean("locked", false),
+                effort = LlmRequestParams.chosenEffort(b.optString("effort")),
             )
         }
         return when (raw) {
@@ -1755,6 +1783,8 @@ class VpsHttpServer(
             return
         }
         var lastId = lastIdHeader
+        // The reply as it is being written is for clients that ask for it; older ones show every event they do not know.
+        val seen = if (exchange.requestHeaders.getFirst(LIVE_HEADER) == "1") LiveReply.Seen() else null
         exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
         exchange.responseHeaders.add("Cache-Control", "no-cache")
         exchange.responseHeaders.add("Connection", "keep-alive")
@@ -1764,16 +1794,19 @@ class VpsHttpServer(
         try {
             while (true) {
                 val batch: List<VpsJobRegistry.StoredEvent>
+                val live: JSONObject?
                 synchronized(job.monitor) {
                     // Tek bekleme: keepalive periyodunda uyanıp boş tura düşer (yorum satırı gönderilir).
-                    if (job.events.none { it.id > lastId } && !job.terminal) {
+                    if (job.events.none { it.id > lastId } && !job.terminal && seen?.let(job.live::hasNewsFor) != true) {
                         job.monitor.wait(keepAliveMs)
                     }
                     batch = job.events.filter { it.id > lastId }
+                    live = seen?.let(job.live::newsFor)
                 }
                 if (batch.isEmpty()) {
                     if (job.terminal) break
-                    out.write(": keepalive\n\n")
+                    // Without an id: a client that comes back asks for the events after the last real one.
+                    out.write(if (live == null) ": keepalive\n\n" else "event: live\ndata: $live\n\n")
                     out.flush()
                     continue
                 }
@@ -1781,6 +1814,7 @@ class VpsHttpServer(
                     out.write("id: ${evt.id}\nevent: ${evt.type}\ndata: ${evt.data}\n\n")
                     lastId = evt.id
                 }
+                if (batch.none { it.terminal } && live != null) out.write("event: live\ndata: $live\n\n")
                 out.flush()
                 if (batch.any { it.terminal }) break
             }
@@ -1830,9 +1864,9 @@ class VpsHttpServer(
     }
 
     /**
-     * A message for a running job (`POST /v2/jobs/{id}/messages {"text": ...}`): the worker reads it at its next
-     * turn, so the user can steer the work ("şunu da ekle", "dur, yanlış dosya") without starting a new job that
-     * knows nothing of the current one. 409 once the job is finished: the app then starts a new job.
+     * A message for a running job (`POST /v2/jobs/{id}/messages {"text": ..., "images": [{"mime", "data"}]}`): the worker
+     * reads it at its next turn, so the user can steer the work ("şunu da ekle", "dur, yanlış dosya") without starting a
+     * new job that knows nothing of the current one. 409 once the job is finished: the app then starts a new job.
      */
     private fun postUserMessage(
         exchange: HttpExchange,
@@ -1843,16 +1877,23 @@ class VpsHttpServer(
             sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı"))
             return
         }
-        val text = (readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return).optString("text").trim()
+        val body = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
+        val text = body.optString("text").trim()
         if (text.isEmpty()) {
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Boş mesaj"))
             return
         }
-        if (job.terminal || job.spec.readOnly) {
+        if (text.length > MAX_USER_MESSAGE_CHARS) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "Mesaj çok uzun (en çok $MAX_USER_MESSAGE_CHARS karakter)"))
+            return
+        }
+        // Under the job's lock, because an ending job hands back what it did not read.
+        val message = UserMessage(text, Picture.listFrom(body.optJSONArray("images")))
+        val taken = synchronized(job.monitor) { !job.terminal && !job.spec.readOnly && job.inbox.add(message) }
+        if (!taken) {
             sendJson(exchange, 409, JSONObject().put("ok", false).put("status", job.status).put("error", "İş artık mesaj almıyor"))
             return
         }
-        job.inbox.add(text.take(MAX_USER_MESSAGE_CHARS))
         job.emit("user_message", JSONObject().put("message", "Mesaj çalışan işe iletildi; bir sonraki turda okunacak."))
         sendJson(exchange, 200, JSONObject().put("ok", true).put("status", job.status))
     }
@@ -2145,6 +2186,22 @@ class VpsHttpServer(
         exchange.responseBody.use { it.write(bytes) }
     }
 
+    private fun sendPicture(
+        exchange: HttpExchange,
+        jobId: String,
+        number: Int,
+    ) {
+        val bytes = registry.pictures?.read(jobId, number)
+        if (bytes == null) {
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Görsel bulunamadı"))
+            return
+        }
+        exchange.responseHeaders.add("Content-Type", PictureFile.typeOf(bytes) ?: "application/octet-stream")
+        exchange.responseHeaders.add("X-Content-Type-Options", "nosniff")
+        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
     private fun decode(raw: String): String = URLDecoder.decode(raw, "UTF-8")
 
     private fun isMain(branch: String): Boolean {
@@ -2166,7 +2223,9 @@ class VpsHttpServer(
         /** Shortest accepted SANDBOX_TOKEN (32 random bytes hex-encode to 64 characters). */
         const val MIN_TOKEN_CHARS = 32
         const val MAX_HTTP_THREADS = 96
-        const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
+
+        /** Room for ten pictures of the size the phone makes them. */
+        const val MAX_JOB_BODY_BYTES = 12 * 1024 * 1024
         private const val RESTART_INTERRUPTION_REASON = "runner restarted; resubmit the job"
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
         /**
@@ -2179,14 +2238,14 @@ class VpsHttpServer(
             if (method == "GET") {
                 if (path in READ_GET_PATHS) return TokenScope.READ
                 if (DETAIL_PATH.matches(path) || EVENTS_PATH.matches(path) || REPORT_PATH.matches(path) ||
-                    ROOM_MESSAGES_PATH.matches(path)
+                    PICTURE_PATH.matches(path) || ROOM_MESSAGES_PATH.matches(path)
                 ) {
                     return TokenScope.READ
                 }
                 return TokenScope.ADMIN
             }
             if (method == "POST") {
-                if (path == "/v2/jobs") return TokenScope.JOBS
+                if (path == "/v2/jobs" || path == "/v2/jobs/go-back") return TokenScope.JOBS
                 if (CONTROL_PATH.matches(path) || MESSAGES_PATH.matches(path) || RESUME_PATH.matches(path)) return TokenScope.JOBS
             }
             return TokenScope.ADMIN
@@ -2204,7 +2263,10 @@ class VpsHttpServer(
             )
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
+        /** Asks the event stream for `live` events, which carry what the model is writing right now. */
+        private const val LIVE_HEADER = "X-Tessera-Live"
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
+        private val PICTURE_PATH = Regex("^/v2/jobs/([^/]+)/pictures/(\\d{1,3})$")
         private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
         private val RESUME_PATH = Regex("^/v2/jobs/([^/]+)/resume$")
         private val DETAIL_PATH = Regex("^/v2/jobs/([^/]+)$")
@@ -2215,6 +2277,8 @@ class VpsHttpServer(
         const val MAX_CHAT_TEXT_CHARS = 16_000
         const val MAX_CLIENT_MESSAGE_ID_CHARS = 128
         const val MAX_MODEL_PROFILE_CHARS = 64
-        const val MAX_USER_MESSAGE_CHARS = 8_000
+
+        /** Three documents of the size the phone attaches, and what the user says about them. */
+        const val MAX_USER_MESSAGE_CHARS = 200_000
     }
 }

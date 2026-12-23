@@ -110,6 +110,13 @@ class WorktreeShellAllowlistTest {
         blocked.forEach { command -> assertEquals(command, 126, tools.runShell(command).exitCode) }
         assertEquals(0, calls.get())
         assertNotNull(VpsLocalTools.shellBlockReason("git config --global user.name attacker"))
+        // Seen in a job: `pkill -f gradle` also ends the builds of every other job on the machine.
+        for (command in listOf("pkill -f gradle; sleep 2; ./gradlew test", "cd app && killall java", "./gradlew --stop", "/usr/bin/pkill java")) {
+            assertNotNull(command, VpsLocalTools.shellBlockReason(command))
+        }
+        for (command in listOf("kill 4711", "rg -n pkill scripts", "echo killall", "./gradlew test --tests '*StopTest'")) {
+            assertNull(command, VpsLocalTools.shellBlockReason(command))
+        }
         assertNull(VpsLocalTools.shellBlockReason("git config --local user.name Tessera"))
     }
 }

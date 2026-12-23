@@ -204,6 +204,7 @@ object HistoryPruner {
             text = stripCodeBlocks(m.text),
             toolCalls = m.toolCalls.map { compactCall(it) },
             reasoning = null,
+            claudeBlocks = null,
         )
         is ChatMessage.ContextBlock -> m.copy(text = "[Bu istek için eklenen bağlam dosyaları: ${m.label}]")
         // Old screenshots are not re-sent after a checkpoint; a note keeps the conversation readable.

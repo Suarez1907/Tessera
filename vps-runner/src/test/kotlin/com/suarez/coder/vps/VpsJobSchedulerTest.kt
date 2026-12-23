@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,6 +69,58 @@ class VpsJobSchedulerTest {
 
         assertTrue(awaitUntil { started.size == 4 })
         assertTrue(awaitUntil { scheduler.activeCount() == 0 })
+    }
+
+    @Test
+    fun aChatMessageStartsAtOnceAndWaitsOnlyBeforeItWorks() {
+        val scheduler = VpsJobScheduler(maxConcurrent = 1, scope = scope)
+        val steps = CopyOnWriteArrayList<String>()
+        val build = CompletableDeferred<Unit>()
+        val talk = CompletableDeferred<Unit>()
+        scheduler.submit("build") { build.await() }
+        assertTrue(awaitUntil { scheduler.isRunning("build") })
+
+        scheduler.submit("talk", needsSlot = false) { talk.await() }
+        val waits = CopyOnWriteArrayList<Int>()
+        scheduler.submit("work", onPositionChanged = { waits += it }, needsSlot = false) {
+            steps += "reads"
+            steps += "free slot: ${scheduler.takeFreeSlot("work")}"
+            scheduler.takeSlot("work")
+            steps += "changes"
+        }
+
+        assertTrue(awaitUntil { steps.size == 2 && scheduler.isQueued("work") })
+        assertEquals(listOf("reads", "free slot: false"), steps.toList())
+        assertEquals("talk takes no room from the others", 1, scheduler.activeCount())
+        build.complete(Unit)
+        assertTrue(awaitUntil { steps.size == 3 })
+        assertEquals(listOf(1), waits.toList())
+        assertTrue(awaitUntil { scheduler.activeCount() == 0 })
+
+        assertTrue("a job that only talked can take a free slot", scheduler.takeFreeSlot("talk"))
+        assertEquals(1, scheduler.activeCount())
+        talk.complete(Unit)
+        assertTrue(awaitUntil { scheduler.activeCount() == 0 })
+        assertFalse("a finished job gets none", scheduler.takeFreeSlot("talk"))
+    }
+
+    @Test
+    fun aChatMessageCanBeStoppedWhileItWaits() {
+        val scheduler = VpsJobScheduler(maxConcurrent = 1, scope = scope)
+        val build = CompletableDeferred<Unit>()
+        scheduler.submit("build") { build.await() }
+        val worked = AtomicInteger()
+        scheduler.submit("work", needsSlot = false) {
+            scheduler.takeSlot("work")
+            worked.incrementAndGet()
+        }
+        assertTrue(awaitUntil { scheduler.isQueued("work") })
+        assertTrue(scheduler.cancel("work"))
+        build.complete(Unit)
+        assertTrue(awaitUntil { scheduler.activeCount() == 0 && !scheduler.isQueued("work") })
+        Thread.sleep(50)
+        assertEquals(0, worked.get())
+        assertEquals(0, scheduler.activeCount())
     }
 
     @Test

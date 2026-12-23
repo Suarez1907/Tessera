@@ -3,6 +3,8 @@ package com.suarez.coder.vps
 import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
 import com.suarez.coder.prompt.RtkOutputCompressor
+import com.suarez.coder.security.SecretDetector
+import com.suarez.coder.vps.conversation.PullRequestState
 import com.suarez.coder.vps.edit.TolerantBlockMatcher
 import com.suarez.coder.vps.sandbox.OsSandboxConfig
 import com.suarez.coder.vps.sandbox.OsWorktreeSandbox
@@ -11,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -104,6 +107,8 @@ class VpsLocalTools(
         val conflictingFiles: List<String> = emptyList(),
         val summary: String = "",
         val codeFilesChanged: Boolean = false,
+        /** True when the base branch was merged and no commit was rewritten. After a conflict that merge is under way, with the conflicts in the files. */
+        val merged: Boolean = false,
     ) {
         enum class Kind { UP_TO_DATE, CLEAN, CONFLICT, ERROR }
     }
@@ -137,6 +142,17 @@ class VpsLocalTools(
 
     /** `git diff --stat` captured by the latest commit attempt. */
     var lastDiffStat: String = ""
+        private set
+
+    /** What a delivered change did to one file. A binary file counts no lines. */
+    data class FileCount(
+        val path: String,
+        val added: Int,
+        val removed: Int,
+    )
+
+    /** The files behind [lastDiffStat], for clients that list them. */
+    var lastChange: List<FileCount> = emptyList()
         private set
 
     /** `git rev-parse HEAD` after a successful push. Blank when the push did not happen. */
@@ -193,6 +209,40 @@ class VpsLocalTools(
     @Volatile
     var shellEnvironment: Map<String, String> = emptyMap()
 
+    /**
+     * True while the agent of an evaluation job works. Its answer is a commit of a public repository, and models do download
+     * it from there. Programs that a command starts (git, curl, pip, ...) then get a proxy that does not exist, except for
+     * package registries. Gradle does not read these variables, so builds still find their dependencies.
+     */
+    @Volatile
+    var networkClosed: Boolean = false
+
+    private fun commandEnvironment(): Map<String, String> =
+        shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + toolchains()
+
+    private fun toolchains(): Map<String, String> =
+        Toolchains.environment(shellEnvironment["PATH"] ?: envProvider("PATH") ?: System.getenv("PATH") ?: "/usr/bin:/bin", env = envProvider)
+
+    /** True when a shell command of this job finds the program [name]. */
+    internal fun hasTool(name: String): Boolean = toolchains().getValue("PATH").split(File.pathSeparatorChar).any { File(it, name).canExecute() }
+
+    /** The build folder of a Rust workspace, handed on from job to job. */
+    @Volatile
+    internal var cargoBuild: com.suarez.coder.vps.rust.KeptCargoBuild? = null
+
+    /** Fetches the imports of a Godot project that an earlier job kept. */
+    @Volatile
+    internal var godotImports: Lazy<Unit>? = null
+
+    /** What the first run of a build tool in a new worktree can take over from an earlier job. */
+    private fun prepareFor(command: String) {
+        if (CARGO_CALL.containsMatchIn(command)) cargoBuild?.take()
+        if (GODOT_CALL.containsMatchIn(command)) godotImports?.value
+    }
+
+    /** Says why a command could not connect, so that the model does not look for the cause. */
+    private fun networkNote(output: String): String = if (networkClosed && NO_CONNECTION.containsMatchIn(output)) "\n$NO_NETWORK_NOTE" else ""
+
     /** Optional CodeGraph index for this worktree. Inert unless [com.suarez.coder.vps.codegraph.CodeGraphCli.startIndexInBackground] runs. */
     val codeGraph: com.suarez.coder.vps.codegraph.CodeGraphCli by lazy {
         com.suarez.coder.vps.codegraph.CodeGraphCli.create(root, envProvider)
@@ -200,11 +250,14 @@ class VpsLocalTools(
 
     /**
      * `TMPDIR`, `TEMP` and `TMP` for `run_shell`: the worktree's `.tessera/tmp` directory, created on first use.
-     * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks.
+     * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks. `git status` does not show
+     * the directory, nor what the command's own tools leave behind: a worker that saw such files spent turns on deleting them,
+     * and those that the last check left behind were delivered.
      */
     private fun shellTmpEnvironment(): Map<String, String> {
         val dir = File(root.canonicalFile, SHELL_TMP_RELATIVE_DIR)
         dir.mkdirs()
+        GitExclude.add(root, listOf("/$SHELL_TMP_RELATIVE_DIR/") + GitExclude.GENERATED)
         val path = dir.path
         return mapOf("TMPDIR" to path, "TEMP" to path, "TMP" to path)
     }
@@ -323,12 +376,16 @@ class VpsLocalTools(
             } else {
                 fetchMirrorKeepingLiveBranches(mirror, url, effectiveToken, gitEnvironment, mustUpdate = setOf(baseBranch, targetBranch))
             }
+            // The worker may commit too, a merge for instance, and git refuses that on a machine that names no user.
+            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "config", "user.name", COMMITTER_NAME), mirror)
+            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "config", "user.email", COMMITTER_EMAIL), mirror)
             val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
             checked(
                 listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, startRef),
                 mirror,
                 "git worktree add",
             )
+            seenOnGitHub = if (startRef == FETCH_HEAD) shaOf("HEAD") else ""
         }
     }
 
@@ -837,7 +894,7 @@ class VpsLocalTools(
             runCatching {
                 commandRunner.run(listOf("git", "-C", mirror.absolutePath, "fetch", url, targetBranch), mirror, environment)
             }.getOrNull()
-        return if (fetch != null && fetch.exitCode == 0) "FETCH_HEAD" else baseBranch
+        return if (fetch != null && fetch.exitCode == 0) FETCH_HEAD else baseBranch
     }
 
     // ---------------------------------------------------------------- araçlar
@@ -1107,14 +1164,15 @@ class VpsLocalTools(
     internal var gradlePrewarm: GradlePrewarm? = null
 
     /**
-     * E10: starts the best-effort prewarm compile. Skipped when the repo has no `gradlew`. Never throws.
+     * E10: starts the best-effort prewarm compile of [tasks]. Skipped when the repo has no `gradlew`. Never throws.
      * Returns true when a prewarm was started.
      */
-    fun startGradlePrewarm(): Boolean =
+    fun startGradlePrewarm(tasks: String = PREWARM_GRADLE_TASKS): Boolean =
         runCatching {
+            if (tasks.isBlank()) return@runCatching false
             val buildRoot = BuildRootDetector.gradleRoot(root) ?: return@runCatching false
             if (!File(buildRoot, "gradlew").isFile) return@runCatching false
-            val cmd = buildGradleCommand(PREWARM_GRADLE_TASKS, GradleCacheConfig.buildArgs(enableConfigurationCache = null))
+            val cmd = buildGradleCommand(tasks, GradleCacheConfig.buildArgs(enableConfigurationCache = null))
             gradlePrewarm = GradlePrewarm(cmd, buildRoot)
             true
         }.getOrDefault(false)
@@ -1224,6 +1282,7 @@ class VpsLocalTools(
         val cmd = stripped.ifBlank { original }
         // E10: a `./gradlew` typed into run_shell must not overlap the prewarm compile either.
         if (cmd.contains("gradlew")) gradlePrewarm?.awaitFinished()
+        prepareFor(cmd)
         val timeout = (timeoutSec ?: effectiveShellTimeoutSec(cmd)).coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
         lastShellChangedWorkspace = false
         val cwdNote = if (cmd != original) "note: leading /testbed path removed; actual repo cwd is ${root.canonicalFile.path}\n" else ""
@@ -1247,7 +1306,7 @@ class VpsLocalTools(
         // Temp files go to the worktree, because `/tmp` is outside it and the path guard rejects it. Added last, so no
         // extra environment entry can point the temp variables elsewhere.
         val fingerprintBefore = workspaceFingerprint()
-        val raw = shellRunner.run(cmd, root, timeout, shellEnvironment + shellTmpEnvironment())
+        val raw = shellRunner.run(cmd, root, timeout, commandEnvironment())
         lastShellChangedWorkspace = fingerprintBefore != workspaceFingerprint()
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
@@ -1263,7 +1322,7 @@ class VpsLocalTools(
         rtkShellCalls.incrementAndGet()
         val capped = capCombinedOutput(compressed.output)
         val hint = if (raw.exitCode == 126) shellExit126Hint(root.canonicalFile.path) else ""
-        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped")
+        return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped${networkNote(raw.output)}")
     }
 
     /**
@@ -1275,9 +1334,12 @@ class VpsLocalTools(
         timeoutSec: Int = 300,
     ): CommandResult {
         val timeout = timeoutSec.coerceIn(5, 900)
-        val raw = shellRunner.run(command, root, timeout, shellEnvironment + shellTmpEnvironment())
+        // Two Gradle builds at once would compile everything twice.
+        if (GRADLE_CALL.containsMatchIn(command)) gradlePrewarm?.awaitFinished()
+        prepareFor(command)
+        val raw = shellRunner.run(command, root, timeout, commandEnvironment())
         val redacted = redactShellOutput(raw.output, configuredSecrets())
-        return CommandResult(raw.exitCode, redacted)
+        return CommandResult(raw.exitCode, redacted + networkNote(raw.output))
     }
 
     /** True when the last `run_shell` call changed the worktree (git status / file stat fingerprint differs). */
@@ -1430,6 +1492,9 @@ class VpsLocalTools(
         return "exit=${raw.exitCode} duration_ms=$elapsedMs action=$act\n$body"
     }
 
+    /** True when [verifyWebUi] has something to open pages with. */
+    val hasBrowser: Boolean get() = toolLookup("playwright")
+
     /**
      * Headless Chromium (Playwright) ile worktree içindeki bir HTML dosyasını veya
      * `http://127.0.0.1` / `http://localhost` adresini açar.
@@ -1442,6 +1507,9 @@ class VpsLocalTools(
         waitMs: Int = 1_500,
         captureOcr: Boolean = false,
         toolLookup: (String) -> Boolean = this.toolLookup,
+        width: Int = 1_280,
+        /** Gets the picture of the page, a PNG. */
+        onShot: ((ByteArray) -> Unit)? = null,
     ): String {
         val normalized = normalizedVerifyTarget(target, waitMs)
         if (!toolLookup("playwright")) return PLAYWRIGHT_ABSENT_MESSAGE
@@ -1458,7 +1526,8 @@ class VpsLocalTools(
                             script.absolutePath,
                             normalized,
                             waitMs.toString(),
-                            if (captureOcr) shot.absolutePath else "",
+                            if (captureOcr || onShot != null) shot.absolutePath else "",
+                            width.toString(),
                         ),
                         root,
                     )
@@ -1484,6 +1553,7 @@ class VpsLocalTools(
             val report =
                 extractJsonObject(output)
                     ?: return "verify_web_ui UNAVAILABLE: Playwright çıktısı okunamadı."
+            if (onShot != null && shot.isFile) onShot(shot.readBytes())
             val ocr = captureOcrText(captureOcr, shot, toolLookup)
             return formatVerifyReport(target.trim(), waitMs, captureOcr, report, ocr)
         } finally {
@@ -1732,13 +1802,17 @@ class VpsLocalTools(
         val file = resolve(trimmed)
         require(file.isFile) { "verify_web_ui: HTML dosyası bulunamadı: $trimmed" }
         val name = file.name.lowercase()
-        require(name.endsWith(".html") || name.endsWith(".htm")) {
-            "verify_web_ui: yalnızca .html/.htm dosyaları açılır"
+        require(name.endsWith(".html") || name.endsWith(".htm") || name.endsWith(".svg")) {
+            "verify_web_ui: yalnızca .html/.htm/.svg dosyaları açılır"
         }
         return file.canonicalFile.toURI().toASCIIString()
     }
 
     internal fun runCommand(args: List<String>): CommandResult = commandRunner.run(args, root)
+
+    /** Like [runCommand] with all of the output, for lists that a program reads and no model, such as every file of the repository. */
+    internal fun runCommandInFull(args: List<String>): CommandResult =
+        (if (commandRunner === DefaultCommandRunner) FullOutputCommandRunner else commandRunner).run(args, root, toolchains())
 
     internal fun runCommandAt(args: List<String>, directory: File): CommandResult = commandRunner.run(args, directory)
 
@@ -1752,6 +1826,7 @@ class VpsLocalTools(
      */
     fun resolveDiffBaseRef(baseBranch: String): String {
         require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        if (fetchedBase.isNotEmpty()) return fetchedBase
         val candidates =
             buildList {
                 add(baseBranch)
@@ -1878,19 +1953,41 @@ class VpsLocalTools(
         additionalSecrets: Collection<String> = emptyList(),
     ): String = redactShellOutput(text, (configuredSecrets() + additionalSecrets).filter { it.isNotBlank() }.distinct())
 
+    /** The newest commit of the base branch that [rebaseOntoBase] fetched. The repository's own branch of that name may be older. */
+    internal var fetchedBase: String = ""
+        private set
+
+    /** The base branch as far as this worktree knows it, for ranges such as `<base>...HEAD`. */
+    internal fun baseRef(baseBranch: String): String = fetchedBase.ifEmpty { baseBranch }
+
     /**
      * Fetches `<baseBranch>` (using authenticated GitHub URL when configured) and, when FETCH_HEAD has
      * commits not in HEAD, runs `git rebase FETCH_HEAD`.
      * Conflicts abort the rebase and return the conflicting paths. A feature branch may rebase on main.
+     *
+     * With [leaveConflicts] the base branch is merged after a conflict, and the conflicts stay in the files for the worker to
+     * solve; the next call ends that merge first. Work with a merge in it is never rebased, which would bring back the
+     * conflicts that were solved there. A merge needs the work as a commit, and [commitWorkAs] is its message.
      */
     fun rebaseOntoBase(
         baseBranch: String,
         repo: String = "",
         githubToken: String = "",
+        leaveConflicts: Boolean = false,
+        commitWorkAs: String = WIP_CHECKPOINT_COMMIT_MESSAGE,
     ): RebaseResult {
         val base = baseBranch.trim()
         if (base.isBlank() || base.equals("master", ignoreCase = true)) {
             return RebaseResult(RebaseResult.Kind.ERROR, summary = "KIRMIZI ÇİZGİ: boş/master taban dalı geçersiz")
+        }
+        val merge = BaseMerge(root, ::runCommandInFull)
+        if (merge.isUnderWay()) {
+            val open = merge.open()
+            if (open.isNotEmpty()) {
+                if (!leaveConflicts) merge.abort()
+                return RebaseResult(RebaseResult.Kind.CONFLICT, open, "These files still have conflict markers.", merged = leaveConflicts)
+            }
+            if (!merge.conclude()) return RebaseResult(RebaseResult.Kind.ERROR, summary = "$base birleştirmesi commit edilemedi")
         }
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
@@ -1914,13 +2011,21 @@ class VpsLocalTools(
                 summary = "git rev-list başarısız (exit=${listed.exitCode}): ${listed.output.take(400)}",
             )
         }
+        fetchedBase = shaOf("FETCH_HEAD")
         if (parseAheadCount(listed.output) <= 0) {
             return RebaseResult(RebaseResult.Kind.UP_TO_DATE, summary = "FETCH_HEAD ($base) HEAD içinde; rebase gerekmedi")
         }
-        // --autostash stashes the worker's uncommitted edits and re-applies them after the rebase.
-        val rebase = commandRunner.run(listOf("git", "rebase", "--autostash", "FETCH_HEAD"), root)
+        // As a commit the work is safe, and a conflict with it is one like any other. To git a stash that no longer fits is none:
+        // `--autostash` alone ends with exit 0 then and leaves conflict markers in the files.
+        val parked = parkWork()
+        if (commandRunner.run(listOf("git", "log", "--merges", "-1", "--format=%H", "FETCH_HEAD..HEAD"), root).output.isNotBlank()) {
+            return mergeFetchedBase(merge, base, parked, commitWorkAs, leaveConflicts)
+        }
+        // --autostash stashes edits that could not be put into a commit and re-applies them after the rebase.
+        val rebase = commandRunner.run(listOf("git", "rebase", "--autostash", "FETCH_HEAD"), root, COMMITTER)
         if (rebase.exitCode != 0) {
             if (isDirtyTreeRebaseOutput(rebase.output)) {
+                if (parked) unparkWork()
                 // Git refused before touching anything: this is not a conflict and there are no conflict files.
                 return RebaseResult(
                     RebaseResult.Kind.ERROR,
@@ -1932,7 +2037,9 @@ class VpsLocalTools(
             }
             val unmerged = commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), root)
             commandRunner.run(listOf("git", "rebase", "--abort"), root)
-            val restoredStash = popLeftoverAutostash()
+            val restoredStash = if (parked) null else popLeftoverAutostash()
+            if (leaveConflicts && fetchedBase.isNotEmpty()) return mergeFetchedBase(merge, base, parked, commitWorkAs, leaveConflicts = true)
+            if (parked) unparkWork()
             val files = parseConflictPaths(rebase.output, unmerged.output)
             val summary =
                 buildString {
@@ -1953,19 +2060,60 @@ class VpsLocalTools(
                 }
             return RebaseResult(RebaseResult.Kind.CONFLICT, files, summary)
         }
-        val names = commandRunner.run(listOf("git", "diff", "--name-only", "ORIG_HEAD", "HEAD"), root)
-        val paths =
-            names.output
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .toList()
-        val codeChanged = names.exitCode != 0 || paths.any { isCodePath(it) }
+        val codeChanged = codeChangedSince("ORIG_HEAD")
+        // Git leaves a commit out when the base branch has the same change already.
+        if (parked && commandRunner.run(listOf("git", "log", "-1", "--format=%s"), root).output.trim() == PARKED_WORK) unparkWork()
         return RebaseResult(
             RebaseResult.Kind.CLEAN,
             summary = "rebase FETCH_HEAD ($base) temiz",
             codeFilesChanged = codeChanged,
         )
+    }
+
+    /** Merges [fetchedBase] into the work. [parked] says that the newest commit holds work that was not committed before. */
+    private fun mergeFetchedBase(
+        merge: BaseMerge,
+        base: String,
+        parked: Boolean,
+        commitWorkAs: String,
+        leaveConflicts: Boolean,
+    ): RebaseResult {
+        if (parked) checked(listOf("git") + GIT_IDENTITY + listOf("commit", "-q", "--amend", "--no-verify", "-m", commitWorkAs), root, "git commit")
+        val started = merge.start(fetchedBase, base)
+        if (!started.refused && started.conflicts.isEmpty()) {
+            return RebaseResult(RebaseResult.Kind.CLEAN, summary = "$base birleştirildi", codeFilesChanged = codeChangedSince("ORIG_HEAD"), merged = true)
+        }
+        val said = started.output.lines()
+        if (started.conflicts.isNotEmpty() && leaveConflicts) {
+            return RebaseResult(RebaseResult.Kind.CONFLICT, started.conflicts, said.filter { it.startsWith("CONFLICT") }.take(MAX_CONFLICT_LINES).joinToString("\n"), merged = true)
+        }
+        if (started.conflicts.isNotEmpty()) merge.abort()
+        if (parked) unparkWork()
+        val kind = if (started.refused) RebaseResult.Kind.ERROR else RebaseResult.Kind.CONFLICT
+        return RebaseResult(kind, started.conflicts, "git merge $base:\n${said.joinToString("\n").trim().take(1_500)}")
+    }
+
+    /** Puts the uncommitted work into a commit of its own. Returns false when there is none, or when that did not work. */
+    private fun parkWork(): Boolean {
+        if (commandRunner.run(listOf("git", "status", "--porcelain"), root).output.isBlank()) return false
+        return runCatching {
+            stageAllExcludingCaches()
+            hasStagedChangesToCommit() &&
+                commandRunner.run(listOf("git") + GIT_IDENTITY + listOf("commit", "-q", "--no-verify", "--no-gpg-sign", "-m", PARKED_WORK), root).exitCode == 0
+        }.getOrDefault(false)
+    }
+
+    /** Makes the work in the newest commit uncommitted again. */
+    private fun unparkWork() {
+        commandRunner.run(listOf("git", "reset", "-q", "HEAD~1"), root)
+    }
+
+    private fun shaOf(ref: String): String =
+        commandRunner.run(listOf("git", "rev-parse", "--verify", "$ref^{commit}"), root).let { if (it.exitCode == 0) normalizeHeadSha(it.output) else "" }
+
+    private fun codeChangedSince(ref: String): Boolean {
+        val names = commandRunner.run(listOf("git", "diff", "--name-only", ref, "HEAD"), root)
+        return names.exitCode != 0 || names.output.lineSequence().map { it.trim() }.any { it.isNotBlank() && isCodePath(it) }
     }
 
     /** True when git refused the rebase because the working tree has uncommitted changes (not a real conflict). */
@@ -2197,6 +2345,7 @@ class VpsLocalTools(
         val candidates =
             when {
                 baseline == null -> emptyList()
+                fetchedBase.isNotEmpty() -> listOf(fetchedBase)
                 baseline.equals("main", true) -> listOf("main", "master")
                 else -> listOf(baseline)
             }
@@ -2254,7 +2403,7 @@ class VpsLocalTools(
     private fun committedChangesAgainst(baselineBranch: String?): Pair<List<String>, String> {
         val baseline = baselineBranch?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList<String>() to ""
         require(isSafeBranch(baseline)) { "Security gate baseline branch is invalid." }
-        val candidates = if (baseline.equals("main", true)) listOf("main", "master") else listOf(baseline)
+        val candidates = if (fetchedBase.isNotEmpty()) listOf(fetchedBase) else if (baseline.equals("main", true)) listOf("main", "master") else listOf(baseline)
         for (candidate in candidates) {
             val range = "$candidate...HEAD"
             val names =
@@ -2281,6 +2430,30 @@ class VpsLocalTools(
 
     fun stagedChanges(): List<Triple<String, String?, String?>> = staged.edits().map { Triple(it.path, it.before, it.after) }
 
+    /** Where the job's own branch stood on GitHub when this job last saw it, "" when it did not exist. Null when nobody looked. */
+    private var seenOnGitHub: String? = null
+
+    /** Merges what others pushed to [branch] while the job ran. The push that follows would throw it away. */
+    private fun keepOthersWork(
+        onGitHub: String,
+        branch: String,
+        pushTarget: String,
+        gitEnvironment: Map<String, String>,
+    ) {
+        if (seenOnGitHub == null || onGitHub.isBlank() || onGitHub == seenOnGitHub) return
+        if (commandRunner.run(listOf("git", "merge-base", "--is-ancestor", onGitHub, "HEAD"), root).exitCode == 0) return
+        val fetch = commandRunner.run(listOf("git", "fetch", pushTarget, "refs/heads/$branch"), root, gitEnvironment)
+        val merge = BaseMerge(root, ::runCommandInFull)
+        val started = if (fetch.exitCode == 0) merge.start(FETCH_HEAD, branch) else null
+        if (started != null && !started.refused && started.conflicts.isEmpty()) return
+        val files = started?.conflicts.orEmpty()
+        if (files.isNotEmpty()) merge.abort()
+        throw IOException(
+            "Bu iş sürerken $branch dalına başka commit'ler gönderildi (${onGitHub.take(SHORT_SHA)}) ve birleştirilemedi" +
+                (if (files.isEmpty()) "" else "; çakışan dosyalar: ${files.joinToString(", ")}") + ". Üzerlerine yazılmadı.",
+        )
+    }
+
     /** Değişiklik varsa commit + feature dalına push + GitHub Draft PR; PR URL'sini döner. */
     suspend fun commitPushAndDraftPr(
         message: String,
@@ -2302,6 +2475,8 @@ class VpsLocalTools(
         draftPr: Boolean = true,
         localVerifiedMarker: Boolean = false,
         gradleOutputCapChars: Int = com.suarez.coder.policy.HarnessThresholds.DEFAULT.gradleOutputCapChars,
+        /** True for a further message of a chat: its open pull request keeps its title, and the text about the earlier work stays. */
+        addsToPr: Boolean = false,
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -2342,14 +2517,10 @@ class VpsLocalTools(
                         runCatching {
                             commandRunner.run(listOf("git", "diff", "--cached", "--stat"), root).output
                         }.getOrDefault("")
-                    val computed =
-                        listOf(unstagedStat, stagedStat)
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .joinToString("\n")
-                            .ifBlank { "(git diff --stat boş)" }
+                    // The staged change has everything the unstaged one had, and the new files too.
+                    val computed = stagedStat.trim().ifBlank { unstagedStat.trim() }.ifBlank { "(git diff --stat boş)" }
                     lastDiffStat = computed
+                    lastChange = countedFiles("--cached")
                     checked(
                         listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
                         root,
@@ -2358,21 +2529,15 @@ class VpsLocalTools(
                     computed
                 } else {
                     if (!hasCommittedAhead) return null
-                    val committedStat =
-                        runCatching {
-                            val r = commandRunner.run(listOf("git", "diff", "--stat", "$baseBranch...HEAD", "--"), root)
-                            if (r.exitCode == 0) r.output.trim() else ""
-                        }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
+                    val committedStat = statOfBranch(baseBranch)
                     lastDiffStat = committedStat
+                    lastChange = countedFiles("${baseRef(baseBranch)}...HEAD")
                     committedStat
                 }
             } else {
-                val committedStat =
-                    runCatching {
-                        val r = commandRunner.run(listOf("git", "diff", "--stat", "$baseBranch...HEAD", "--"), root)
-                        if (r.exitCode == 0) r.output.trim() else ""
-                    }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
+                val committedStat = statOfBranch(baseBranch)
                 lastDiffStat = committedStat
+                lastChange = countedFiles("${baseRef(baseBranch)}...HEAD")
                 committedStat
             }
         runCatching {
@@ -2392,14 +2557,17 @@ class VpsLocalTools(
             if (forceWithLease || isForceWithLeaseAllowed(newBranch, baseBranch, branchPrefix)) {
                 // Lease = "overwrite only if the remote is still where we saw it". If the remote cannot be read, push
                 // without any force (fails safely on a non-fast-forward) instead of forcing blind.
-                runCatching {
-                    resolveRemoteBranchSha(
-                        pushTarget = pushTarget,
-                        branch = newBranch,
-                        effectiveToken = effectiveToken,
-                        gitEnvironment = gitEnvironment,
-                    )
-                }.getOrNull()?.let { expectedSha -> "--force-with-lease=refs/heads/$newBranch:$expectedSha" }
+                val onGitHub =
+                    runCatching {
+                        resolveRemoteBranchSha(
+                            pushTarget = pushTarget,
+                            branch = newBranch,
+                            effectiveToken = effectiveToken,
+                            gitEnvironment = gitEnvironment,
+                        )
+                    }.getOrNull()
+                if (onGitHub != null) keepOthersWork(onGitHub, newBranch, pushTarget, gitEnvironment)
+                onGitHub?.let { expectedSha -> "--force-with-lease=refs/heads/$newBranch:$expectedSha" }
             } else {
                 null
             }
@@ -2411,6 +2579,7 @@ class VpsLocalTools(
             gitEnvironment,
         )
         lastHeadSha = normalizeHeadSha(commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output)
+        seenOnGitHub = lastHeadSha
         if (effectiveToken.isBlank()) return null
         val prTitle = PrHygiene.sanitizeTitle(message)
         val prDescription =
@@ -2419,10 +2588,10 @@ class VpsLocalTools(
                 appendLine()
                 appendLine(proofSummary)
                 appendLine()
-                appendLine("## git diff --stat")
-                appendLine(diffStat.take(4_000))
+                appendLine(PullRequestText.DIFF_STAT)
+                appendLine((if (addsToPr) statOfBranch(baseBranch) else diffStat).take(4_000))
                 appendLine()
-                appendLine("## Gradle")
+                appendLine(if (hasGradleWrapper() && !gradleSummary.startsWith("Cargo")) "## Gradle" else "## Tests")
                 appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(gradleOutputCapChars))
                 appendLine()
                 appendLine(
@@ -2435,10 +2604,10 @@ class VpsLocalTools(
                     },
                 )
                 appendLine()
-                appendLine("## Self-Review")
+                appendLine(PullRequestText.SUMMARY)
                 appendLine(selfReview.ifBlank { "İşçi özeti yok; diff ve Gradle çıktısı incelendi." }.take(4_000))
                 appendLine()
-                appendLine("## Adversarial Critic Review")
+                appendLine(PullRequestText.CRITIC)
                 appendLine(adversarialReviewSummary.ifBlank { "Critic incelemesi devre dışı veya uygun bağımsız binding yok." }.take(6_000))
                 if (mutationSummary.isNotBlank()) {
                     appendLine()
@@ -2455,10 +2624,12 @@ class VpsLocalTools(
                     appendLine()
                 }
                 if (draftPr) {
-                    appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
+                    appendLine("${PullRequestText.RULES}false · blockMain=true · Draft PR (merge edilmez)")
                 } else {
-                    appendLine("allowAutoMerge=true · blockMain=true · Ready PR (5 kapı sonrası squash auto-merge)")
+                    appendLine("${PullRequestText.RULES}true · blockMain=true · Ready PR (5 kapı sonrası squash auto-merge)")
                 }
+                appendLine()
+                appendLine(PullRequestText.mark(lastHeadSha))
             }
         val prDescriptionFinal =
             if (visualProofMarkdown.isNotBlank()) {
@@ -2485,7 +2656,11 @@ class VpsLocalTools(
         val res = Http.execute(req, httpClient)
         if (res.code == 422) {
             findOpenPullRequestInfo(repo, newBranch, effectiveToken)?.let { existing ->
-                updateOpenPullRequestBody(repo, existing.number, prTitle, prDescriptionFinal, effectiveToken)
+                if (addsToPr) {
+                    updateOpenPullRequestBody(repo, existing.number, existing.title.ifBlank { prTitle }, PullRequestText.withEarlierWork(prDescriptionFinal, existing.body), effectiveToken)
+                } else {
+                    updateOpenPullRequestBody(repo, existing.number, prTitle, prDescriptionFinal, effectiveToken)
+                }
                 lastPrNodeId = existing.nodeId
                 return existing.htmlUrl
             }
@@ -2564,6 +2739,10 @@ class VpsLocalTools(
         }
         if (!root.isDirectory) {
             return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok", committed = false)
+        }
+        // A commit now would end the merge, with the conflicts still in the files. The work itself is committed already.
+        if (BaseMerge(root, ::runCommandInFull).isUnderWay()) {
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "birleştirme sürüyor", committed = false)
         }
         val files = changedPaths()
         if (files.isEmpty()) {
@@ -2861,12 +3040,126 @@ class VpsLocalTools(
         val number: Int,
         val htmlUrl: String,
         val nodeId: String,
+        val title: String = "",
+        val body: String = "",
     )
+
+    /** Counts the changed lines of every file in [range], which is what `git diff` takes. */
+    private fun countedFiles(range: String): List<FileCount> =
+        runCatching { commandRunner.run(listOf("git", "diff", "--numstat", "--no-renames", "-z", range, "--"), root) }
+            .getOrNull()
+            ?.takeIf { it.exitCode == 0 }
+            ?.output
+            .orEmpty()
+            .split('\u0000')
+            .mapNotNull { row ->
+                val cells = row.trim('\n').split('\t', limit = 3)
+                if (cells.size < 3) null else FileCount(cells[2], cells[0].toIntOrNull() ?: 0, cells[1].toIntOrNull() ?: 0)
+            }
+
+    /** `git diff --stat` of everything the branch brings to [baseBranch]. */
+    private fun statOfBranch(baseBranch: String): String =
+        runCatching {
+            val r = commandRunner.run(listOf("git", "diff", "--stat", "${baseRef(baseBranch)}...HEAD", "--"), root)
+            if (r.exitCode == 0) r.output.trim() else ""
+        }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
+
+    /** How a pull request stands. [head] is its newest commit. */
+    internal class PullRequest(
+        val state: PullRequestState,
+        val head: String,
+    )
+
+    /** What GitHub says about the pull request at [url]; null when it says nothing within [patienceMs]. */
+    internal suspend fun pullRequest(
+        repo: String,
+        url: String,
+        githubToken: String,
+        patienceMs: Long = GITHUB_PATIENCE_MS,
+    ): PullRequest? {
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val number = prNumberFromUrl(url)
+        if (token.isBlank() || number <= 0) return null
+        val request =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$repo/pulls/$number")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+        val response = withTimeoutOrNull(patienceMs) { runCatching { Http.execute(request, httpClient) }.getOrNull() }?.takeIf { it.code in 200..299 } ?: return null
+        val pr = runCatching { JSONObject(response.body) }.getOrNull() ?: return null
+        val state =
+            when {
+                pr.optBoolean("merged") -> PullRequestState.MERGED
+                pr.optString("state") == "open" -> PullRequestState.OPEN
+                pr.optString("state") == "closed" -> PullRequestState.CLOSED
+                else -> return null
+            }
+        return PullRequest(state, pr.optJSONObject("head")?.optString("sha").orEmpty())
+    }
+
+    /** Closes the pull request at [url] without merging it, or [open]s it again. False when GitHub did not do it. */
+    internal suspend fun setPullRequestOpen(
+        repo: String,
+        url: String,
+        open: Boolean,
+        githubToken: String,
+    ): Boolean {
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val number = prNumberFromUrl(url)
+        if (token.isBlank() || number <= 0) return false
+        val request =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$repo/pulls/$number")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .patch(JSONObject().put("state", if (open) "open" else "closed").toString().toRequestBody(Http.JSON))
+                .build()
+        val response =
+            try {
+                withTimeoutOrNull(GITHUB_PATIENCE_MS) { Http.execute(request, httpClient) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        return response != null && response.code in 200..299
+    }
+
+    /**
+     * Sends HEAD to the [branch] of an open pull request. Its files are those that the pull request had at its commit [then],
+     * so its text goes back to what it said at that time too. The branch only moves forward: false when GitHub has a commit
+     * there that HEAD does not have.
+     */
+    internal suspend fun pushEarlierState(
+        repo: String,
+        branch: String,
+        then: String,
+        githubToken: String,
+    ): Boolean {
+        require(isSafeBranch(branch) && !branch.equals("main", ignoreCase = true) && !branch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: $branch dalına push yasak" }
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+        val target = if (token.isBlank()) "origin" else "https://github.com/$repo.git"
+        val push = commandRunner.run(listOf("git", "push", target, "HEAD:refs/heads/$branch"), root, authenticatedGitEnvironment(token))
+        if (push.exitCode != 0) return false
+        val now = shaOf("HEAD")
+        seenOnGitHub = now
+        withTimeoutOrNull(GITHUB_PATIENCE_MS) {
+            val pr = findOpenPullRequestInfo(repo, branch, token)
+            val text = pr?.let { PullRequestText.backTo(then, now, it.body) }
+            if (text != null) updateOpenPullRequestBody(repo, pr.number, pr.title, text, token)
+        }
+        return true
+    }
 
     fun hasCommitsAheadOf(baseBranch: String): Boolean {
         val base = baseBranch.trim()
         if (base.isBlank() || !isSafeBranch(base)) return false
-        for (range in listOf("$base..HEAD", "origin/$base..HEAD")) {
+        for (range in if (fetchedBase.isEmpty()) listOf("$base..HEAD", "origin/$base..HEAD") else listOf("$fetchedBase..HEAD")) {
             val r =
                 runCatching { commandRunner.run(listOf("git", "rev-list", "--count", range), root) }.getOrNull()
                     ?: continue
@@ -2900,7 +3193,7 @@ class VpsLocalTools(
                 val url = first?.optString("html_url")?.ifBlank { null }
                 val num = first?.optInt("number", 0) ?: 0
                 if (url != null) {
-                    return OpenPullRequest(number = num, htmlUrl = url, nodeId = first.optString("node_id"))
+                    return OpenPullRequest(number = num, htmlUrl = url, nodeId = first.optString("node_id"), title = first.optString("title"), body = first.optString("body"))
                 }
             }
         }
@@ -2925,6 +3218,8 @@ class VpsLocalTools(
                     number = item.optInt("number", 0),
                     htmlUrl = url,
                     nodeId = item.optString("node_id"),
+                    title = item.optString("title"),
+                    body = item.optString("body"),
                 )
             }
         }
@@ -3452,8 +3747,8 @@ class VpsLocalTools(
         if (strategy == TolerantBlockMatcher.Strategy.EXACT) "" else " (toleranslı eşleşme: ${strategy.label})"
 
     companion object {
-        private val X_ACCESS_TOKEN_REGEX = Regex("""x-access-token:[^@\s]+@""")
-        private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+""")
+        private val X_ACCESS_TOKEN_REGEX = Regex("""(x-access-token:)([^@\s]+)@""")
+        private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)(\S+)""")
         private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}""")
         private val API_KEY_REGEX = Regex("""(?i)\b(?:sk|ghp|gho|github_pat|xai|nvapi|AIza)[_-][A-Za-z0-9_\-]{8,}""")
         private val INLINE_ENV_SECRET_REGEX =
@@ -3464,10 +3759,23 @@ class VpsLocalTools(
         private val GRADLE_TEST_FILTER_REGEX = Regex("[A-Za-z0-9:._=*$-]+")
         private const val REDACTED = "***REDACTED***"
         const val WIP_CHECKPOINT_COMMIT_MESSAGE = "wip(vps): checkpoint before stop"
+
+        /** Stands in the place of the message while uncommitted work is a commit for a short time. */
+        private const val PARKED_WORK = "tessera: work that is not committed yet"
+        private const val MAX_CONFLICT_LINES = 10
+        private const val FETCH_HEAD = "FETCH_HEAD"
+        private const val SHORT_SHA = 12
+        private const val COMMITTER_NAME = "Tessera VPS"
+        internal const val COMMITTER_EMAIL = "vps@tessera.local"
+        internal val GIT_IDENTITY = listOf("-c", "user.name=$COMMITTER_NAME", "-c", "user.email=$COMMITTER_EMAIL")
+        private val COMMITTER = mapOf("GIT_COMMITTER_NAME" to COMMITTER_NAME, "GIT_COMMITTER_EMAIL" to COMMITTER_EMAIL)
         const val DEFAULT_SHELL_TIMEOUT_SEC = 60
         const val MAX_SHELL_TIMEOUT_SEC = 600
         const val DEFAULT_LIST_MAX = 200
         const val MAX_RG_SEARCH_HITS = 200
+
+        /** The user waits for the first word of the reply. */
+        private const val GITHUB_PATIENCE_MS = 15_000L
         const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
         private const val RG_TIMEOUT_SEC = 30L
         /** True when a real `rg` binary answers `--version` on PATH (checked once per JVM). */
@@ -3654,7 +3962,7 @@ class VpsLocalTools(
                 append("- Gitleaks: ").appendLine(gitleaks.ifBlank { "not run" })
                 append("- Actionlint: ").appendLine(actionlint.ifBlank { "not run" })
                 append("- KtLint: ").appendLine(ktlint.ifBlank { "not run" })
-                append("- Gradle: ").append(gradle.ifBlank { "not run" })
+                append(if (gradle.startsWith("Cargo") || gradle.startsWith("Godot")) "- Tests: " else "- Gradle: ").append(gradle.ifBlank { "not run" })
             }
 
         private val SECRET_ENV = Regex("TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|APIKEY|PRIVATE_KEY|_KEY$", RegexOption.IGNORE_CASE)
@@ -3838,6 +4146,7 @@ class VpsLocalTools(
                 target = sys.argv[1]
                 wait_ms = int(sys.argv[2]) if len(sys.argv) > 2 else 1500
                 shot = sys.argv[3] if len(sys.argv) > 3 else ""
+                width = int(sys.argv[4]) if len(sys.argv) > 4 else 1280
                 try:
                     from playwright.sync_api import sync_playwright
                 except Exception as exc:
@@ -3850,7 +4159,7 @@ class VpsLocalTools(
                     with sync_playwright() as p:
                         browser = p.chromium.launch(headless=True)
                         try:
-                            page = browser.new_page(viewport={"width": 1280, "height": 720})
+                            page = browser.new_page(viewport={"width": width, "height": 844 if width < 600 else 720})
                             page.on("console", lambda msg: console_errors.append(str(getattr(msg, "text", msg))[:300]) if getattr(msg, "type", "") == "error" else None)
                             page.on("pageerror", lambda err: page_errors.append(str(err)[:300]))
                             def on_response(resp):
@@ -3981,6 +4290,10 @@ class VpsLocalTools(
                     if (sub == "fetch" && checkedOutBranches.isNotEmpty()) {
                         checkedOutFetchConflictReason(subArgs, checkedOutBranches)?.let { return it }
                     }
+                } else if (exe == "pkill" || exe == "killall") {
+                    return "$exe bu makinedeki başka işlerin süreçlerini de öldürür; süresi dolan komut zaten başlattıklarıyla birlikte durdurulur, kendi başlattığın süreci numarasıyla durdur (kill <pid>)"
+                } else if ((exe == "gradlew" || exe == "gradle") && tokens.any { it == "--stop" }) {
+                    return "gradle --stop başka işlerin derleme sunucusunu da kapatır; buna gerek yok"
                 } else if (exe == "gh") {
                     val positionals = extractGhPositionals(tokens.drop(1))
                     if (positionals.size >= 2 &&
@@ -4021,17 +4334,19 @@ class VpsLocalTools(
         ): String? {
             val root = worktreeRoot.canonicalFile
             val rootPrefix = root.path + File.separator
-            val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
+            // A slash behind `*`, `?` or `]` goes on with a relative pattern such as `*/build/*`.
+            val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/*?\]-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
             for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
                 val words = tokens.map { it.text }
                 val leadingEnvCount = words.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size
-                val dataIndexes = searchPatternOperandIndexes(tokens, leadingEnvCount)
+                val dataIndexes = searchPatternOperandIndexes(tokens, leadingEnvCount) + filePatternIndexes(words, leadingEnvCount)
                 for ((tokenIndex, rawToken) in words.withIndex()) {
                     val token = rawToken.trim()
                     if (
                         token.isEmpty() ||
                         tokenIndex < leadingEnvCount ||
                         tokenIndex in dataIndexes ||
+                        isCdToNowhere(words, leadingEnvCount, tokenIndex) ||
                         WorktreeShellAllowlist.isDevNullRedirection(words, tokenIndex)
                     ) {
                         continue
@@ -4061,7 +4376,7 @@ class VpsLocalTools(
                     ) {
                         return "Worktree dışına path traversal yasak"
                     }
-                    if (token.trimStart('>', '<') == "/") return "Worktree dışındaki / yoluna erişim yasak"
+                    if (token.trimStart('>', '<') == "/" || ROOT_GLOB.containsMatchIn(token)) return "Worktree dışındaki / yoluna erişim yasak"
                     val relativeCandidate = token.substringAfterLast('=', token).trimStart('>', '<')
                     if (
                         !relativeCandidate.startsWith("/") &&
@@ -4097,6 +4412,32 @@ class VpsLocalTools(
         private val SCRIPT_PATTERN_OPTIONS = setOf("-e", "-F", "--field-separator")
         private val SCRIPT_VALUE_OPTIONS = setOf("-f")
         private val REDIRECT_OPERATOR_REGEX = Regex("""^[0-9&]*[<>]+&?$""")
+
+        private val FILE_PATTERN_OPTIONS =
+            mapOf(
+                "rg" to setOf("-g", "--glob", "--iglob"),
+                "find" to setOf("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex"),
+            )
+
+        /** Indexes of the values of options such as `rg --glob` and `find -path`. They choose among files and open none. */
+        private fun filePatternIndexes(
+            words: List<String>,
+            exeIndex: Int,
+        ): Set<Int> {
+            val options = FILE_PATTERN_OPTIONS[words.getOrNull(exeIndex)?.substringAfterLast('/')] ?: return emptySet()
+            return (exeIndex + 2 until words.size).filterTo(HashSet()) { words[it - 1] in options }
+        }
+
+        /** `cd /workspace 2>/dev/null; …`: models guess a folder that is not there. The cd fails, and the rest runs in the worktree. */
+        private fun isCdToNowhere(
+            words: List<String>,
+            exeIndex: Int,
+            index: Int,
+        ): Boolean = index == exeIndex + 1 && words[exeIndex] == "cd" && PLAIN_ABSOLUTE_PATH.matches(words[index]) && !File(words[index]).exists()
+
+        // Such as `/*/passwd`.
+        private val ROOT_GLOB = Regex("""(?:^|=)[<>&0-9]*/[*?\[{]\S*$""")
+        private val PLAIN_ABSOLUTE_PATH = Regex("""/[\w.-]+(?:/[\w.-]+)*/?""")
 
         /**
          * Indexes of words that are search patterns, sed/awk scripts or echo/printf text, not filesystem operands.
@@ -4500,7 +4841,7 @@ class VpsLocalTools(
             masked = BEARER_REGEX.replace(masked, "Bearer $REDACTED")
             masked = API_KEY_REGEX.replace(masked, REDACTED)
             // Shared detector: whole tokens of every known provider, private key blocks, URL credentials.
-            masked = com.suarez.coder.security.SecretDetector.mask(masked).replace("***REDACTED***", REDACTED)
+            masked = SecretDetector.mask(masked).replace("***REDACTED***", REDACTED)
             return masked
         }
 
@@ -4634,6 +4975,14 @@ class VpsLocalTools(
             val targets = pythonVerifyTargets(changedPaths)?.takeIf { python3Available } ?: return null
             return "python3 -m pytest -q " + targets.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
         }
+
+        /** Gradle started from a shell line, not a file such as `settings.gradle`. */
+        private val GRADLE_CALL = Regex("""(?:^|[\s;&|(])(?:\S*/)?gradlew?\s+(?:-|:|[a-z])""")
+
+        private val CARGO_CALL = Regex("""(?:^|[\s;&|(])(?:\S*/)?cargo\s""")
+
+        /** The engine with an option after it, not a file such as `project.godot`. */
+        private val GODOT_CALL = Regex("""(?:^|[\s;&|(])(?:"?\$\{?GODOT_BIN\}?"?|(?:\S*/)?godot)\s+-""")
 
         /** E10: the Gradle tasks the background prewarm compiles so the first real run finds warm caches. */
         const val PREWARM_GRADLE_TASKS = ":core:compileKotlin :vps-runner:compileKotlin"
@@ -4791,6 +5140,17 @@ class VpsLocalTools(
                 "main, master ve taban dalına force-push yasaktır. allowAutoMerge=false."
         }
 
+        /** Tells the worker about a merge whose conflicts stand in its files. */
+        internal fun mergeConflictFeedback(
+            result: RebaseResult,
+            base: String,
+        ): String =
+            "[harness] $base moved on while you worked, and your change conflicts with it. Your work is committed, and $base is being merged into it. " +
+                "Solve the conflict in:\n${result.conflictingFiles.joinToString("\n") { "- $it" }}\n" +
+                (if (result.summary.isBlank()) "" else "${result.summary}\n") +
+                "In a file, the part under <<<<<<< is your work, the part under ||||||| is what both started from, and the part under ======= is what $base has now. " +
+                "Keep what both sides wanted, remove the markers, test what the conflict touches, and finish. Do not commit: the harness ends the merge."
+
         fun maskSecret(
             text: String,
             secret: String = "",
@@ -4805,8 +5165,9 @@ class VpsLocalTools(
             for (s in secrets) {
                 masked = masked.replace(s, REDACTED)
             }
-            masked = X_ACCESS_TOKEN_REGEX.replace(masked, "x-access-token:$REDACTED@")
-            masked = AUTH_HEADER_REGEX.replace(masked, "$1$REDACTED")
+            // Code such as `x-access-token:{token}@` stays readable: it names the token and does not hold it.
+            masked = X_ACCESS_TOKEN_REGEX.replace(masked) { if (SecretDetector.isReference(it.groupValues[2])) it.value else "${it.groupValues[1]}$REDACTED@" }
+            masked = AUTH_HEADER_REGEX.replace(masked) { if (SecretDetector.isReference(it.groupValues[2].trimEnd('"', '\''))) it.value else it.groupValues[1] + REDACTED }
             return masked
         }
 
@@ -4828,7 +5189,24 @@ class VpsLocalTools(
             }
         }
 
+        /** What a tool answers when a job with [networkClosed] asks for the network. */
+        const val NO_NETWORK_NOTE = "[This job has no network access, except to package registries. Work with what is in the repository.]"
+
+        /** Nothing listens on port 9, so every connection fails at once. */
+        private const val NO_PROXY_THERE = "http://127.0.0.1:9"
+
+        /** Projects could not be built without these. Go's proxy is not one of them: it hands out any public repository. */
+        private const val STILL_OPEN =
+            "localhost,127.0.0.1,::1,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,crates.io,pub.dev,rubygems.org"
+        private val NO_NETWORK =
+            listOf("http_proxy", "https_proxy", "all_proxy").flatMap { listOf(it, it.uppercase()) }.associateWith { NO_PROXY_THERE } +
+                listOf("no_proxy", "NO_PROXY").associateWith { STILL_OPEN } + ("GIT_SSH_COMMAND" to "false")
+
+        /** How curl and git (older and newer versions), Go, Python and ssh say it. */
+        private val NO_CONNECTION = Regex("""127\.0\.0\.1(?::| port )9\b|via 127\.0\.0\.1\b|urlopen error|ProxyError|Could not read from remote repository""")
+
         private const val TREE_KILL_WAIT_MS = 2_000L
+        private val NO_INPUT = File("/dev/null")
 
         private fun runProcessWithTimeout(
             args: List<String>,
@@ -4837,18 +5215,24 @@ class VpsLocalTools(
             timeoutMs: Long,
             timeoutLabel: String,
             maxOutputChars: Int,
+            keepTail: Boolean = false,
         ): CommandResult {
             val pb =
                 ProcessBuilder(args)
                     .directory(workdir)
                     .redirectErrorStream(true)
+            // Nobody types into a command. With an open pipe `rg pattern` reads that instead of the files, and waits for its timeout.
+            if (NO_INPUT.exists()) pb.redirectInput(NO_INPUT)
             // The server's own secrets (SANDBOX_TOKEN, GITHUB_TOKEN, provider keys) are not inherited: a prompt-injected
             // build script or shell command cannot read them. What a command needs is passed in [environment].
             pb.environment().keys.removeAll { isSecretEnvName(it) }
             pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
+            // `git rebase --continue` would open an editor.
+            pb.environment().putIfAbsent("GIT_EDITOR", "true")
             pb.environment().putAll(environment)
             val proc = pb.start()
-            val buf = StringBuilder()
+            // A build prints its errors last, so shell output that is too long loses its middle and not its end.
+            val buf = BoundedOutput(maxOutputChars, headShare = if (keepTail) 0.25 else 1.0)
             val reader =
                 Thread {
                     runCatching {
@@ -4857,10 +5241,7 @@ class VpsLocalTools(
                             while (true) {
                                 val n = r.read(tmp)
                                 if (n < 0) break
-                                synchronized(buf) {
-                                    val remaining = maxOutputChars - buf.length
-                                    if (remaining > 0) buf.append(tmp, 0, minOf(n, remaining))
-                                }
+                                synchronized(buf) { buf.append(tmp, n) }
                             }
                         }
                     }
@@ -4924,6 +5305,9 @@ class VpsLocalTools(
         /** Like [DefaultCommandRunner] but keeps the whole output up to the critic's diff limit. */
         private val FullDiffCommandRunner: CommandRunner = createCommandRunner(maxOutputChars = MAX_ADVERSARIAL_DIFF_CHARS + 1)
 
+        private const val MAX_FULL_OUTPUT_CHARS = 32_000_000
+        private val FullOutputCommandRunner: CommandRunner = createCommandRunner(maxOutputChars = MAX_FULL_OUTPUT_CHARS)
+
         /** `bash -lc` inside [workdir]. Kills the process tree when [timeoutSec] elapses (exit 124). */
         val DefaultShellRunner: ShellRunner =
             object : ShellRunner {
@@ -4950,7 +5334,7 @@ class VpsLocalTools(
                                     writableCacheDirs =
                                         listOfNotNull(
                                             System.getenv("GRADLE_USER_HOME")?.let(::File),
-                                            System.getenv("CARGO_HOME")?.let(::File),
+                                            (environment["CARGO_HOME"] ?: System.getenv("CARGO_HOME"))?.let(::File),
                                         ),
                                 ),
                         )
@@ -4961,6 +5345,7 @@ class VpsLocalTools(
                         timeoutMs = timeoutMs,
                         timeoutLabel = "${timeoutSec}s",
                         maxOutputChars = OUTPUT_CAP * 4,
+                        keepTail = true,
                     )
                 }
             }

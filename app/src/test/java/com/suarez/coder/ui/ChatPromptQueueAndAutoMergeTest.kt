@@ -1,12 +1,18 @@
 package com.suarez.coder.ui
 
 import android.app.Application
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.data.Settings
 import com.suarez.coder.execution.PersistentVpsRunnerClient
+import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.Delivery
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -169,6 +176,79 @@ class ChatPromptQueueAndAutoMergeTest {
         assertNull(vm.parseDirectChatCommand("bunu düzelt ve merge et lütfen uzun bir görev"))
         // last-known fallback: no number -> 0 until a PR is known (caller surfaces error)
         assertEquals(0, (vm.parseDirectChatCommand("merge et") as ChatViewModel.ChatDirectCommand.Merge).prNumber)
+    }
+
+    @Test
+    fun mergingIsUnderstoodInTheWordsPeopleUse() {
+        val vm = freshVm()
+        val merges = { text: String -> (vm.parseDirectChatCommand(text) as? ChatViewModel.ChatDirectCommand.Merge)?.prNumber }
+        val sayings = listOf("birleştir", "Birleştir!", "BİRLEŞTİR", "tamam birleştir", "PR'ı birleştir", "Güzel, şimdi birleştirebilirsin.", "tamam, bunu main'e birleştir")
+        assertEquals("without a pull request it may be about the code", sayings.map { null }, sayings.map(merges))
+
+        val delivery = Delivery(prUrl = "https://github.com/o/r/pull/7")
+        vm.messages += ChatMessage.Assistant("Tamam.", delivery = delivery)
+        assertEquals(sayings.map { 0 }, sayings.map(merges))
+        assertEquals(listOf(0, 0, 7), listOf("merge it", "ok, merge the PR", "#7'yi birleştir").map(merges))
+        val tasks =
+            listOf("iki fonksiyonu birleştir", "bu dosyaları birleştir", "birleştirme", "birleştirmeden önce testi düzelt", "tamam", "7", "merge main", "main'i merge et", "#8'i birleştir")
+        assertEquals(tasks.map { null }, tasks.map(merges))
+
+        vm.messages += ChatMessage.Assistant("Geri aldım.", delivery = delivery.copy(closed = true))
+        assertNull(merges("birleştir"))
+    }
+
+    @Test
+    fun mergingByItselfWaitsForTheResultOfCi() {
+        val vm = freshVm()
+        val request = { vm.buildVpsCreateJobRequest(a = vm.agent, repo = "o/r", baseBranch = "main", prompt = "x") }
+        assertFalse(client().buildCreateJobPayload(request()).has("ciInBackground"))
+        vm.settings.autoMergeOnGreenCi = true
+        assertFalse(client().buildCreateJobPayload(request()).getBoolean("ciInBackground"))
+    }
+
+    @Test
+    fun onlyGreenChecksMergeByThemselves() {
+        val merges = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val server =
+            MockWebServer().apply {
+                dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            if (request.path == "/v2/pulls/merge") merges += request.body.readUtf8()
+                            return MockResponse().setBody("""{"ok":true,"merged":true,"prNumber":7}""")
+                        }
+                    }
+                start()
+            }
+        try {
+            ChatViewModel.testPersistentRunnerFactoryOverride = { url, token -> PersistentVpsRunnerClient(url, token, http = OkHttpClient()) }
+            val vm = freshVm()
+            vm.settings.autoMergeOnGreenCi = true
+            vm.settings.sandboxUrl = server.url("/").toString().trimEnd('/')
+            vm.settings.sandboxToken = "tok"
+            vm.settings.githubToken = "gh"
+            val end = { ci: String ->
+                vm.clearChatQueue()
+                vm.enqueueChatPrompt("sonraki")
+                vm.onVpsTerminalForQueue(vm.currentSessionId, completedEvent(JSONObject().put("ciStatus", ci).put("prNumber", 7).put("prUrl", "https://github.com/o/r/pull/7")), "o/r")
+                var ticks = 0
+                while (vm.pendingChatPrompts.isNotEmpty() && !vm.chatQueuePaused && ticks++ < 400) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    Thread.sleep(5)
+                }
+            }
+            for (ci in listOf("FAILED", "PENDING", "BACKGROUND", "TIMEOUT", "")) {
+                end(ci)
+                assertTrue("$ci must stop the queue", vm.chatQueuePaused)
+            }
+            assertEquals(emptyList<String>(), merges.toList())
+            end("GREEN")
+            assertEquals(1, merges.size)
+            assertFalse(vm.chatQueuePaused)
+        } finally {
+            ChatViewModel.testPersistentRunnerFactoryOverride = null
+            server.shutdown()
+        }
     }
 
     @Test

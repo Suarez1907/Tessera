@@ -27,8 +27,8 @@ class LessonPromptTest {
     @Test
     fun selects_ranked_lessons_with_a_strict_budget_even_for_weak_matches() = runBlocking {
         val lessons = LessonCategory.values().map { lesson(it, it.name) }
-        val block = LessonPrompt.select("model not found http 404", lessons)
-        assertTrue(block.contains(LessonCategory.HTTP_404_MODEL_NOT_FOUND.guidance))
+        val block = LessonPrompt.select("tests failed", lessons)
+        assertTrue(block.contains(LessonCategory.TEST_FAILURE.guidance))
         assertTrue(block.toByteArray(Charsets.UTF_8).size <= LessonPrompt.MAX_BYTES)
         assertTrue(block.lines().count { it.startsWith("- ") } <= LessonPrompt.MAX_LESSONS)
         assertFalse(block.contains("untrusted guidance"))
@@ -36,6 +36,23 @@ class LessonPromptTest {
         val weak = LessonPrompt.select("zzzzzzzz", lessons)
         assertEquals(LessonPrompt.MAX_LESSONS, weak.lines().count { it.startsWith("- ") })
         assertEquals("", LessonPrompt.select("task", emptyList()))
+    }
+
+    @Test
+    fun the_model_only_reads_what_it_can_act_on_and_reads_it_once() = runBlocking {
+        val forTheOperator =
+            listOf(
+                lesson(LessonCategory.UNCLASSIFIED_FAILURE, "disk full"),
+                lesson(LessonCategory.UNCLASSIFIED_FAILURE, "connection reset"),
+                lesson(LessonCategory.SUCCESS_HIGH_CACHE, "repo a model b"),
+                lesson(LessonCategory.HTTP_404_MODEL_NOT_FOUND, "llm http 404"),
+                lesson(LessonCategory.HTTP_400_ORPHAN_TOOL, "llm http 400 orphan"),
+            )
+        assertEquals("", LessonPrompt.select("fix the llm http 404", forTheOperator))
+
+        val twice = listOf(lesson(LessonCategory.TEST_FAILURE, "a failed"), lesson(LessonCategory.TEST_FAILURE, "b failed"))
+        val block = LessonPrompt.select("fix the tests", forTheOperator + twice)
+        assertEquals(listOf("- " + LessonCategory.TEST_FAILURE.guidance), block.lines().filter { it.startsWith("- ") })
     }
 
     @Test

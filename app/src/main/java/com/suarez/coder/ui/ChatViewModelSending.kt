@@ -61,6 +61,7 @@ import com.suarez.coder.evolution.EvolutionWorker
 import com.suarez.coder.evolution.PendingSelfPr
 import com.suarez.coder.evolution.PrState
 import com.suarez.coder.evolution.SessionTraceRecorder
+import com.suarez.coder.execution.ChatConversation
 import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.execution.ExecutionModeResolver
 import com.suarez.coder.execution.PersistentVpsRunnerClient
@@ -94,6 +95,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -105,6 +107,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Collections
 import kotlin.coroutines.coroutineContext
@@ -131,19 +134,20 @@ fun ChatViewModel.dataDestinations(): List<String> =
         if (settings.githubToken.isNotBlank()) add("GitHub")
     }
 
-fun ChatViewModel.send(text: String) {
+/** Returns false when the draft has to stay in the composer. */
+fun ChatViewModel.send(text: String): Boolean {
+    if (goingBackIn == currentSessionId) return false
     // First message: nothing leaves the device before the user has seen where it goes (Robolectric tests skip it).
     if (!settings.dataConsentAccepted && !isRobolectricRuntime()) {
         consentPendingText = text
-        return
+        return true
     }
     // Direct merge/release commands are intercepted before any coding job starts.
     when (val cmd = parseDirectChatCommand(text)) {
         is ChatViewModel.ChatDirectCommand.Merge, is ChatViewModel.ChatDirectCommand.Release -> {
-            messages += ChatMessage.User(text.trim())
-            save()
+            say(ChatMessage.User(text.trim()))
             confirmThen(cmd)
-            return
+            return true
         }
 
         null -> {
@@ -154,17 +158,19 @@ fun ChatViewModel.send(text: String) {
         val hasLiveRun = runs[currentSessionId]?.job?.isActive == true
         val hasLiveVps = vpsJobStreams[currentSessionId]?.isActive == true
         if (hasLiveRun || hasLiveVps) {
+            // Who lets every task merge by itself wants a pull request for each, so a new, long task waits in the queue.
+            val vpsChat = vpsChats[currentSessionId]?.takeIf { hasDraft(text) && (it.goesBackOnly || !settings.autoMergeOnGreenCi || isSteeringMessage(text)) }
+            if (vpsChat != null) {
+                if (isReadingDocument()) return false
+                tellVpsJob(vpsChat, takeDraft(text).message)
+                return true
+            }
             // A follow-up steers the running work (like a terminal agent); a new, long task still waits in the queue.
-            if (text.isNotBlank() && isSteeringMessage(text)) {
-                val jobId = activeVpsJobId
-                if (hasLiveVps && !jobId.isNullOrBlank()) {
-                    steerVpsJob(jobId, text)
-                    return
-                }
+            if (text.isNotBlank() && isSteeringMessage(text) && vpsChats[currentSessionId] == null) {
                 if (hasLiveRun) {
                     messages += ChatMessage.User(text.trim())
                     steerRun(text)
-                    return
+                    return true
                 }
             }
             if (text.isNotBlank()) {
@@ -172,54 +178,42 @@ fun ChatViewModel.send(text: String) {
                 messages += ChatMessage.Notice("Sıraya eklendi (#$pos)", text.trim().take(120))
                 save(now = true)
             }
-            return
+            return true
         }
         // Aktif job kalmadıysa takılı kalan running kilidini temizle ve yeni mesajı normal gönder.
         releaseSessionLock(currentSessionId, agent)
     }
-    if (text.isBlank() && attachments.isEmpty() && docs.none { it.text != null }) return
-    if (docs.any { it.busy != null }) {
-        docStatus = "Belge hâlâ okunuyor; bitince gönder."
-        return
-    }
-    if (attachments.isNotEmpty() && !visionSupported()) {
+    if (isReadingDocument()) return false
+    if (!hasDraft(text)) return true
+    if (attachments.isNotEmpty() && !picturesGoToRunner() && !visionSupported()) {
         pendingSendText = text
         visionWarning = "Seçili model(ler)den biri görselleri göremiyor. Görseller bu modellere gönderilmez; " +
             "yalnızca bir not eklenir. Yine de gönderilsin mi? Görsel için Gemini veya görsel destekli bir OpenRouter modeli seçin."
-        return
+        return false
     }
     // Yeni görev başlarken önceki çalışmadan kalan bayat hata kartını temizle.
     runError = null
     doSend(text)
+    return true
 }
+
+private fun ChatViewModel.hasDraft(text: String): Boolean = text.isNotBlank() || attachments.isNotEmpty() || docs.any { it.text != null }
+
+private fun ChatViewModel.isReadingDocument(): Boolean {
+    if (docs.none { it.busy != null }) return false
+    docStatus = "Belge hâlâ okunuyor; bitince gönder."
+    return true
+}
+
+/** The runner shows a picture to the model that works, and when that one is blind, another model tells it what is there. */
+private fun ChatViewModel.picturesGoToRunner(): Boolean =
+    settings.sandboxUrl.isNotBlank() && runBackendFor(settings.executionMode, settings.npuGuidedVpsExecution, override = null) != RunBackend.PHONE
 
 /** A message sent while work runs: short, or not a new write task of its own. */
 internal fun isSteeringMessage(text: String): Boolean {
     val t = text.trim()
     return t.length <= com.suarez.coder.omni.OmniCapabilityRouter.OPEN_TASK_FOLLOW_UP_CHARS ||
         !com.suarez.coder.agent.ReadOnlyMismatchRecovery.hasWriteIntent(t)
-}
-
-/** Sends [text] to the running VPS job; if the job no longer takes messages, it is queued as before. */
-internal fun ChatViewModel.steerVpsJob(
-    jobId: String,
-    text: String,
-) {
-    val sid = currentSessionId
-    val clean = text.trim()
-    messages += ChatMessage.User(clean)
-    save(now = true)
-    viewModelScope.launch {
-        val delivered = runCatching { buildPersistentRunnerClient(settings.sandboxUrl).sendMessage(jobId, clean) }.getOrDefault(false)
-        if (sid != currentSessionId) return@launch
-        if (delivered) {
-            messages += ChatMessage.Notice("Mesaj çalışan işe iletildi; işçi bir sonraki turda okuyacak.")
-        } else {
-            val pos = enqueueChatPrompt(clean)
-            messages += ChatMessage.Notice("İş mesaj almıyor; sıraya eklendi (#$pos)", clean.take(120))
-        }
-        save(now = true)
-    }
 }
 
 fun ChatViewModel.steerRun(text: String) {
@@ -247,6 +241,39 @@ internal fun ChatViewModel.visionSupported(): Boolean {
     return refs.all { agent.supportsVision(it) }
 }
 
+/** The words of a message for which the user wrote none. */
+internal const val ONLY_DOCUMENTS = "Ekteki belgeyi oku."
+internal const val ONLY_PICTURES = "(Ekran görüntüsüne bak.)"
+
+/** What stood in the composer, ready to leave the phone: what looks like a secret is masked, and documents are part of the text. */
+private class Draft(
+    /** The words as the user meant them, before anything was masked. */
+    val body: String,
+    val masked: String,
+    documents: List<String>,
+    images: List<String>,
+) {
+    val message = ChatMessage.User((listOf(masked) + documents).joinToString("\n\n"), images)
+}
+
+/** Empties the composer. */
+private fun ChatViewModel.takeDraft(text: String): Draft {
+    val images = attachments.toList()
+    attachments.clear()
+    val documents =
+        docs.mapNotNull { d ->
+            d.text?.let {
+                com.suarez.coder.docs.DocumentReader
+                    .block(d.name, it)
+            }
+        }
+    docs.clear()
+    docStatus = null
+    val body = expandSkillCommand(text.trim()).ifBlank { if (documents.isNotEmpty()) ONLY_DOCUMENTS else ONLY_PICTURES }
+    val redacted = if (settings.tier0Redact) tier0().redact(body).masked else body
+    return Draft(body, noteOutboundMask(redacted), documents, images)
+}
+
 internal fun ChatViewModel.doSend(text: String) {
     previewJob?.cancel()
     preview = null
@@ -257,26 +284,12 @@ internal fun ChatViewModel.doSend(text: String) {
             emptyList()
         }
     prefetcher.clear()
-    val images = attachments.toList()
-    attachments.clear()
-    val docBlocks =
-        docs.mapNotNull { d ->
-            d.text?.let {
-                com.suarez.coder.docs.DocumentReader
-                    .block(d.name, it)
-            }
-        }
-    docs.clear()
-    docStatus = null
-    val body =
-        expandSkillCommand(
-            text.trim(),
-        ).ifBlank { if (docBlocks.isNotEmpty()) "Ekteki belgeyi oku." else "(Ekran görüntüsüne bak.)" }
-    val redacted = if (settings.tier0Redact) tier0().redact(body).masked else body
-    val masked = noteOutboundMask(redacted)
+    val draft = takeDraft(text)
+    val body = draft.body
+    val masked = draft.masked
     noteIntentHint(body)
     if (settings.tier0Classify && offline() && tier0().classify(body) != com.suarez.coder.edge.Tier0Class.COMPLEX) {
-        messages += ChatMessage.User(if (docBlocks.isEmpty()) masked else masked + "\n\n" + docBlocks.joinToString("\n\n"), images)
+        messages += draft.message
         com.suarez.coder.edge
             .PrepQueue(
                 java.io.File(getApplication<Application>().filesDir, "tier0-queue.txt"),
@@ -285,8 +298,7 @@ internal fun ChatViewModel.doSend(text: String) {
         save()
         return
     }
-    recordCheckpoint()
-    messages += ChatMessage.User(if (docBlocks.isEmpty()) masked else masked + "\n\n" + docBlocks.joinToString("\n\n"), images)
+    messages += draft.message
     if (com.suarez.coder.qa.CrashLoopRecorder
             .looksLikeCrash(body)
     ) {
@@ -312,7 +324,7 @@ internal fun ChatViewModel.doSend(text: String) {
                     bots = bots,
                     repo = activeSessionTarget.repo,
                     branch = activeSessionTarget.branch,
-                    hasAttachments = images.isNotEmpty(),
+                    hasAttachments = draft.message.images.isNotEmpty(),
                     previousCapability = lastOmniDecision?.primaryCapability,
                     openTask = com.suarez.coder.session.TaskState.from(messages).open,
                 ).also { dispatch ->
@@ -476,7 +488,7 @@ fun ChatViewModel.addImages(uris: List<Uri>) {
 
 fun ChatViewModel.removeImage(path: String) {
     attachments.remove(path)
-    runCatching { File(path).delete() }
+    viewModelScope.launch(Dispatchers.IO) { sessionStore.deletePicture(path) }
 }
 
 /** Downloads an APK found in the chat; progress and result are exposed in [downloads]. */
@@ -637,6 +649,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
     baseBranch: String,
     prompt: String,
     npuSemanticHints: org.json.JSONObject? = null,
+    conversation: PersistentVpsRunnerClient.Conversation? = null,
 ): PersistentVpsRunnerClient.CreateJobRequest {
     val singleOverride = activeSingleModelOverride(a)
     return PersistentVpsRunnerClient.CreateJobRequest(
@@ -679,6 +692,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
         // Locked red line: allowAutoMerge stays false (never forwarded as true);
         // autoRelease only fires when the prompt queue is drained.
         allowAutoMerge = false,
+        ciInBackground = !settings.autoMergeOnGreenCi,
         autoRelease = settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty(),
         // The measured champion: only values evolution moved off the default, so defaults never override settings.
         tuning =
@@ -689,6 +703,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
                         onlyChangedFrom = com.suarez.coder.evolution.science.EvolvableConfig.DEFAULT,
                     ).takeIf { it.length() > 0 }
             }.getOrNull(),
+        conversation = conversation,
     )
 }
 
@@ -738,6 +753,28 @@ internal suspend fun ChatViewModel.runVpsPersistentOrFallback(
     viewModelScope.launch(Dispatchers.Main.immediate) {
         if (sid == currentSessionId) runError = null
     }
+    val chat = VpsChatRun(work)
+    vpsChats[sid] = chat
+    try {
+        runVpsPersistent(sid, a, target, chat, agentUi, override)
+    } finally {
+        vpsChats.remove(sid, chat)
+    }
+}
+
+private suspend fun ChatViewModel.runVpsPersistent(
+    sid: String,
+    a: Agent,
+    target: ChatSessionTarget,
+    chat: VpsChatRun,
+    agentUi: AgentUi,
+    override: Route?,
+) {
+    val work = chat.work
+    // Taken now: what the user writes from here on goes to the job as a message of its own.
+    val conversation = ChatConversation.of(sid, work)
+    val promptText = lastRequestIn(work)?.text.orEmpty()
+    val prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText }
     val resolution =
         withContext(Dispatchers.IO) {
             ExecutionModeResolver.resolve(
@@ -759,6 +796,7 @@ internal suspend fun ChatViewModel.runVpsPersistentOrFallback(
     if (resolution.effective != ExecutionMode.VPS_PERSISTENT) {
         resolution.notice?.let { work += ChatMessage.Notice(it) }
         agentUi.update()
+        vpsChats.remove(sid, chat)
         withCompactionLock(sid) { a.run(work, agentUi, override) }
         return
     }
@@ -776,10 +814,6 @@ internal suspend fun ChatViewModel.runVpsPersistentOrFallback(
                 target.repo,
             ).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
     val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
-    val promptText =
-        (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
-            ?.text
-            .orEmpty()
     a.wheelController.selectGear(
         com.suarez.coder.wheel.WheelGearAndThinkingController.GearSelectionInput(
             estimatedFileCount = settings.contextFiles.size,
@@ -800,23 +834,19 @@ internal suspend fun ChatViewModel.runVpsPersistentOrFallback(
     }
     a.notifyWheelTelemetry()
     val client = buildPersistentRunnerClient(targetUrl)
-    try {
-        withContext(Dispatchers.IO) { client.refreshInstalledTools() }
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: Throwable) {
-    }
-    noteDuplicateVpsJob(promptText, work)
+    refreshInstalledToolsLater(client)
+    if (conversation == null || conversation.history.isEmpty()) noteDuplicateVpsJob(promptText, work)
     val req =
         buildVpsCreateJobRequest(
             a = a,
             repo = repo,
             baseBranch = baseBranch,
-            prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText },
+            prompt = prompt,
+            conversation = conversation,
         )
     val created =
         try {
-            withContext(Dispatchers.IO) { client.createJob(req) }
+            withContext(Dispatchers.IO) { ChatConversation.start(client, req) }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -839,15 +869,26 @@ internal suspend fun ChatViewModel.runVpsPersistentOrFallback(
             updateEffectiveModeUi(fallback, msg, fellBack = true)
             work += ChatMessage.Notice(msg)
             agentUi.update()
+            vpsChats.remove(sid, chat)
             withCompactionLock(sid) { a.run(work, agentUi, override) }
             return
         }
 
     clearPendingVoiceTranscript()
-    work += ChatMessage.Notice("VPS Persistent görev başlatıldı (${created.jobId})")
-    agentUi.update()
-    streamCreatedVpsJob(sid, a, target, work, agentUi, repo, client, created)
+    vpsJobPrompts[sid] = prompt
+    streamCreatedVpsJob(sid, a, target, chat, agentUi, repo, client, created)
 }
+
+/** What the user asked for last. */
+internal fun lastRequestIn(work: List<ChatMessage>): ChatMessage.User? = work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User
+
+/** The phone's own agent wants to know what the VPS can run. No job has to wait for that. */
+private fun ChatViewModel.refreshInstalledToolsLater(client: PersistentVpsRunnerClient) {
+    if (!PersistentVpsRunnerClient.installedToolsCacheIsStale()) return
+    viewModelScope.launch(Dispatchers.IO) { runCatching { client.refreshInstalledTools() } }
+}
+
+private const val NPU_PATIENCE_MS = 2_500L
 
 /**
  * NPU-Guided Hybrid Bridge: Hibrit modda VPS sağlıklı ve erişilebilirken telefondaki gerçek NPU
@@ -863,6 +904,29 @@ internal suspend fun ChatViewModel.runNpuGuidedHybridVpsOrFallback(
     agentUi: AgentUi,
     override: Route?,
 ) {
+    val chat = VpsChatRun(work)
+    vpsChats[sid] = chat
+    try {
+        runNpuGuidedHybridVps(sid, a, target, chat, agentUi, override)
+    } finally {
+        vpsChats.remove(sid, chat)
+    }
+}
+
+private suspend fun ChatViewModel.runNpuGuidedHybridVps(
+    sid: String,
+    a: Agent,
+    target: ChatSessionTarget,
+    chat: VpsChatRun,
+    agentUi: AgentUi,
+    override: Route?,
+) {
+    val work = chat.work
+    // Taken now: what the user writes from here on goes to the job as a message of its own.
+    val conversation = ChatConversation.of(sid, work)
+    val lastUser = lastRequestIn(work)
+    val promptText = lastUser?.text.orEmpty()
+    val prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText }
     val targetUrl = settings.sandboxUrl.trim().trimEnd('/')
     val vpsHealthy =
         targetUrl.isNotBlank() &&
@@ -876,6 +940,7 @@ internal suspend fun ChatViewModel.runNpuGuidedHybridVpsOrFallback(
             }
     if (!vpsHealthy) {
         // Sessiz geri düşüş: mevcut telefon-içi Hibrit akışı aynen koşar.
+        vpsChats.remove(sid, chat)
         withCompactionLock(sid) { a.run(work, agentUi, override) }
         return
     }
@@ -887,45 +952,45 @@ internal suspend fun ChatViewModel.runNpuGuidedHybridVpsOrFallback(
                 .normalizeRepo(
                     target.repo,
                 ).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
-        val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
-        val lastUser = work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User
-        val promptText = lastUser?.text.orEmpty()
-        val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
+        // Asked at once. The hints only save the worker a search, so nobody waits for a model that is still loading.
+        val search = viewModelScope.async(Dispatchers.IO) { buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty()) }
+        val (baseBranch, hints) =
+            try {
+                resolveVpsBaseBranch(a, repo, target.branch) to withTimeoutOrNull(NPU_PATIENCE_MS) { search.await() }
+            } finally {
+                search.cancel()
+            }
         val client = buildPersistentRunnerClient(targetUrl)
-        try {
-            withContext(Dispatchers.IO) { client.refreshInstalledTools() }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-        }
-        noteDuplicateVpsJob(promptText, work)
+        refreshInstalledToolsLater(client)
+        if (conversation == null || conversation.history.isEmpty()) noteDuplicateVpsJob(promptText, work)
         val req =
             buildVpsCreateJobRequest(
                 a = a,
                 repo = repo,
                 baseBranch = baseBranch,
-                prompt = promptText,
+                prompt = prompt,
                 npuSemanticHints = hints?.toJson(),
-            ).also { vpsJobPrompts[sid] = promptText }
+                conversation = conversation,
+            )
         val created =
             try {
-                withContext(Dispatchers.IO) { client.createJob(req) }
+                withContext(Dispatchers.IO) { ChatConversation.start(client, req) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 // VPS ulaşılamadı: sessizce telefon-içi Hibrit akışına geri düş.
+                vpsChats.remove(sid, chat)
                 withCompactionLock(sid) { a.run(work, agentUi, override) }
                 return
             }
         clearPendingVoiceTranscript()
+        vpsJobPrompts[sid] = prompt
         val hintCount = hints?.topFiles?.size ?: 0
-        work +=
-            ChatMessage.Notice(
-                "NPU-guided VPS görev başlatıldı (${created.jobId})" +
-                    if (hintCount > 0) " · $hintCount dosya NPU ipucu" else "",
-            )
-        agentUi.update()
-        streamCreatedVpsJob(sid, a, target, work, agentUi, repo, client, created)
+        if (hintCount > 0) {
+            work += ChatMessage.Notice("NPU-guided VPS görev başlatıldı (${created.jobId}) · $hintCount dosya NPU ipucu")
+            agentUi.update()
+        }
+        streamCreatedVpsJob(sid, a, target, chat, agentUi, repo, client, created)
     } finally {
         val seal =
             a.npuImpact.endRun(
@@ -997,15 +1062,19 @@ internal suspend fun ChatViewModel.streamCreatedVpsJob(
     sid: String,
     a: Agent,
     target: ChatSessionTarget,
-    work: MutableList<ChatMessage>,
+    chat: VpsChatRun,
     agentUi: AgentUi,
     repo: String,
     client: PersistentVpsRunnerClient,
     created: PersistentVpsRunnerClient.CreatedJob,
 ) {
+    val work = chat.work
+    val snap = chat.snapshot()
+    // The chat already shows part of a job that it only joined.
+    val seen = withContext(Dispatchers.IO) { sessionStore.getMeta(sid)?.takeIf { it.vpsJobId == created.jobId }?.lastVpsEventId }
     withContext(Dispatchers.IO) {
-        sessionStore.save(sid, work.toList(), repo, a.sessionCost(work), target.branch, target.projectId)
-        sessionStore.updateVpsJob(sid, created.jobId, null, repo)
+        sessionStore.save(sid, snap, repo, a.sessionCost(snap), target.branch, target.projectId)
+        sessionStore.updateVpsJob(sid, created.jobId, seen, repo)
         val updated = sessionStore.list()
         viewModelScope.launch(Dispatchers.Main.immediate) { sessions = updated }
     }
@@ -1015,6 +1084,7 @@ internal suspend fun ChatViewModel.streamCreatedVpsJob(
             activeVpsJobPaused = false
         }
     }
+    vpsJobStarted(sid, chat, created.jobId)
     val currentJob = coroutineContext[Job]
     if (currentJob != null) {
         vpsJobStreams[sid] = currentJob
@@ -1027,15 +1097,17 @@ internal suspend fun ChatViewModel.streamCreatedVpsJob(
             streamVpsJobEvents(
                 sid = sid,
                 jobId = created.jobId,
-                initialLastEventId = null,
+                initialLastEventId = seen,
                 client = client,
-                work = work,
+                chat = chat,
                 agentUi = agentUi,
                 repo = repo,
                 onObservedTool = { name -> a.npuImpact.noteToolCall(name) },
             )
-        applyVpsTerminalOutcome(sid, terminal, work, usageMark)
-        onVpsTerminalForQueue(sid, terminal, repo)
+        val unheard = unheardIn(chat, terminal)
+        applyVpsTerminalOutcome(sid, terminal, chat, usageMark)
+        onVpsTerminalForQueue(sid, terminal, repo, unheard)
+        agentUi.streamText(null)
         agentUi.update()
         if (terminal != null) {
             withContext(Dispatchers.IO) {
@@ -1070,6 +1142,20 @@ internal fun ChatViewModel.reconnectActiveVpsJob(
     if (targetUrl.isBlank()) return null
     val existing = vpsJobStreams[sid]
     if (existing?.isActive == true) return existing
+    return followVpsJob(sid, targetUrl, lastEventId) { cleanJobId }
+}
+
+/**
+ * Follows a job on the VPS that is no run of the chat: one that the app finds again, or one that only takes the code back.
+ * [begin] gives its id, and may start it for that. [known] is the chat when it is at hand; otherwise it is loaded.
+ */
+internal fun ChatViewModel.followVpsJob(
+    sid: String,
+    baseUrl: String,
+    lastEventId: String? = null,
+    known: VpsChatRun? = null,
+    begin: suspend (PersistentVpsRunnerClient) -> String,
+): Job {
     val targetSnapshot = targetForSession(sid).copy()
     vpsRunTargets[sid] = targetSnapshot
 
@@ -1082,15 +1168,16 @@ internal fun ChatViewModel.reconnectActiveVpsJob(
                     meta?.repo?.takeIf { it.isNotBlank() } ?: settings.contextRepo.ifBlank { settings.defaultRepo }
                 }
             val reqTitle = meta?.title.orEmpty().ifBlank { repo }
-            val loaded = sessionStore.load(sid)
-            val work = Collections.synchronizedList(ArrayList<ChatMessage>(loaded))
+            val chat = known ?: VpsChatRun(Collections.synchronizedList(ArrayList<ChatMessage>(sessionStore.load(sid))))
+            val work = chat.work
+            val loaded = chat.snapshot()
+            vpsChats[sid] = chat
             val priorObservedStep = maxObservedStepInMessages(loaded)
             viewModelScope.launch(Dispatchers.Main.immediate) {
                 if (sid == currentSessionId) {
                     val reconnectT0 = clockMs()
-                    activeVpsJobId = cleanJobId
                     running = true
-                    status = "VPS görevine bağlanılıyor ($cleanJobId)…"
+                    status = if (chat.goesBackOnly) TAKING_CODE_BACK else "VPS görevine bağlanılıyor…"
                     if (runStartedAtMs <= 0L) runStartedAtMs = reconnectT0
                     lastMeaningfulProgressMs = maxOf(lastMeaningfulProgressMs, reconnectT0)
                     liveStepCount = maxOf(liveStepCount, priorObservedStep, 1)
@@ -1151,26 +1238,35 @@ internal fun ChatViewModel.reconnectActiveVpsJob(
                     ) = false
                 }
 
-            val client = buildPersistentRunnerClient(targetUrl)
+            val client = buildPersistentRunnerClient(baseUrl)
             resetVpsWheelCacheAccumulators()
-            var terminal: PersistentVpsRunnerClient.JobEvent? = null
             try {
                 val usageMark = synchronized(work) { work.size }
-                terminal =
+                val jobId = begin(client)
+                withContext(Dispatchers.Main.immediate) {
+                    vpsJobStarted(sid, chat, jobId)
+                    if (sid == currentSessionId) activeVpsJobId = jobId
+                }
+                val terminal =
                     streamVpsJobEvents(
                         sid = sid,
-                        jobId = cleanJobId,
+                        jobId = jobId,
                         initialLastEventId = lastEventId,
                         client = client,
-                        work = work,
+                        chat = chat,
                         agentUi = agentUi,
                         repo = repo,
                         initialObservedStep = priorObservedStep,
                         onObservedTool = { name -> agent.npuImpact.noteToolCall(name) },
                     )
-                applyVpsTerminalOutcome(sid, terminal, work, usageMark)
-                onVpsTerminalForQueue(sid, terminal, repo)
-                if (terminal != null) {
+                if (chat.goesBackOnly) {
+                    wayBackEnded(sid, chat, terminal)
+                } else {
+                    val unheard = unheardIn(chat, terminal)
+                    applyVpsTerminalOutcome(sid, terminal, chat, usageMark)
+                    onVpsTerminalForQueue(sid, terminal, repo, unheard)
+                }
+                if (terminal != null || chat.goesBackOnly) {
                     val finalSnap = synchronized(work) { work.toList() }
                     saveSession(sid, finalSnap, now = true, target = target)
                     sessionStore.save(sid, finalSnap, repo, agent.sessionCost(finalSnap), target.branch, target.projectId)
@@ -1180,7 +1276,7 @@ internal fun ChatViewModel.reconnectActiveVpsJob(
                         sessions = updatedList
                         if (sid == currentSessionId) sync(finalSnap)
                     }
-                    notifyVpsOutcome(terminal, reqTitle, repo)
+                    if (terminal != null && !chat.goesBackOnly) notifyVpsOutcome(sid, terminal, reqTitle, repo)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -1189,25 +1285,27 @@ internal fun ChatViewModel.reconnectActiveVpsJob(
                 // same error on every launch, so the job is dropped and the chat says where to look for the result.
                 val gone = (e as? PersistentVpsRunnerClient.PersistentRunnerException)?.code == 404
                 if (gone) sessionStore.clearVpsJob(sid)
-                val errNotice =
-                    ChatMessage.Notice(
+                if (chat.goesBackOnly) {
+                    wayBackEnded(sid, chat, end = null, isOutdated = gone && chat.jobId == null)
+                } else {
+                    val text =
                         if (gone) {
-                            "VPS bu işi artık tanımıyor ($cleanJobId). Sonucu GitHub'daki dal veya PR'dan kontrol et."
+                            "VPS bu işi artık tanımıyor (${chat.jobId}). Sonucu GitHub'daki dal veya PR'dan kontrol et."
                         } else {
-                            "VPS Persistent yeniden bağlanma hatası ($cleanJobId): ${e.message ?: e::class.java.simpleName}"
-                        },
-                        isError = true,
-                    )
-                work += errNotice
+                            "VPS Persistent yeniden bağlanma hatası (${chat.jobId}): ${e.message ?: e::class.java.simpleName}"
+                        }
+                    work += ChatMessage.Notice(text, isError = true)
+                }
                 val snap = synchronized(work) { work.toList() }
                 saveSession(sid, snap, now = true, target = target)
                 viewModelScope.launch(Dispatchers.Main.immediate) {
                     if (sid == currentSessionId) {
                         sync(snap)
-                        runError = e.message?.take(300)
+                        if (!chat.goesBackOnly) runError = e.message?.take(300)
                     }
                 }
             } finally {
+                vpsChats.remove(sid, chat)
                 vpsJobStreams.remove(sid)
                 vpsRunTargets.remove(sid)
                 viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -1294,11 +1392,14 @@ internal fun ChatViewModel.upsertVpsUsageRecord(
                 ),
             actualUsd = if (snap.hasEstimatedUsd) snap.estimatedUsd else null,
             label = "VPS Persistent",
+            elapsedMs = snap.effectiveElapsedMs,
         )
     return synchronized(work) {
-        if (existingIndex in work.indices && (work[existingIndex] as? ChatMessage.UsageRecord)?.role == "vps") {
-            work[existingIndex] = record
-            existingIndex
+        // A message before the record can be gone by now (JobTranscript.takeBack), so it may stand a little earlier.
+        val at = (existingIndex downTo existingIndex - 2).firstOrNull { (work.getOrNull(it) as? ChatMessage.UsageRecord)?.role == "vps" }
+        if (existingIndex >= 0 && at != null) {
+            work[at] = record
+            at
         } else {
             work += record
             work.lastIndex
@@ -1306,17 +1407,28 @@ internal fun ChatViewModel.upsertVpsUsageRecord(
     }
 }
 
+/** What a job does for itself. It shows in the line below the chat while it happens, and is no message of the chat. */
+private val QUIET_VPS_EVENTS =
+    setOf(
+        "ci", "complexity_route", "context_compacted", "core_checkpoint_restored", "core_layer_off", "core_note", "core_rewind", "delivery", "effort_adjusted", "gear",
+        "gradle", "handoff", "harness_mode", "job_started", "llm_retry", "npu_hints", "post_pr_finalize", "pr_ready", "prefix_invariant", "prefix_pinning", "price_fallback",
+        "provider_switch_deferred", "queued", "readonly_report", "rebase", "slot_released", "swarm_decision", "task_map", "thinking", "tool_output_budget",
+        "tool_result_compaction", "user_message", "verifier_result", "verify", "wip_checkpoint", "worktree",
+    )
+
 internal suspend fun ChatViewModel.streamVpsJobEvents(
     sid: String,
     jobId: String,
     initialLastEventId: String?,
     client: PersistentVpsRunnerClient,
-    work: MutableList<ChatMessage>,
+    chat: VpsChatRun,
     agentUi: AgentUi,
     repo: String,
     initialObservedStep: Int = 0,
     onObservedTool: ((String) -> Unit)? = null,
 ): PersistentVpsRunnerClient.JobEvent? {
+    val work = chat.work
+    val live = LiveReply()
     val streamBuf = StringBuilder()
     lastVisualProof = null
     var currentStatus = ""
@@ -1330,10 +1442,16 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
     return client.streamEvents(
         jobId = jobId,
         initialLastEventId = initialLastEventId,
+        live = true,
         onEvent = { evt ->
             // The stream is read on IO; everything below touches Compose state and the shared work list, which
             // must only change on the main thread (concurrent modification, lost or doubled messages).
             withContext(Dispatchers.Main.immediate) mainCtx@{
+                if (evt.type == "live") {
+                    evt.json?.let { live.show(it, agentUi) }
+                    agentUi.meaningfulProgress(clockMs())
+                    return@mainCtx
+                }
                 val toolLabel = evt.json?.optString("tool")?.takeIf { it.isNotBlank() }
                 toolLabel?.let {
                     lastToolLabel = it
@@ -1346,6 +1464,19 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                 val text = evt.message
                 val incomingStep = extractVpsEventStep(evt)
                 val now = clockMs()
+                if (chat.transcript.take(kind, evt.json, jobId)) {
+                    live.clear(agentUi)
+                    currentStatus = ""
+                    agentUi.status(null)
+                    if (incomingStep != null) {
+                        observedStepCount = maxOf(observedStepCount, incomingStep)
+                        agentUi.step(observedStepCount, toolLabel)
+                    }
+                    if (kind == "delivered") notePrFromEvent(evt.json, sid, repo)
+                    agentUi.meaningfulProgress(now)
+                    agentUi.update()
+                    return@mainCtx
+                }
                 when (kind) {
                     "status", "progress", "phase", "step" -> {
                         if (incomingStep != null || kind == "step" || kind == "progress") {
@@ -1415,7 +1546,7 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
 
                     "assistant", "message" -> {
                         streamBuf.setLength(0)
-                        agentUi.streamText(null)
+                        live.clear(agentUi)
                         agentUi.meaningfulProgress(now)
                         if (text.isNotBlank()) {
                             work += ChatMessage.Assistant(text)
@@ -1464,7 +1595,7 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                         // Canlı VPS çark telemetrisi (NPU Wheel v2 kartı). Ham gövde saklanmaz.
                         evt.json?.let { applyVpsWheelEvent(kind, it) }
                         agentUi.meaningfulProgress(now)
-                        if (text.isNotBlank()) {
+                        if (text.isNotBlank() && kind == "failure_chord") {
                             work += ChatMessage.Notice(text)
                             agentUi.update()
                         }
@@ -1492,9 +1623,6 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                                 work += ChatMessage.Notice(noticeText, isError = true)
                                 agentUi.update()
                             }
-                        } else if (!evt.isTerminal && text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
                         }
                         agentUi.meaningfulProgress(now)
                     }
@@ -1560,7 +1688,7 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                                 agentUi.status(clean)
                             }
                             agentUi.meaningfulProgress(now)
-                            if (text.isNotBlank()) {
+                            if (text.isNotBlank() && kind !in QUIET_VPS_EVENTS) {
                                 work += ChatMessage.Notice(text)
                                 agentUi.update()
                             }
@@ -1681,11 +1809,23 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
     sid: String,
     terminal: PersistentVpsRunnerClient.JobEvent?,
     repo: String,
+    unheard: List<String> = emptyList(),
 ) {
+    // Whatever comes next starts after the run has ended for good. Its end frees the chat, and would free it from the next run.
+    val ending = runs[sid]?.job ?: vpsJobStreams[sid]
+    if (unheard.isNotEmpty()) {
+        viewModelScope.launch {
+            ending?.join()
+            sendAgain(sid, unheard)
+        }
+    }
     if (sid != currentSessionId) return
     notePrFromEvent(terminal?.json, sid, repo)
     // Every finished real task feeds the measured evolution (scenario pool + regression watch of the champion).
-    run {
+    // An answer is no task: it can neither pass nor fail.
+    if (terminal?.isAnswer == true) {
+        vpsJobPrompts.remove(sid)
+    } else {
         val pr = terminal?.telemetry?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.second ?: 0
         // A job that changed nothing is not a success for the regression watch (it used to count as one).
         val readOnlyJob = terminal?.json?.toString()?.contains("Salt-okunur") == true
@@ -1707,7 +1847,9 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
     val failed = terminal == null || terminal.isFailed || terminal.isCancelled || terminal.isStalled
     viewModelScope.launch(Dispatchers.IO) {
         var mergedVerified = alreadyMerged
-        if (!failed && settings.autoMergeOnGreenCi && !mergedVerified) {
+        // The setting says "on green CI", and the runner's merge call does not look at the checks.
+        val green = terminal?.json?.optString("ciStatus") == "GREEN"
+        if (!failed && green && settings.autoMergeOnGreenCi && !mergedVerified) {
             // Only this job's own PR in this repo (never a number left over from another session).
             val n = snap?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.takeIf { it.first.equals(repo, true) }?.second ?: 0
             if (n > 0 && repo.isNotBlank() && settings.githubToken.isNotBlank()) {
@@ -1719,8 +1861,9 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
                     }.getOrDefault(false)
             }
         }
-        val next = advanceChatQueueAfterTerminal(terminal, mergedVerified)
+        val next = if (unheard.isEmpty()) advanceChatQueueAfterTerminal(terminal, mergedVerified) else null
         val releaseDue = !failed && shouldPublishReleaseOnQueueEnd(mergedVerified)
+        ending?.join()
         viewModelScope.launch(Dispatchers.Main.immediate) {
             if (releaseDue) publishReleaseNow(snap?.releaseTag.orEmpty())
             if (next != null) doSend(next)
@@ -1731,10 +1874,12 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
 internal fun ChatViewModel.applyVpsTerminalOutcome(
     sid: String,
     terminal: PersistentVpsRunnerClient.JobEvent?,
-    work: MutableList<ChatMessage>,
+    chat: VpsChatRun,
     usageMark: Int = 0,
 ) {
     if (terminal == null) return
+    val work = chat.work
+    if (terminal.isStalled || terminal.isFailed || terminal.isCancelled) chat.transcript.abort()
     val snap =
         terminal.telemetry?.let { base ->
             if (base.visualProof == null && lastVisualProof != null) base.copy(visualProof = lastVisualProof) else base
@@ -1771,7 +1916,9 @@ internal fun ChatViewModel.applyVpsTerminalOutcome(
 
         else -> {
             val answer = msgText.ifBlank { "VPS Persistent görevi tamamlandı." }
-            val alreadyAdded = (work.lastOrNull() as? ChatMessage.Assistant)?.text == answer
+            val alreadyAdded =
+                chat.transcript.finish(terminal, snap?.model.orEmpty()) ||
+                    (work.lastOrNull() as? ChatMessage.Assistant)?.text == answer
             if (!alreadyAdded) {
                 val report = snap?.let { deliveryReportFromSnapshot(it) }
                 val model = snap?.model?.ifBlank { null }
@@ -1827,6 +1974,7 @@ internal fun ChatViewModel.deliveryReportFromSnapshot(snap: PersistentVpsRunnerC
 }
 
 internal fun ChatViewModel.notifyVpsOutcome(
+    sid: String,
     terminal: PersistentVpsRunnerClient.JobEvent,
     reqTitle: String,
     repo: String,
@@ -1836,13 +1984,14 @@ internal fun ChatViewModel.notifyVpsOutcome(
             terminal.isStalled -> TaskNotificationOutcome.WATCHDOG_STAGNATION
             terminal.isFailed -> TaskNotificationOutcome.HARD_STOP
             terminal.isCancelled -> return
+            onScreen && sid == currentSessionId -> return
             else -> TaskNotificationOutcome.COMPLETED
         }
     CoderMissionNotification.notifyTaskOutcome(
         getApplication(),
         outcome,
         reqTitle.ifBlank { repo },
-        terminal.message,
+        terminal.answer.ifEmpty { terminal.message },
     )
 }
 
@@ -2181,7 +2330,7 @@ internal fun ChatViewModel.launchRunNow(
                         )?.text
                             .orEmpty()
                             .take(280)
-                    notifyOutcome = TaskNotificationOutcome.COMPLETED
+                    notifyOutcome = TaskNotificationOutcome.COMPLETED.takeUnless { onScreen && sid == currentSessionId }
                     notifyDetail = if (answer.isBlank()) "Süre: $elapsedTr" else "Süre: $elapsedTr\n$answer"
                 }
             } catch (e: WatchdogStagnationException) {
@@ -2403,112 +2552,6 @@ fun ChatViewModel.enhancePrompt(
                     ?.let(onResult)
             }.onFailure { e -> if (e !is CancellationException) docStatus = "İstek iyileştirilemedi: ${e.message?.take(120)}" }
     }
-}
-
-fun ChatViewModel.rewindToTurn(turnIndex: Int) {
-    if (running) return
-    val cp = checkpoints().load().lastOrNull { it.turnIndex == turnIndex } ?: return
-    val plan = checkpoints().rewind(cp.checkpointId)
-    if (plan.git.force || plan.git.forcePushesMain) {
-        messages += ChatMessage.Notice("Geri sarma reddedildi: main dalına force-push yok.", isError = true)
-        save()
-        return
-    }
-    val kept = messages.take(plan.messageCount)
-    messages.clear()
-    messages.addAll(kept)
-    save()
-    val sha = plan.git.sha
-    if (plan.git.action == "create_branch" && !sha.isNullOrBlank() && plan.git.repo.isNotBlank()) {
-        viewModelScope.launch {
-            val r =
-                runCatchingCancellable {
-                    withContext(
-                        Dispatchers.IO,
-                    ) { agent.tools.github.createBranchAt(plan.git.repo, plan.git.branch, sha) }
-                }
-            messages +=
-                ChatMessage.Notice(
-                    r.fold({ "Geri alma dalı: ${plan.git.branch}" }, { "Dal oluşturulamadı: ${it.message?.take(160)}" }),
-                    isError = r.isFailure,
-                )
-            save()
-        }
-    } else {
-        messages += ChatMessage.Notice("Sohbet bu tura döndü.")
-        save()
-    }
-}
-
-fun ChatViewModel.forkFromTurn(turnIndex: Int) {
-    if (running) return
-    val cp = checkpoints().load().lastOrNull { it.turnIndex == turnIndex } ?: return
-    val fork = checkpoints().fork(cp.checkpointId)
-    if (fork.force) return
-    val kept = messages.take(fork.messageCount).toList()
-    val id = sessionStore.newId()
-    val sourceTarget = targetForSession(currentSessionId)
-    val forkTarget =
-        sourceTarget.copy(
-            repo = cp.repo.ifBlank { sourceTarget.repo },
-            branch = fork.branch.ifBlank { sourceTarget.branch },
-        )
-    sessionTargets[id] = forkTarget
-    viewModelScope.launch {
-        // Disk yazımı ana iş parçacığında yapılmaz (büyük sohbetlerde takılma).
-        withContext(Dispatchers.IO) {
-            sessionStore.save(id, kept, forkTarget.repo, cp.cumulativeCostUsd, forkTarget.branch, forkTarget.projectId)
-        }
-        val sha = cp.commitSha
-        if (!sha.isNullOrBlank() && cp.repo.isNotBlank()) {
-            runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(cp.repo, fork.branch, sha) } }
-        }
-        sessions = withContext(Dispatchers.IO) { sessionStore.list() }
-        openSession(id)
-        messages += ChatMessage.Notice("Bu noktadan dallanıldı: ${fork.branch}")
-        save()
-    }
-}
-
-/**
- * Sohbeti verilen mesajdan (dahil) çatallar: 0..messageIndex kopyalanır, yeni oturum açılır.
- * Geçersiz indekste null döner; istisna fırlatmaz.
- */
-suspend fun ChatViewModel.forkSessionAt(messageIndex: Int): String? {
-    val slice = ChatViewModel.forkSlice(messages.toList(), messageIndex) ?: return null
-    val sourceId = currentSessionId
-    val sourceTarget = targetForSession(sourceId).copy()
-    val repo = sourceTarget.repo.ifBlank { repoNow() }
-    val cost = runCatching { agent.sessionCost(slice) }.getOrDefault(0.0)
-    val newId = sessionStore.newId()
-    val forkTarget = sourceTarget.copy(repo = repo)
-    val saved =
-        runCatching {
-            withContext(Dispatchers.IO) {
-                sessionStore.save(newId, slice, repo, cost, forkTarget.branch, forkTarget.projectId)
-            }
-        }
-    if (saved.isFailure) return null
-    val listedAfterFork = withContext(Dispatchers.IO) { sessionStore.list() }
-    withContext(Dispatchers.Main) {
-        save(now = true)
-        releaseForegroundAgent()
-        running = false
-        status = null
-        sessionTargets[newId] = forkTarget
-        currentSessionId = newId
-        activeSessionTarget = forkTarget
-        configureAgentTarget(agent, forkTarget)
-        messages.clear()
-        messages.addAll(slice)
-        sessions = listedAfterFork
-        preview = null
-        timeline = emptyList()
-        activePlan = null
-        pauseRequested = false
-        refreshBackground()
-    }
-    return newId
 }
 
 fun ChatViewModel.approveSpec(
@@ -2877,40 +2920,6 @@ internal fun ChatViewModel.edgeBackend(): com.suarez.coder.edge.LocalEdgeModelBa
     } else {
         com.suarez.coder.edge
             .LiteRtLmBackend(path)
-    }
-}
-
-internal fun ChatViewModel.checkpoints() =
-    com.suarez.coder.session.CheckpointManager(
-        java.io.File(getApplication<Application>().filesDir, "checkpoints/$currentSessionId.json"),
-    )
-
-internal fun ChatViewModel.recordCheckpoint() {
-    val sid = currentSessionId
-    val snap = messages.toList()
-    val turns = snap.count { it is ChatMessage.User }
-    val repo = repoNow()
-    val contextRef = settings.contextRef
-    val defaultBranch = settings.defaultBranch
-    val token = settings.githubToken
-    val msgCount = snap.size
-    val cost = agent.sessionCost(snap)
-    val at = System.currentTimeMillis()
-    val dir = getApplication<Application>().filesDir
-    val github = agent.tools.github
-    viewModelScope.launch(Dispatchers.IO) {
-        val remote =
-            if (VpsBaseBranchResolver.configured(contextRef, defaultBranch) == null &&
-                repo.isNotBlank() && token.isNotBlank()
-            ) {
-                runCatching { github.defaultBranch(repo) }.getOrNull()
-            } else {
-                null
-            }
-        val branch = VpsBaseBranchResolver.resolve(contextRef, defaultBranch, remote)
-        com.suarez.coder.session
-            .CheckpointManager(java.io.File(dir, "checkpoints/$sid.json"))
-            .record(sid, turns, repo, branch, null, msgCount, cost, at)
     }
 }
 

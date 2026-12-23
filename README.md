@@ -24,13 +24,13 @@ Tessera Spatial UI captures (390×844dp, anonymous demo data), rendered on the J
 
 <table>
   <tr>
-    <td align="center"><b>Chat · Wheel</b></td>
+    <td align="center"><b>Chat</b></td>
     <td align="center"><b>On-Device NPU</b></td>
     <td align="center"><b>Cockpit · FinOps</b></td>
     <td align="center"><b>Role Routing</b></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/chat_wheel.png" width="210" alt="Chat — autonomous wheel telemetry" /></td>
+    <td><img src="docs/screenshots/chat_wheel.png" width="210" alt="Chat — a question gets an answer, a task becomes a pull request" /></td>
     <td><img src="docs/screenshots/npu_core.png" width="210" alt="On-device NPU — EmbeddingGemma 2" /></td>
     <td><img src="docs/screenshots/cockpit.png" width="210" alt="Cockpit — FinOps telemetry" /></td>
     <td><img src="docs/screenshots/settings_routing.png" width="210" alt="Settings — role-based routing" /></td>
@@ -71,6 +71,7 @@ flowchart LR
 - **Parallel Multi-Worktree Swarm:** Decomposes multi-module requests into disjoint file scopes across isolated git worktrees, validates each scope, and merges them into a single PR branch.
 - **Overnight Repo Gardener & Red-Team Scanner (`/v2/gardener/*`):** Runs scheduled or on-demand static security & hygiene audits in isolated worktrees and surfaces a Morning Brief in the Cockpit (`allowAutoMerge = false`, Draft PRs only).
 - **CI Autopilot & Self-Healing:** Watches GitHub Actions runs, auto-rebases stale branches, and diagnoses CI failures against isolated worktrees.
+- **One Conversation:** Every message goes to the same chat, and the agent decides whether it needs an answer or a change. Follow-ups land in the same pull request, messages sent during a job reach it, and going back to an earlier message takes the code and the pull request back too.
 - **Multimodal & Voice Input:** Dictate prompts hands-free or attach UI screenshots (`NpuVisualCodeMatcher`) to map visual issues directly to source files.
 - **Web UI Verification:** Headless Playwright verification (`verify_web_ui`) restricted to loopback targets.
 

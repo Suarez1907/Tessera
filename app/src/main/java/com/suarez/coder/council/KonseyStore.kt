@@ -106,18 +106,13 @@ object KonseyConfigSeeder {
         Provider.OPENROUTER -> {
             val metaKeys = OpenRouterCatalog.fromMeta(settings.openrouterMeta).keys.take(12).toList()
             listOf(settings.openrouterModel) + metaKeys + listOf(
-                "anthropic/claude-sonnet-4.6",
+                "anthropic/claude-sonnet-5.6",
                 "openai/gpt-5.4",
                 "deepseek/deepseek-v4-pro",
                 "qwen/qwen3.8-coder",
             )
         }
-        Provider.ANTHROPIC -> listOf(
-            settings.anthropicModel,
-            "claude-sonnet-4-6",
-            "claude-opus-4-6",
-            "claude-haiku-4-5",
-        )
+        Provider.ANTHROPIC -> listOf(settings.anthropicModel) + ModelPresetRegistry.ANTHROPIC_CURATED_MODELS
         Provider.DEEPSEEK -> listOf(
             settings.deepseekModel,
             "deepseek-reasoner",

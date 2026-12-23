@@ -7,6 +7,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
+import java.util.zip.GZIPInputStream
 
 /** Tek bir DuckDuckGo arama sonucu. */
 data class WebSearchHit(
@@ -217,6 +218,7 @@ object VpsWebTools {
         connectTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
         readTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
         resolver: (String) -> List<InetAddress> = SYSTEM_RESOLVER,
+        maxBytes: Int = MAX_BODY_BYTES,
     ): WebFetchResult {
         val target = url.trim()
         val limit = maxChars.coerceAtLeast(1)
@@ -227,7 +229,7 @@ object VpsWebTools {
                     fetcher = fetcher,
                     connectTimeoutMs = connectTimeoutMs,
                     readTimeoutMs = readTimeoutMs,
-                    maxBytes = MAX_BODY_BYTES,
+                    maxBytes = maxBytes,
                     resolver = resolver,
                 )
             val contentType =
@@ -546,7 +548,9 @@ object DefaultHttpFetcher : HttpFetcher {
                 if (stream == null) {
                     ByteArray(0)
                 } else {
-                    stream.use { it.readNBytes(req.maxBytes.coerceAtLeast(1) + 1) }
+                    // Some servers, such as Stack Exchange's, compress every answer, whether or not one asks for it.
+                    val zipped = conn.contentEncoding.equals("gzip", ignoreCase = true)
+                    stream.use { (if (zipped) GZIPInputStream(it) else it).readNBytes(req.maxBytes.coerceAtLeast(1) + 1) }
                 }
             return WebRawResponse(status, headers, body)
         } finally {

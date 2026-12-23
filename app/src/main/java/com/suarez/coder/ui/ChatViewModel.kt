@@ -602,6 +602,13 @@ class ChatViewModel(
     /** Prepared (resized JPEG) images waiting to be sent with the next message. */
     val attachments = mutableStateListOf<String>()
 
+    /** Words that return to the composer, because their message left the chat. The composer takes them once. */
+    var returnedDraft by mutableStateOf<String?>(null)
+        internal set
+
+    /** The chat that is being cut right now. Until that is done, it takes no new message. */
+    internal var goingBackIn: String? = null
+
     var visualProofEnabled by mutableStateOf(false)
         private set
     var pendingVoiceTranscript by mutableStateOf("")
@@ -777,6 +784,12 @@ class ChatViewModel(
     /** Son çark telemetri güncellemesi VPS Persistent SSE akışından geldiyse true (NPU Wheel v2 rozeti). */
     var wheelTelemetryFromVps by mutableStateOf(false)
         private set
+
+    /** The cards about plan and wheel belong to the loop that runs on the phone. Elsewhere they would only show zeros. */
+    internal val showsPlanCards: Boolean
+        get() =
+            activePlan != null ||
+                (!wheelTelemetryFromVps && wheelTelemetry.run { parallelWorkerCount > 1 || effortLowCount + effortMediumCount + highCombinedCount > 0 })
 
     /** Aktif/son VPS işinin `job_summary` olayından gelen yapılandırılmış Türkçe başarısızlık özeti. */
     var lastVpsFailureSummary by mutableStateOf<VpsFailureSummary?>(null)
@@ -977,6 +990,12 @@ class ChatViewModel(
     internal var modeOverriddenByFallback = false
     internal val vpsJobStreams = java.util.concurrent.ConcurrentHashMap<String, Job>()
     internal val lastVpsJobStreams = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /** True while the user has the app before them. Then the chat itself says that a reply is there. */
+    internal var onScreen = false
+
+    /** Chats that a job on the VPS works on right now, or will as soon as the runner has taken it. */
+    internal val vpsChats = mutableStateMapOf<String, VpsChatRun>()
     internal var persistentRunnerClientFactory: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
 
     /** A run and the chat it belongs to; it keeps going when the user switches chats (background task). */
@@ -2099,13 +2118,11 @@ class ChatViewModel(
 
     // Self-evolution state and actions: EvolutionController.kt
 
+    /** Brings the screen to [work]. Only what differs is touched, so a step that ends does not redraw the whole chat. */
     internal fun sync(work: List<ChatMessage>) {
-        if (messages.size <= work.size && messages.indices.all { messages[it] === work[it] }) {
-            for (i in messages.size until work.size) messages += work[i]
-        } else {
-            messages.clear()
-            messages.addAll(work)
-        }
+        for (i in 0 until minOf(messages.size, work.size)) if (messages[i] !== work[i]) messages[i] = work[i]
+        if (messages.size > work.size) messages.removeRange(work.size, messages.size)
+        for (i in messages.size until work.size) messages += work[i]
     }
 
     fun answer(ok: Boolean) {
@@ -2556,11 +2573,5 @@ class ChatViewModel(
                 ).take(limit)
                 .toList()
         }
-
-        /** 0..messageIndex (dahil) mesajların saf kopyası; geçersiz indekste null. */
-        internal fun forkSlice(
-            all: List<ChatMessage>,
-            messageIndex: Int,
-        ): List<ChatMessage>? = if (messageIndex < 0 || messageIndex >= all.size) null else all.take(messageIndex + 1).toList()
     }
 }

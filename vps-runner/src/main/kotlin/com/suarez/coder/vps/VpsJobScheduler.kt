@@ -54,12 +54,14 @@ class VpsJobScheduler(
     /**
      * İşi zamanlar. Slot varsa hemen başlar (queued callback çağrılmaz),
      * yoksa kuyruğa girer ve 1 tabanlı konum bildirilir.
+     * [needsSlot] false ise (sohbet mesajı) slot beklemeden başlar; iş, okumaktan fazlasını yapmadan önce [takeSlot] ile slot alır.
      * Dönen değer: hemen başladıysa coroutine, kuyruktaysa null.
      */
     fun submit(
         id: String,
         onQueued: (Int) -> Unit = {},
         onPositionChanged: (Int) -> Unit = {},
+        needsSlot: Boolean = true,
         block: suspend () -> Unit,
     ): Job? {
         val entry = Entry(id, onQueued, onPositionChanged, block)
@@ -67,7 +69,10 @@ class VpsJobScheduler(
         var started: Job? = null
         var queueChanged = false
         synchronized(lock) {
-            if (activeCountInternal < maxConcurrentJobs && queue.isEmpty()) {
+            if (!needsSlot) {
+                suspended[id] = entry
+                started = launchLocked(entry)
+            } else if (activeCountInternal < maxConcurrentJobs && queue.isEmpty()) {
                 started = startLocked(entry)
             } else {
                 queue.addLast(entry)
@@ -133,6 +138,10 @@ class VpsJobScheduler(
             waiting.complete(Unit)
             return checkNotNull(entry.coroutine)
         }
+        return launchLocked(entry)
+    }
+
+    private fun launchLocked(entry: Entry): Job {
         val job =
             scope.launch {
                 try {
@@ -156,6 +165,21 @@ class VpsJobScheduler(
             return true
         }
     }
+
+    /** Returns once the job has a slot. */
+    internal suspend fun takeSlot(id: String) {
+        if (!takeFreeSlot(id)) reacquire(id) { true }
+    }
+
+    /** Gives the job a slot if one is free and nobody waits for it. */
+    internal fun takeFreeSlot(id: String): Boolean =
+        synchronized(lock) {
+            if (running.containsKey(id)) return true
+            if (activeCountInternal >= maxConcurrentJobs || queue.isNotEmpty()) return false
+            running[id] = suspended.remove(id) ?: return false
+            activeCountInternal++
+            true
+        }
 
     internal suspend fun reacquire(id: String, ready: () -> Boolean) {
         val waiting = CompletableDeferred<Unit>()

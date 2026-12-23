@@ -28,18 +28,26 @@ class LlmRequestParamsTest {
     }
 
     @Test
-    fun workerGets8192AndReviewRolesGet4096() {
+    fun rolesThatWriteCodeGet8192AndReviewRolesGet4096() {
         // A preset this large never clamps the role cap.
         val model = "anthropic/claude-opus-4.6"
         assertTrue(ModelPresetRegistry.resolve(model).maxOutputTokens >= 8_192)
-        for (role in listOf("worker", "implementer")) {
+        for (role in listOf("worker", "implementer", "agent", "default")) {
             val p = JSONObject().also { LlmRequestParams.putOutputCap(it, model, role) }
-            assertEquals(role, if (role == "worker") 8_192 else 4_096, p.getInt("max_tokens"))
+            assertEquals(role, 8_192, p.getInt("max_tokens"))
         }
         for (role in listOf("planner", "architect", "critic", "verifier")) {
             val p = JSONObject().also { LlmRequestParams.putOutputCap(it, model, role) }
             assertEquals(role, 4_096, p.getInt("max_tokens"))
         }
+    }
+
+    @Test
+    fun aRequestedCapReplacesTheRoleCapUpToThePresetMaximum() {
+        val model = "anthropic/claude-opus-4.6"
+        val limit = ModelPresetRegistry.resolve(model).maxOutputTokens
+        assertEquals(minOf(16_384, limit), LlmRequestParams.outputCapFor(model, "critic", requested = 16_384))
+        assertEquals(limit, LlmRequestParams.outputCapFor(model, "worker", requested = Int.MAX_VALUE))
     }
 
     @Test
@@ -56,8 +64,19 @@ class LlmRequestParamsTest {
     // ---- B7: temperature per model and role ----
 
     @Test
+    fun openWeightModelsKeepTheSamplingOfTheirServer() {
+        for (model in listOf("Qwen4-35B-A3B", "deepseek/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash-1017", "Kimi-K2.7-Code", "zai.glm-4.7-flash", "openai.gpt-oss-120b-1:0", "qwen.qwen3-coder-next")) {
+            assertTrue(model, LlmRequestParams.usesVendorSampling(model))
+            assertNull(model, LlmRequestParams.temperatureFor("worker", model))
+            assertNull(model, LlmRequestParams.temperatureFor("architect", model))
+        }
+        assertFalse(LlmRequestParams.usesVendorSampling("us.amazon.ergo-1.0"))
+        assertFalse(LlmRequestParams.usesVendorSampling("us.amazon.nova-2-lite-v1:0"))
+    }
+
+    @Test
     fun temperatureIsWorker02AndPlannerArchitect03() {
-        val model = "deepseek/deepseek-v4.1-flash"
+        val model = "mistral-large-4"
         assertEquals(0.2, LlmRequestParams.temperatureFor("worker", model)!!, 0.0)
         assertEquals(0.3, LlmRequestParams.temperatureFor("planner", model)!!, 0.0)
         assertEquals(0.3, LlmRequestParams.temperatureFor("architect", model)!!, 0.0)
@@ -123,6 +142,13 @@ class LlmRequestParamsTest {
             )
         assertEquals(listOf("reasoning_effort"), d.invalidValueParams)
         assertTrue("a rejected value must never be cached as unsupported", d.unknownParams.isEmpty())
+    }
+
+    @Test
+    fun aRejectedEffortIsRecognizedInPlainWordsToo() {
+        val d = LlmRequestParams.diagnose400("""{"error":{"message":"Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."}}""")
+        assertEquals(listOf("reasoning_effort"), d.invalidValueParams)
+        assertTrue(d.unknownParams.isEmpty())
     }
 
     @Test

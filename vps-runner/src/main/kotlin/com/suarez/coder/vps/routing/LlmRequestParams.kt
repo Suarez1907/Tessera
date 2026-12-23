@@ -20,6 +20,7 @@ object LlmRequestParams {
 
     /** Effort values from highest to lowest. */
     private val EFFORT_LADDER = listOf("xhigh", "high", "medium", "low")
+    private val ABOVE_HIGH = setOf("xhigh", "max")
 
     /**
      * Models verified to accept `reasoning_effort=xhigh`. Empty on purpose: until a model is verified, xhigh is sent as high.
@@ -30,17 +31,26 @@ object LlmRequestParams {
     /** Models that reject the `temperature` field (reasoning families). Checked in addition to the preset flag. */
     private val TEMPERATURE_REJECTING_REGEX = Regex("""^(?:grok-4|o[134](?:[-.:]|$)|gpt-5)""")
 
+    /**
+     * Open-weight families whose makers publish the sampling a checkpoint was tuned for, near temperature 1. Their servers apply
+     * it when a request leaves `temperature` out. At 0.2 these models repeat themselves: Qwen4-35B-A3B sent the same search 30 times.
+     */
+    private val VENDOR_SAMPLING_REGEX = Regex("""^(?:qwen|qwq|deepseek|kimi|moonshot|glm|minimax|gpt-oss|gemma|nemotron|minicpm|mimo|step-)""")
+
     /** 400 body markers that mean the VALUE of a parameter is invalid (the parameter itself is accepted). */
     private val INVALID_VALUE_MARKERS =
-        listOf("unsupported value", "invalid value", "invalid_value", "not one of", "must be one of", "supported values are")
+        listOf("unsupported value", "invalid value", "invalid_value", "not one of", "must be one of", "supported values are", "supported types are")
 
     private val PARAMS_TO_CHECK = listOf("reasoning_effort", "temperature")
+
+    /** Roles that write code. A job with a single model gives it the role `default`. */
+    private val WORKER_ROLES = setOf("worker", "implementer", "agent", "default")
 
     private fun bareModel(model: String): String =
         model.trim().lowercase(Locale.ROOT).substringAfterLast('/')
 
     fun maxOutputTokensForRole(role: String): Int =
-        if (role.trim().equals("worker", ignoreCase = true)) WORKER_MAX_OUTPUT_TOKENS else REVIEW_MAX_OUTPUT_TOKENS
+        if (role.trim().lowercase(Locale.ROOT) in WORKER_ROLES) WORKER_MAX_OUTPUT_TOKENS else REVIEW_MAX_OUTPUT_TOKENS
 
     /**
      * Writes the output cap under the key the model accepts (`max_tokens` or `max_completion_tokens`).
@@ -50,21 +60,27 @@ object LlmRequestParams {
         payload: JSONObject,
         model: String,
         role: String,
+        requested: Int? = null,
     ) {
-        payload.put(ModelPresetRegistry.maxOutputParamName(model), outputCapFor(model, role))
+        payload.put(ModelPresetRegistry.maxOutputParamName(model), outputCapFor(model, role, requested))
     }
 
-    /** The output cap for [model] and [role]: the role cap, never above the preset's own maximum. */
+    /** The output cap for [model]: [requested], or the cap of [role] without it; never above the preset's own maximum. */
     fun outputCapFor(
         model: String,
         role: String,
-    ): Int = minOf(maxOutputTokensForRole(role), ModelPresetRegistry.resolve(model).maxOutputTokens)
+        requested: Int? = null,
+    ): Int = minOf(requested ?: maxOutputTokensForRole(role), ModelPresetRegistry.resolve(model).maxOutputTokens)
 
     /** True when the model is known to reject `temperature` (grok-4*, o1/o3/o4, gpt-5*) regardless of the preset. */
     fun rejectsTemperature(model: String): Boolean = TEMPERATURE_REJECTING_REGEX.containsMatchIn(bareModel(model))
 
+    /** True when the model runs best with the sampling its server sets by itself. Bedrock ids carry the maker before a dot. */
+    fun usesVendorSampling(model: String): Boolean =
+        bareModel(model).let { bare -> VENDOR_SAMPLING_REGEX.containsMatchIn(bare) || VENDOR_SAMPLING_REGEX.containsMatchIn(bare.substringAfter('.')) }
+
     /**
-     * Temperature for [role], or null when the model must not receive one.
+     * Temperature for [role], or null when the model must not receive one or its server knows a better one.
      * Worker uses 0.2; planner/architect use 0.3; other roles keep 0.2.
      */
     fun temperatureFor(
@@ -72,7 +88,7 @@ object LlmRequestParams {
         model: String,
     ): Double? {
         val preset = ModelPresetRegistry.resolve(model)
-        if (!preset.supportsTemperature || rejectsTemperature(model)) return null
+        if (!preset.supportsTemperature || rejectsTemperature(model) || usesVendorSampling(model)) return null
         return when (role.trim().lowercase(Locale.ROOT)) {
             "planner", "architect" -> TEMPERATURE_PLANNER
             else -> TEMPERATURE_WORKER
@@ -90,8 +106,11 @@ object LlmRequestParams {
         effort: String,
     ): String {
         val normalized = effort.trim().lowercase(Locale.ROOT)
-        return if (normalized == "xhigh" && !acceptsXhigh(model)) "high" else normalized
+        return if (normalized in ABOVE_HIGH && !acceptsXhigh(model)) "high" else normalized
     }
+
+    /** The effort a user picked for a role, or an empty text when they left it to the loop. */
+    fun chosenEffort(raw: String): String = raw.trim().lowercase(Locale.ROOT).takeIf { it in EFFORT_LADDER || it in ABOVE_HIGH }.orEmpty()
 
     /**
      * True when an empty answer most likely spent its whole output budget on reasoning: the billed output reached
@@ -128,7 +147,8 @@ object LlmRequestParams {
         val invalid = ArrayList<String>(2)
         val valueRejected = INVALID_VALUE_MARKERS.any { lower.contains(it) }
         for (param in PARAMS_TO_CHECK) {
-            if (!lower.contains(param)) continue
+            // "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."
+            if (!lower.contains(param) && !(valueRejected && lower.contains(param.replace('_', ' ')))) continue
             if (valueRejected) invalid += param else unknown += param
         }
         return Diagnosis(unknownParams = unknown, invalidValueParams = invalid)

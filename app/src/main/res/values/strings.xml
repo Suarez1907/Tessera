@@ -189,8 +189,9 @@
     <string name="ui_text_7">→</string>
     <string name="ui_coz">Çöz</string>
     <string name="ui_acmak_icin_dokun">Açmak için dokun</string>
-    <string name="ui_buraya_geri_sar">Buraya Geri Sar</string>
-    <string name="ui_buradan_catalla_fork">Buradan Çatalla (Fork)</string>
+    <string name="ui_buraya_geri_sar">Buraya geri sar</string>
+    <string name="ui_buradan_catalla_fork">Buradan yeni sohbet başlat</string>
+    <string name="ui_metni_kopyala">Metni kopyala</string>
     <string name="ui_calisma_yarida_kaldi">Çalışma yarıda kaldı</string>
     <string name="ui_sikistir_tekrar_dene">Sıkıştır &amp; Tekrar Dene</string>
     <string name="ui_parametreler">Parametreler</string>
