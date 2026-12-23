@@ -111,10 +111,10 @@ class WorktreeShellAllowlistTest {
         assertEquals(0, calls.get())
         assertNotNull(VpsLocalTools.shellBlockReason("git config --global user.name attacker"))
         // Seen in a job: `pkill -f gradle` also ends the builds of every other job on the machine.
-        for (command in listOf("pkill -f gradle; sleep 2; ./gradlew test", "cd app && killall java", "./gradlew --stop", "/usr/bin/pkill java")) {
+        for (command in listOf("pkill -f gradle; sleep 2; ./gradlew test", "cd app && killall java", "./gradlew --stop", "/usr/bin/pkill java", "python3 -m pip install --break-system-packages torch 2>&1 | tail", "cd x && PIP_BREAK_SYSTEM_PACKAGES=1 /usr/bin/pip3 install -q a b")) {
             assertNotNull(command, VpsLocalTools.shellBlockReason(command))
         }
-        for (command in listOf("kill 4711", "rg -n pkill scripts", "echo killall", "./gradlew test --tests '*StopTest'")) {
+        for (command in listOf("kill 4711", "rg -n pkill scripts", "echo killall", "./gradlew test --tests '*StopTest'", "pip install --user --break-system-packages torch", "pip install --break-system-packages --target=\$TOOLBOX/x y", "\$TMPDIR/venv/bin/pip install torch")) {
             assertNull(command, VpsLocalTools.shellBlockReason(command))
         }
         assertNull(VpsLocalTools.shellBlockReason("git config --local user.name Tessera"))

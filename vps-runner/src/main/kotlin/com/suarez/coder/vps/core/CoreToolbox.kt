@@ -686,7 +686,7 @@ internal class CoreToolbox(
                         ColabTool.NAME,
                         ColabTool.DESCRIPTION,
                         emptyList(),
-                        "command" to text("The command. Without one the call waits on for the command that still runs. When none runs it tells how many units are left, and takes no machine"),
+                        "command" to text("The command. Without one the call waits on for the command that still runs"),
                         "machine" to text(ColabTool.MACHINES).put("enum", JSONArray(ColabMachine.entries.map { it.id })),
                         "send" to paths("Files, folders or globs of the worktree to put there first; \".\" is the whole tree. Only what changed is sent"),
                         "fetch" to paths("Files, folders or globs to bring into the worktree when the command has ended"),

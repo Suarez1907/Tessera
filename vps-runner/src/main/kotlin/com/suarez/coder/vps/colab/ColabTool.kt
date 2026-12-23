@@ -321,7 +321,8 @@ class ColabTool internal constructor(
                 "image, speech and video models, OCR, embeddings), much memory, many cores for a long test suite or data job, or a program you do not trust near this server. " +
                 "Everything else belongs in run_shell, which is free and starts at once. The machine is Ubuntu with Python, PyTorch and CUDA, you are root, and it can download from the internet. " +
                 "Commands start in an empty folder that keeps the paths of the worktree. Files and installed packages stay between calls. After the last call the machine waits about 10 minutes " +
-                "for the next message of the chat; a command that still runs when you finish is ended. Let long work save its state in files."
+                "for the next message of the chat; a command that still runs when you finish is ended. Let long work save its state in files, and let it use every core and the GPU: " +
+                "test runners take one core unless told otherwise (pytest -n auto with pytest-xdist). Asked how many units are left, call this with no arguments at all: that takes no machine."
 
         internal val MACHINES: String =
             "Default: the one you have, else cpu. Take the smallest that does it; another kind gives up the one before with its files. Units an hour, about: " +
