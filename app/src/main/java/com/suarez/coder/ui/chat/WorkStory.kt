@@ -169,7 +169,7 @@ internal fun phaseOf(step: WorkStep): String =
         WorkStep.Kind.READ -> "Okuyor"
         WorkStep.Kind.SEARCH -> "Arıyor"
         WorkStep.Kind.EDIT -> "Kod yazıyor"
-        WorkStep.Kind.COMMAND -> if (TEST_COMMAND.containsMatchIn(step.target)) "Test ediyor" else "Komut çalıştırıyor"
+        WorkStep.Kind.COMMAND -> if (step.tool == WorkStep.COLAB) "Colab makinesinde çalışıyor" else if (TEST_COMMAND.containsMatchIn(step.target)) "Test ediyor" else "Komut çalıştırıyor"
         WorkStep.Kind.WEB -> if (step.tool == WorkStep.WEB_SEARCH) "İnternette arıyor" else "Sayfa okuyor"
         WorkStep.Kind.LOOK -> "Sayfaya bakıyor"
         WorkStep.Kind.PICTURE -> "Görsele bakıyor"

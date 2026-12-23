@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.suarez.coder.cost.CostBreakdown
 import com.suarez.coder.cost.FinOpsReport
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.execution.RunnerColab
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 
 /** What was spent this month, by day, by model and by repository. The cockpit and the chat show the same. */
@@ -44,6 +45,7 @@ fun SpendingContent(vm: ChatViewModel) {
         days = vm.dailyFinOpsHistory(DAYS)
         saved = vm.finOpsSummary()
     }
+    LaunchedEffect(Unit) { vm.colabCtl.look() }
     val known = costs
     if (known == null) {
         Text("Hesaplanıyor…", style = MaterialTheme.typography.bodyMedium, color = coder.muted)
@@ -66,6 +68,7 @@ fun SpendingContent(vm: ChatViewModel) {
             )
         }
     }
+    ColabUnits(vm.colabCtl.there)
     if (known.totalUsd <= 0.0) {
         Text("Henüz harcama yok. İlk işten sonra günlere, modellere ve depolara göre burada görünür.", style = MaterialTheme.typography.bodyMedium, color = coder.muted)
         return
@@ -85,6 +88,20 @@ fun SpendingContent(vm: ChatViewModel) {
         style = MaterialTheme.typography.bodySmall,
         color = coder.muted,
     )
+}
+
+/** Colab counts in units of its own, which come with the user's plan, so they stand beside the money and not in it. */
+@Composable
+internal fun ColabUnits(there: RunnerColab?) {
+    if (there?.state != RunnerColab.State.ON) return
+    Group {
+        Title("Google Colab")
+        Text(
+            "Tessera bu ay ${units(there.month)} birim kullandı" + there.balance?.let { ", ${units(it)} birim kaldı" }.orEmpty() + ". Birimler üyeliğinle gelir, yukarıdaki tutara girmez.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = coder.muted,
+        )
+    }
 }
 
 /** One bar per day; the amount stands on each, so there is no axis to read. */

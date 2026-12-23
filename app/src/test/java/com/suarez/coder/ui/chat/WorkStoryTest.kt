@@ -119,6 +119,7 @@ class WorkStoryTest {
     @Test
     fun thePhaseSaysWhatHappensNow() {
         assertEquals("Test ediyor", phaseOf(WorkStep(1, "run_shell", "./gradlew :app:testDebugUnitTest")))
+        assertEquals("Colab makinesinde çalışıyor", phaseOf(WorkStep(1, WorkStep.COLAB, "cpu-high · ./gradlew test")))
         assertEquals("Komut çalıştırıyor", phaseOf(WorkStep(1, "run_shell", "git log -3")))
         assertEquals("Kod yazıyor", phaseOf(WorkStep(1, "write_file", "a.py")))
         assertEquals("İnternette arıyor", phaseOf(WorkStep(1, "web_search", "kotlin")))

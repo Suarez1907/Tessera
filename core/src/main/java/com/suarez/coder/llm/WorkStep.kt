@@ -29,7 +29,7 @@ data class WorkStep(
                 "read_file" -> if (picture == null) Kind.READ else Kind.LOOK
                 "rg_search" -> Kind.SEARCH
                 "edit_file", "write_file" -> Kind.EDIT
-                "run_shell" -> Kind.COMMAND
+                "run_shell", COLAB -> Kind.COMMAND
                 WEB_SEARCH, "web_fetch" -> Kind.WEB
                 VIEW_PAGE -> Kind.LOOK
                 PICTURE -> Kind.PICTURE
@@ -45,7 +45,7 @@ data class WorkStep(
                 Kind.READ -> "Okuma"
                 Kind.SEARCH -> "Arama"
                 Kind.EDIT -> "Düzenleme"
-                Kind.COMMAND -> "Komut"
+                Kind.COMMAND -> if (tool == COLAB) "Colab" else "Komut"
                 Kind.WEB -> "İnternet"
                 Kind.LOOK -> "Görünüm"
                 Kind.PICTURE -> "Görseli okuyan"
@@ -73,6 +73,9 @@ data class WorkStep(
     companion object {
         const val WEB_SEARCH = "web_search"
         const val VIEW_PAGE = "view_page"
+
+        /** A command on a machine of Google Colab. Its target begins with the kind of machine. */
+        const val COLAB = "run_on_colab"
 
         /** A tool of a service that the user connected. */
         const val SERVICE = "use_service"

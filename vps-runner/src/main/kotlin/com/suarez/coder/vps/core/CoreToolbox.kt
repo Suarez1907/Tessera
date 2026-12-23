@@ -6,6 +6,8 @@ import com.suarez.coder.vps.ToolArgsRepair
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.WriteFileShrinkGuard
 import com.suarez.coder.vps.abilities.ServiceTools
+import com.suarez.coder.vps.colab.ColabMachine
+import com.suarez.coder.vps.colab.ColabTool
 import com.suarez.coder.vps.llm.Picture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -36,6 +38,8 @@ internal class CoreToolbox(
     private val pages: PageView? = null,
     /** Null when the user connected no service. */
     private val services: ServiceTools? = null,
+    /** Null when the user has not signed in to Google Colab. */
+    private val colab: ColabTool? = null,
 ) {
     data class ToolResult(
         val text: String,
@@ -50,7 +54,7 @@ internal class CoreToolbox(
     private val root = worktreeRoot.canonicalFile
     private val source = SourceSearch(VpsLocalTools.RIPGREP_AVAILABLE) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } }
 
-    val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null)
+    val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null, colab != null && !readOnly)
     val names: Set<String> = (0 until definitions.length()).mapTo(LinkedHashSet()) { definitions.getJSONObject(it).getJSONObject("function").getString("name") }
 
     /** The text of a `write_file` call that named no path. Writing a long file again would cost the model a whole reply. */
@@ -84,6 +88,7 @@ internal class CoreToolbox(
                 WebTools.SEARCH -> call.args.optString("query").trim()
                 WebTools.FETCH -> call.args.optString("url").trim()
                 ServiceTools.NAME -> call.args.optString("tool").trim()
+                ColabTool.NAME -> listOf(call.args.optString("machine").trim(), call.args.optString("command").trim()).filter { it.isNotEmpty() }.joinToString(" · ")
                 VIEW_PAGE -> call.args.optString("target").trim() + (intArg(call.args, "width")?.let { " · $it px" } ?: "")
                 else -> path.ifEmpty { editsOf(call.args).map { it.optString("path").trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ") }
             }
@@ -110,6 +115,7 @@ internal class CoreToolbox(
                 WebTools.FETCH -> ToolResult(web?.fetch(call.args) ?: NO_WEB)
                 VIEW_PAGE -> viewPage(call.args)
                 ServiceTools.NAME -> services?.use(call.args) ?: ToolResult("ERROR: no service is connected.")
+                ColabTool.NAME -> ToolResult(runOnColab(call.args, session))
                 else -> ToolResult("ERROR: there is no tool '${call.name}'. Tools: ${toolNames()}.")
             }
         } catch (e: InterruptedException) {
@@ -133,6 +139,23 @@ internal class CoreToolbox(
         commandBlock(command)?.let { return "BLOCKED: $it" }
         val timeout = args.opt("timeout_sec")?.toString()?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
         return record(command, shell.run(command, timeout), session).text
+    }
+
+    /** A build or test of the whole worktree counts there as it does here. */
+    private fun runOnColab(
+        args: JSONObject,
+        session: CoreSession,
+    ): String {
+        val tool = colab?.takeIf { !readOnly } ?: return "ERROR: Google Colab is not connected."
+        commandBlock(args.optString("command"))?.let { return "BLOCKED: $it" }
+        session.work.syncTree(tree.fingerprint())
+        val result = tool.use(args)
+        val passed = result.check
+        val command = args.optString("command").trim()
+        val kind = BuildCommands.kindOfLine(command)
+        if (passed != null && kind != null) session.work.recordCheck(CheckRun(command, kind, passed, session.work.editSeq))
+        session.work.syncTree(tree.fingerprint())
+        return result.text
     }
 
     private fun record(
@@ -540,6 +563,7 @@ internal class CoreToolbox(
             web: Boolean = false,
             pages: Boolean = false,
             services: Boolean = false,
+            colab: Boolean = false,
         ): JSONArray {
             val out = JSONArray()
             out.put(
@@ -656,6 +680,21 @@ internal class CoreToolbox(
                     ),
                 )
             }
+            if (colab) {
+                out.put(
+                    tool(
+                        ColabTool.NAME,
+                        ColabTool.DESCRIPTION,
+                        emptyList(),
+                        "command" to text("The command. Without one the call waits on for the command that still runs"),
+                        "machine" to text(ColabTool.MACHINES).put("enum", JSONArray(ColabMachine.entries.map { it.id })),
+                        "send" to paths("Files, folders or globs of the worktree to put there first; \".\" is the whole tree. Only what changed is sent"),
+                        "fetch" to paths("Files, folders or globs to bring into the worktree when the command has ended"),
+                        "minutes" to number("How long to wait for the end, default ${ColabTool.DEFAULT_MINUTES.toInt()}, max ${ColabTool.MAX_MINUTES.toInt()}. The command goes on after that"),
+                        "stop" to JSONObject().put("type", "boolean").put("description", "Ends the command that still runs"),
+                    ),
+                )
+            }
             out.put(
                 tool(
                     CoreLoop.FINISH,
@@ -668,6 +707,8 @@ internal class CoreToolbox(
         }
 
         private fun text(description: String): JSONObject = JSONObject().put("type", "string").put("description", description)
+
+        private fun paths(description: String): JSONObject = JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", description)
 
         private fun number(description: String): JSONObject = JSONObject().put("type", "integer").put("description", description)
 

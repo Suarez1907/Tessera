@@ -116,6 +116,7 @@ class EveryScreenOpensTest {
                 "Beceriler",
                 "Bağlı hizmetler",
                 "Araç Kutusu",
+                "Google Colab",
                 "Hazır komutlar",
                 "Öz-gelişim",
                 "Sunucu",

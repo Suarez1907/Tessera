@@ -56,6 +56,8 @@ import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.abilities.Abilities
+import com.suarez.coder.vps.colab.Colab
+import com.suarez.coder.vps.colab.ColabTool
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.routing.ProviderSwitchPolicy
@@ -261,6 +263,8 @@ class VpsWheelJobRunner(
         ConversationStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/conversations")),
     /** What jobs can use beyond their own tools. Null leaves them with those. */
     private val abilities: Abilities? = null,
+    /** The user's Google Colab. Null on a runner that cannot reach it. */
+    private val colab: Colab? = null,
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -1735,6 +1739,7 @@ class VpsWheelJobRunner(
                     runCatching { tools.cleanupJobWorktree(spec.repo) }
                 }
                 chat?.end()
+                colab?.jobEnded(colabOwner, stays = chat != null)
                 runCatching {
                     tools.pruneOrphanedWorktrees(
                         workspacesRoot = workspacesRoot,
@@ -5593,6 +5598,7 @@ class VpsWheelJobRunner(
                     web = webTools,
                     pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
                     abilities = offer,
+                    colab = colabTool,
                     wishes = spec.instructions,
                 )
             return CoreHarness(workdir, tools, setup, host)
@@ -5604,6 +5610,13 @@ class VpsWheelJobRunner(
             tools.toolbox = abilities.toolbox
             abilities.offerTo(workdir, spec.readOnly, hasNetwork = !tools.networkClosed)
         }
+
+        private val colabTool: ColabTool? by lazy {
+            if (spec.readOnly || tools.networkClosed || colab?.isConnected != true) null else ColabTool(colab, colabOwner, workdir, TreeState(workdir) { args -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }::files)
+        }
+
+        /** The messages of a chat share a machine. */
+        private val colabOwner: String get() = spec.conversation?.id ?: ctx.jobId
 
         /** The answer to an evaluation task is public, so its job has no internet. */
         private val webTools: WebTools? by lazy {

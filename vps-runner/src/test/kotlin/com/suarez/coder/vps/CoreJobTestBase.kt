@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.abilities.Abilities
+import com.suarez.coder.vps.colab.Colab
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -296,6 +297,7 @@ abstract class CoreJobTestBase {
 
     /** What the runner offers its jobs beyond their own tools. */
     protected var abilities: Abilities? = null
+    protected var colab: Colab? = null
 
     /** Time that passes at once, for jobs that wait for a provider. */
     protected class SkippedTime {
@@ -331,6 +333,7 @@ abstract class CoreJobTestBase {
                 pacingSleeper = wait,
                 rateBudgetScheduler = ModelRateBudgetScheduler(clockMs = { clock?.now ?: System.currentTimeMillis() }, envProvider = { null }),
                 abilities = abilities,
+                colab = colab,
             )
         val job = registry.create(spec, jobId)
         during(job)

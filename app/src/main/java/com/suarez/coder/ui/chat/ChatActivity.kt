@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
@@ -300,7 +301,7 @@ private fun CommandLine(
     val step = line.step
     val failed = step.state == WorkStep.State.FAILED
     StepRow(
-        icon = Icons.Outlined.Terminal,
+        icon = if (step.tool == WorkStep.COLAB) Icons.Outlined.Cloud else Icons.Outlined.Terminal,
         tint = if (failed) coder.warn else stepTint(step.state == WorkStep.State.RUNNING),
         title = AnnotatedString(step.target.ifBlank { step.tool }.lineSequence().first()),
         titleStyle = Mono.small,

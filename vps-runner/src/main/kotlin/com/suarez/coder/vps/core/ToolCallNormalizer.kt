@@ -1,6 +1,7 @@
 package com.suarez.coder.vps.core
 
 import com.suarez.coder.vps.abilities.ServiceTools
+import com.suarez.coder.vps.colab.ColabTool
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,6 +22,7 @@ internal object ToolCallNormalizer {
             WebTools.FETCH to listOf("webfetch", "fetch", "fetch_url", "open_url", "read_url", "browse"),
             CoreToolbox.VIEW_PAGE to listOf("verify_web_ui", "screenshot", "view_web_page"),
             ServiceTools.NAME to listOf("call_service", "mcp", "mcp_call", "call_tool"),
+            ColabTool.NAME to listOf("colab", "colab_run", "google_colab"),
         ).flatMap { (name, aliases) -> aliases.map { it to name } }.toMap()
 
     private val ARG_ALIASES =
@@ -58,6 +60,7 @@ internal object ToolCallNormalizer {
             WebTools.FETCH to setOf("url", "find", "start"),
             CoreToolbox.VIEW_PAGE to setOf("target", "serve", "width", "steps"),
             ServiceTools.NAME to setOf("tool", "arguments"),
+            ColabTool.NAME to setOf("command", "machine", "send", "fetch", "minutes", "stop"),
         )
 
     fun normalize(call: CoreToolCall): CoreToolCall {
