@@ -88,6 +88,7 @@ import com.suarez.coder.vps.core.LayerCost
 import com.suarez.coder.vps.core.LayerSwitches
 import com.suarez.coder.vps.core.PageView
 import com.suarez.coder.vps.core.PictureWords
+import com.suarez.coder.vps.core.Race
 import com.suarez.coder.vps.core.TaskContract
 import com.suarez.coder.vps.core.TreeState
 import com.suarez.coder.vps.core.WebTools
@@ -142,6 +143,7 @@ import com.suarez.coder.vps.web.OpenWebSearch
 import com.suarez.coder.vps.web.VpsWebTools
 import com.suarez.coder.vps.web.render
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -156,7 +158,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -291,6 +295,18 @@ class VpsWheelJobRunner(
         /** It says or does something, and is not just a thought. */
         val isUsable: Boolean get() = text.isNotBlank() || toolCalls.isNotEmpty()
     }
+
+    /** A worker beside the main conversation, in a worktree of its own. The user's messages do not go to it. */
+    private class SideWorker(
+        /** The name on the bill. */
+        val role: String,
+        val binding: VpsModelBinding,
+        /** Its events carry [id] under [key]. */
+        val key: String,
+        val id: String,
+        /** Events of these types stay with it. */
+        val unheard: Set<String> = emptySet(),
+    )
 
     private data class ReadSearchEntry(
         val tool: String,
@@ -5097,8 +5113,8 @@ class VpsWheelJobRunner(
         /** Connects a [CoreHarness] to this job: model calls, money, user messages and cancellation. */
         private inner class JobCoreHost(
             private val gear: WheelGear,
-            /** Set for a swarm branch. It works in its own worktree, and the user's messages go to the main conversation. */
-            private val branch: VpsParallelSwarmRunner.SubWorkerContext? = null,
+            /** Set for a worker beside the main conversation. */
+            private val side: SideWorker? = null,
         ) : CoreHost {
             /** The conversation in progress. */
             var session: CoreSession? = null
@@ -5106,14 +5122,13 @@ class VpsWheelJobRunner(
 
             /** Replies in a row that ended while the model was still thinking. */
             private var cutThoughts = 0
-            private val branchWorker = branch?.let { resolveSwarmBranchBinding(it.branchIndex, spec, freeRouter, roles).binding }
 
             /** The model at work. The main conversation can move to a stronger one while the job runs. */
-            val worker: VpsModelBinding get() = branchWorker ?: roles.outer
+            val worker: VpsModelBinding get() = side?.binding ?: roles.outer
 
             private fun backups(): List<VpsModelBinding> =
                 when {
-                    branch != null -> swarmSubWorkerFailoverCandidates(worker, roles, spec, freeRouter)
+                    side != null -> swarmSubWorkerFailoverCandidates(worker, roles, spec, freeRouter)
                     // A free job never falls back to a model that costs money.
                     freeRouter != null -> emptyList()
                     else -> distinctAvailableFailoverCandidates(worker, lowTpmLast(listOf(roles.inner) + escalationTiers + listOf(roles.architect)))
@@ -5153,7 +5168,7 @@ class VpsWheelJobRunner(
                             maxOutputTokens = CORE_MAX_OUTPUT_TOKENS,
                             mustCallTool = cutThoughts > 0,
                             streamLimits = if (mayCut) OpenAiSseReader.Limits(maxThinkingChars = CORE_MAX_THINKING_CHARS) else OpenAiSseReader.Limits(),
-                            live = ctx.live.takeIf { branch == null && toolDefinitions != null },
+                            live = ctx.live.takeIf { side == null && toolDefinitions != null },
                         )
                     }
                 cutThoughts = if (!resp.isUsable && resp.truncated) cutThoughts + 1 else 0
@@ -5209,7 +5224,7 @@ class VpsWheelJobRunner(
             ): CoreReply {
                 val current = session
                 if (current != null) {
-                    if (branch == null) {
+                    if (side == null) {
                         turn = current.turns
                         toolStep = current.toolCalls
                     }
@@ -5217,7 +5232,7 @@ class VpsWheelJobRunner(
                     // exception is the turn after a cut thought, where reading the history once more is cheaper than thinking on.
                     failureStreak = maxOf(failureStreak, current.work.sameFailureStreak())
                 }
-                watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "core_turn${branch?.subtask?.id.orEmpty()}")
+                watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "core_turn${side?.id.orEmpty()}")
                 // A cheap model makes up for its size by thinking longer, and its thinking costs next to nothing.
                 val thinksLonger = gear == WheelGear.GEAR_3_ARCHITECT || coreSwitches(worker).isOn("think", LayerCost.PAID)
                 val effort =
@@ -5230,8 +5245,8 @@ class VpsWheelJobRunner(
                         wheelNode = WheelNode.WORKER,
                         followsCutThought = cutThoughts > 0,
                     )
-                val role = if (branch == null) "worker" else "swarm"
-                val router = freeRouter?.takeIf { branch == null && freeActiveEndpointId != null } ?: return call(messages, tools, effort, role)
+                val role = side?.role ?: "worker"
+                val router = freeRouter?.takeIf { side == null && freeActiveEndpointId != null } ?: return call(messages, tools, effort, role).also(::startRace)
                 // Free tier: the pool may move to another endpoint first. What it has to say joins the conversation.
                 val history = AppendOnlyTail.of(messages)
                 val endpoint = rotateFreeTier(router, history)
@@ -5240,10 +5255,10 @@ class VpsWheelJobRunner(
                 return call(messages + added, tools, effort, role, endpoint)
             }
 
-            /** The model the user bound for the hard moments. A swarm branch and a free job work without it. */
+            /** The model the user bound for the hard moments. A worker beside the main conversation and a free job do without it. */
             private val architectBinding: VpsModelBinding?
                 get() =
-                    roles.architect.takeIf { it.model.isNotBlank() && it.baseUrl.isNotBlank() && branch == null && freeRouter == null }
+                    roles.architect.takeIf { it.model.isNotBlank() && it.baseUrl.isNotBlank() && side == null && freeRouter == null }
 
             override val architect: String?
                 get() =
@@ -5307,9 +5322,7 @@ class VpsWheelJobRunner(
 
             override suspend fun beforeTool(heavy: Boolean) {
                 if (chat == null) return
-                // Someone who asks a question hardly ever wants a build.
-                val expectsWork = !task.trimEnd().endsWith("?")
-                if (heavy) ctx.takeSlot() else if (!expectsWork || !ctx.takeFreeSlot()) return
+                if (heavy) slotLock.withLock { ctx.takeSlot() } else if (!expectsWork || !ctx.takeFreeSlot()) return
                 warmUpForCore()
             }
 
@@ -5317,6 +5330,7 @@ class VpsWheelJobRunner(
                 type: String,
                 payload: JSONObject,
             ) {
+                if (side != null && type in side.unheard) return
                 for (key in CORE_PREVIEW_KEYS) if (payload.has(key)) payload.put(key, secretMasker.mask(payload.optString(key)))
                 if (type == "tool_call") noteRecentToolCall(payload.optString("tool"), payload.optString("argsPreview"), null)
                 if (type == "tool_result") {
@@ -5324,14 +5338,15 @@ class VpsWheelJobRunner(
                     telemetry.toolLatency.recordToolCall(payload.optString("tool"), payload.optLong("durationMs"), payload.optBoolean("failed"), payload.optLong("chars"))
                     if (payload.optBoolean("testsGreen")) telemetry.recordGreenTest(payload.optInt("turn"))
                 }
-                if (branch != null) payload.put("subtaskId", branch.subtask.id)
+                if (side != null) payload.put(side.key, side.id)
                 ctx.emit(type, payload)
             }
 
             override suspend fun userMessages(): List<UserMessage> {
-                if (branch != null) return emptyList()
+                if (side != null) return emptyList()
                 val messages = hearUser()
                 if (messages.isNotEmpty()) {
+                    race?.leaveMainAlone()
                     messages.forEach { handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${it.text.take(160)}") }
                     ctx.emit("status", JSONObject().put("message", "Kullanıcı mesajı işçiye iletildi (${messages.size})"))
                 }
@@ -5346,7 +5361,81 @@ class VpsWheelJobRunner(
                 if (isZeroMarginalCostEndpoint(worker.baseUrl, worker.model, worker.provider)) 0.0 else telemetry.estimatedUsd
 
             override fun endsJob(t: Throwable): Boolean = this@JobRun.endsJob(t)
+
+            /** A first reply that only talks needs no race. */
+            private fun startRace(reply: CoreReply) {
+                if (side == null && reply.toolCalls.isNotEmpty()) raceStart.complete(Unit)
+            }
         }
+
+        /** Someone who asks a question hardly ever wants a build. */
+        private val expectsWork = !task.trimEnd().endsWith("?")
+
+        /** How many workers do the whole job side by side, see [Race]. */
+        private fun raceRunners(): Int = if (spec.readOnly || freeRouter != null || !expectsWork) 1 else spec.raceRunners.coerceIn(1, Race.MAX_RUNNERS)
+
+        /** With several models bound as workers each runner takes the next one. */
+        private fun raceBinding(number: Int): VpsModelBinding {
+            val workers = spec.bindings.filter { it.role.trim().equals("worker", ignoreCase = true) && it.model.isNotBlank() && it.baseUrl.isNotBlank() }.distinctBy(::idOf)
+            return if (workers.size > 1) workers[(number - 1) % workers.size] else roles.outer
+        }
+
+        /** Only one worker of the job at a time may wait for a slot of the server. */
+        private val slotLock = Mutex()
+
+        /** The race while it is on. */
+        @Volatile
+        private var race: Race? = null
+
+        /** Done when it is clear that the job is work: a chat shows that with the first tool call. */
+        private val raceStart = CompletableDeferred<Unit>().also { if (chat == null) it.complete(Unit) }
+
+        /** Another worker on the whole job. It starts from the same files and the same conversation as the main one. */
+        private inner class RaceRunner(
+            number: Int,
+            private val gear: WheelGear,
+            val session: CoreSession,
+        ) {
+            private val dir = File(workspacesRoot, "${ctx.jobId}-race-$number")
+            private val branch = "${spec.newBranch}-race-$number"
+            val binding = raceBinding(number)
+            private val side = SideWorker("race", binding, "runner", number.toString(), unheard = setOf("assistant", "status", "llm_retry"))
+            private var tree: TreeState? = null
+
+            suspend fun work(
+                head: String,
+                files: String,
+                base: String,
+            ): Race.Lap {
+                raceStart.await()
+                val own = toolsFactory?.invoke(spec, dir) ?: VpsLocalTools(dir)
+                own.networkClosed = tools.networkClosed
+                own.gradleExecutable = tools.gradleExecutable
+                own.shellEnvironment = tools.shellEnvironment
+                val host = JobCoreHost(gear, side)
+                val core = newCore(host, base, dir, own, budgetShare = RACE_BUDGET_SHARE)
+                withContext(Dispatchers.IO) {
+                    tools.prepareSubWorktree(spec.repo, spec.baseBranch, spec.githubToken, branch, dir, startRef = head)
+                    checkNotNull(core.toolbox.tree.restore(files)) { "the files of the job could not be copied" }
+                }
+                tree = core.toolbox.tree
+                host.session = session
+                return lapOf(core.work(session), session)
+            }
+
+            /** What its worktree holds, as a git tree. */
+            fun files(): String? = tree?.snapshot()
+
+            fun remove() = tools.cleanupSubWorktree(spec.repo, dir, branch)
+        }
+
+        private fun lapOf(
+            outcome: CoreOutcome,
+            session: CoreSession,
+        ) = Race.Lap(outcome, red = isRed(session))
+
+        /** True when the last check of the final files failed. */
+        private fun isRed(session: CoreSession): Boolean = session.work.lastCheck?.let { !it.passed && it.editSeq == session.work.editSeq } == true
 
         /**
          * How much thought the task gets. The wheel's own rules decide, unless the small decision model is switched on
@@ -5414,15 +5503,20 @@ class VpsWheelJobRunner(
         private fun coreLimits(
             worker: VpsModelBinding,
             maxTurns: Int,
+            budgetShare: Double = 1.0,
         ) = CoreLimits(
             maxTurns = maxTurns,
-            maxBudgetUsd = spec.maxBudgetUsd,
+            maxBudgetUsd = spec.maxBudgetUsd * budgetShare,
             compactAtTokens = CoreLimits.compactAtTokensOf(worker),
         )
 
         private suspend fun newCore(
             host: JobCoreHost,
             base: String,
+            root: File = workdir,
+            tools: VpsLocalTools = this.tools,
+            /** How much of the job's budget may be spent, by whomever, before this worker stops. */
+            budgetShare: Double = 1.0,
         ): CoreHarness {
             val worker = host.worker
             val setup =
@@ -5430,7 +5524,7 @@ class VpsWheelJobRunner(
                     task = task,
                     readOnly = spec.readOnly,
                     talk = chat != null,
-                    limits = coreLimits(worker, (spec.maxWorkerTurns ?: CoreLimits.DEFAULT_MAX_TURNS).coerceIn(1, 200)),
+                    limits = coreLimits(worker, (spec.maxWorkerTurns ?: CoreLimits.DEFAULT_MAX_TURNS).coerceIn(1, 200), budgetShare),
                     switches = coreSwitches(worker),
                     sections = listOf(repoRulesBlock, npuStartHints()),
                     lessons = if (isCheap(worker)) runCatching { LessonPrompt.select(task, ctx.lessons) }.getOrDefault("") else "",
@@ -5439,9 +5533,9 @@ class VpsWheelJobRunner(
                     reveal = ::revealSecret,
                     pictures = if (VisionModels.canSee(worker.model)) pictures else emptyList(),
                     web = webTools,
-                    pages = if (tools.hasBrowser) PageView(workdir, tools) else null,
+                    pages = if (tools.hasBrowser) PageView(root, tools) else null,
                 )
-            return CoreHarness(workdir, tools, setup, host)
+            return CoreHarness(root, tools, setup, host)
         }
 
         /** The answer to an evaluation task is public, so its job has no internet. */
@@ -5492,7 +5586,7 @@ class VpsWheelJobRunner(
             branch: VpsParallelSwarmRunner.SubWorkerContext,
             gear: WheelGear,
         ): VpsParallelSwarmRunner.SubWorkerOutcome {
-            val host = JobCoreHost(gear, branch)
+            val host = JobCoreHost(gear, SideWorker("swarm", resolveSwarmBranchBinding(branch.branchIndex, spec, freeRouter, roles).binding, "subtaskId", branch.subtask.id))
             val worker = host.worker
             val setup =
                 CoreHarness.Setup(
@@ -5544,11 +5638,14 @@ class VpsWheelJobRunner(
             val base: String
             var core: CoreHarness
             var session: CoreSession
+            val gear: WheelGear
+            var runners = raceRunners()
             try {
-                val gear = coreGear()
+                gear = coreGear()
                 val opening = chat?.open(idOf(roles.outer), CoreLimits.cacheLifetimeMsOf(roles.outer), resumed = spec.resumeHeadSha.isNotBlank())
                 val before = commitBeforeJob()
                 val fromBranches = coreSwarm(gear)
+                if (fromBranches.isNotBlank()) runners = 1
                 base = if (fromBranches.isBlank() && spec.resumeHeadSha.isBlank()) TreeState.HEAD else before
                 host = JobCoreHost(gear)
                 core = newCore(host, base)
@@ -5596,18 +5693,66 @@ class VpsWheelJobRunner(
                 return true
             }
 
+            /** The job as a race. Whoever wins, the main conversation goes on with the winner's files and words. */
+            suspend fun race(): CoreOutcome {
+                val head = tools.resolveHeadSha(workdir)
+                val files = core.toolbox.tree.snapshot()
+                if (head.isBlank() || files == null) return core.work(session)
+                val startedAt = watchdogClock()
+                val main = session
+                val others = (Race.MAIN + 1..runners).associateWith { RaceRunner(it, gear, main.copy()) }
+                val race =
+                    Race(
+                        runners = mapOf<Int, suspend () -> Race.Lap>(Race.MAIN to { lapOf(core.work(main), main) }) + others.mapValues { (_, one) -> suspend { one.work(head, files, base) } },
+                        onOut = { number, why ->
+                            if (raceStart.isCompleted) ctx.emit("race", JSONObject().put("runner", number).put("out", why).put("message", "Yarış: $number. işçi çekildi ($why)"))
+                        },
+                        endsJob = ::endsJob,
+                    )
+                this@JobRun.race = race
+                val announced =
+                    raceStart.invokeOnCompletion {
+                        ctx.emit("race", JSONObject().put("runners", runners).put("message", "Yarış: $runners işçi aynı işi ayrı kopyalarda yapıyor, ilk iyi sonuç kazanır"))
+                    }
+                try {
+                    val result = race.run()
+                    val winner = others[result.winner]
+                    val brought = winner?.files()?.let { core.toolbox.tree.restore(it) }
+                    if (raceStart.isCompleted) {
+                        val seconds = (watchdogClock() - startedAt) / 1_000
+                        val message = if (winner != null && brought == null) "Yarış: ${result.winner}. işçinin dosyaları alınamadı, ana işçi sürüyor" else "Yarış: ${result.winner}. işçinin sonucu alındı ($seconds sn)"
+                        ctx.emit("race", JSONObject().put("runners", runners).put("winner", if (brought == null) Race.MAIN else result.winner).put("seconds", seconds).put("message", message))
+                    }
+                    if (winner == null) return result.outcome
+                    if (brought == null) {
+                        main.closeOpenCalls()
+                        return core.work(main)
+                    }
+                    session = winner.session
+                    // Another model's thoughts mean nothing to the one that goes on.
+                    if (!sameModelBinding(winner.binding, host.worker)) session.forgetThoughts()
+                    core = newCore(host, base)
+                    host.session = session
+                    return result.outcome
+                } finally {
+                    announced.dispose()
+                    this@JobRun.race = null
+                    withContext(NonCancellable + Dispatchers.IO) { if (raceStart.isCompleted) others.values.forEach { one -> runCatching { one.remove() } } }
+                }
+            }
+
             suspend fun work(): CoreOutcome {
                 while (true) {
                     host.session = session
-                    val outcome = core.work(session)
+                    // Only the work itself is raced. What comes after it repairs one change, and one worker does that.
+                    val outcome = if (runners > 1) race().also { runners = 1 } else core.work(session)
                     turn = session.turns
                     toolStep = session.toolCalls
-                    val last = session.work.lastCheck
                     val reason =
                         when {
                             outcome.stop == CoreStop.BUDGET || outcome.stop == CoreStop.ANSWERED -> null
                             outcome.stop != CoreStop.FINISHED -> "işçi bitiremeden durdu (${outcome.stop.wire})"
-                            last != null && !last.passed && last.editSeq == session.work.editSeq -> "son doğrulama kırmızı"
+                            isRed(session) -> "son doğrulama kırmızı"
                             else -> null
                         }
                     if (reason == null || !handOver(reason)) return outcome
@@ -9362,6 +9507,9 @@ class VpsWheelJobRunner(
          * took longer than the same job with this cap.
          */
         private const val CORE_MAX_OUTPUT_TOKENS = 16_384
+
+        /** The other runners of a race stop when half of the job's budget is spent; the rest is for the main conversation. */
+        private const val RACE_BUDGET_SHARE = 0.5
 
         /** One plan in two ended without a word at 16,384 tokens: the model had thought that long. */
         private const val CORE_ARCHITECT_MAX_OUTPUT_TOKENS = 49_152

@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.concurrent.thread
 
 /** A chat on the core harness: every message is a job, and the model decides what the message needs. */
 class ChatJobTest : CoreJobTestBase() {
@@ -134,6 +135,22 @@ class ChatJobTest : CoreJobTestBase() {
         val note = lastSeen().last { "devam et" in it }
         assertTrue(note, "was not delivered. It is in the worktree again" in note && "Hello.kt" in note)
         assertTrue(on("feat/chat-2", "Hello").orEmpty().contains("\"hello world\""))
+    }
+
+    @Test
+    fun aCommandEndsWithTheJobThatIsStopped() {
+        lateinit var running: VpsJobRegistry.Job
+        reply(call("run_shell", "command" to "echo started > started; sleep 100"))
+        thread(isDaemon = true) {
+            while (!File(workspaces, "job-1/started").exists()) Thread.sleep(20)
+            registry.control(running, "cancel")
+        }
+
+        val startedAt = System.nanoTime()
+        val job = say("bir dakika bekle") { running = it }
+
+        assertEquals(job.trace(), "cancelled", job.status)
+        assertTrue("the next message need not wait for it", (System.nanoTime() - startedAt) / 1_000_000_000 < 40)
     }
 
     @Test

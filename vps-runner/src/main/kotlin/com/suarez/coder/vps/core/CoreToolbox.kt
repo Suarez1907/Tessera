@@ -6,6 +6,8 @@ import com.suarez.coder.vps.ToolArgsRepair
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.WriteFileShrinkGuard
 import com.suarez.coder.vps.llm.Picture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -112,10 +114,10 @@ internal class CoreToolbox(
     }
 
     /** Runs a command for the harness itself and records it like one the model ran. */
-    fun runForHarness(
+    suspend fun runForHarness(
         command: String,
         session: CoreSession,
-    ): CoreShell.Run = record(command, shell.run(command, CoreShell.MAX_TIMEOUT_SEC), session)
+    ): CoreShell.Run = runInterruptible(Dispatchers.IO) { record(command, shell.run(command, CoreShell.MAX_TIMEOUT_SEC), session) }
 
     private fun runShell(
         args: JSONObject,

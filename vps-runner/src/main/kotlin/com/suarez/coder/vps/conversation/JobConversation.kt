@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.conversation
 
+import com.suarez.coder.vps.core.CoreSession
 import com.suarez.coder.vps.core.HistoryCompactor
 import com.suarez.coder.vps.core.TreeState
 import com.suarez.coder.vps.llm.PictureParts
@@ -110,7 +111,7 @@ internal class JobConversation(
                 branch = if (prUrl.isNotBlank()) branch else before?.branch.orEmpty(),
                 prUrl = prUrl.ifBlank { before?.prUrl.orEmpty() },
                 worker = worker,
-                messages = masked(withAnswers(withNewestPictures(messages))),
+                messages = masked(CoreSession.withAnswers(withNewestPictures(messages), STOPPED)),
                 contextTokens = contextTokens,
                 head = head,
                 unfinished = unfinished,
@@ -226,19 +227,6 @@ internal class JobConversation(
                     room -= PictureParts.charsIn(message)
                     if (room >= 0) message else PictureParts.inWords(message)
                 }.asReversed()
-        }
-
-        /** [messages] with an answer for every tool call: a job that was stopped leaves some without, and providers refuse that. */
-        private fun withAnswers(messages: List<JSONObject>): List<JSONObject> {
-            val answered = messages.mapNotNullTo(HashSet()) { it.optString("tool_call_id").ifEmpty { null } }
-            return messages.flatMap { message ->
-                val calls = message.optJSONArray("tool_calls") ?: return@flatMap listOf(message)
-                val open = (0 until calls.length()).map { calls.getJSONObject(it) }.filter { it.optString("id") !in answered }
-                listOf(message) +
-                    open.map {
-                        JSONObject().put("role", "tool").put("tool_call_id", it.optString("id")).put("name", it.optJSONObject("function")?.optString("name").orEmpty()).put("content", STOPPED)
-                    }
-            }
         }
     }
 }

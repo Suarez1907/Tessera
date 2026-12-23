@@ -4,6 +4,8 @@ import com.suarez.coder.diff.UnifiedDiff
 import com.suarez.coder.vps.llm.ClaudeMessagesClient
 import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.UserMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
@@ -183,7 +185,9 @@ internal class CoreLoop(
                         val checks = session.work.checks.size
                         val swap = swapFor(session, call)
                         host.beforeTool(toolbox.isEdit(call) || toolbox.isCheck(call))
-                        outcome = toolbox.execute(if (swap == null) call else CoreToolCall(call.id, call.name, JSONObject(call.args.toString()).put("command", swap.command)), session)
+                        val told = if (swap == null) call else CoreToolCall(call.id, call.name, JSONObject(call.args.toString()).put("command", swap.command))
+                        // A job that is stopped interrupts the thread, so a build does not run on without it.
+                        outcome = runInterruptible(Dispatchers.IO) { toolbox.execute(told, session) }
                         outcome.failedEditPath?.let { failedEdit = it }
                         if (session.work.checks.size > checks) failedCheck = session.work.lastCheck?.passed == false
                         if (swap == null) outcome.text else "${outcome.text}\n[harness] ${swap.note}"
