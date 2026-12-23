@@ -842,7 +842,7 @@ class VpsWheelJobRunner(
             val notes =
                 listOfNotNull(
                     clash.takeIf { it.isNotEmpty() }?.let {
-                        "The pull request conflicts with the newest $base in ${it.joinToString(", ")}. To solve that, run git merge $base, keep what both sides wanted in these files and call finish; the harness makes the commit."
+                        "The pull request conflicts with the newest $base in ${it.joinToString(", ")}. To solve that, run git merge $base, keep what both sides wanted in these files and call finish; the merge is then committed for you."
                     },
                     ciNow?.await()?.putInto(workdir),
                 )
