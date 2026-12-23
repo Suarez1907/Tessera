@@ -42,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -132,7 +131,7 @@ fun BotEditorSheet(
                 value = handle,
                 onValueChange = { handle = it },
                 label = { Text(stringResource(R.string.ui_handle)) },
-                placeholder = { Text(stringResource(R.string.ui_kodcu), style = Mono.tiny) },
+                placeholder = { Text(stringResource(R.string.ui_kodcu), style = Plain.tiny) },
                 enabled = !initial.readOnly,
                 singleLine = true,
                 modifier = Modifier.weight(0.9f),
@@ -153,7 +152,7 @@ fun BotEditorSheet(
                 value = defaultRepo,
                 onValueChange = { defaultRepo = it },
                 label = { Text(stringResource(R.string.ui_varsayilan_repo)) },
-                placeholder = { Text(stringResource(R.string.ui_sahip_repo), style = Mono.tiny) },
+                placeholder = { Text(stringResource(R.string.ui_sahip_repo), style = Plain.tiny) },
                 singleLine = true,
                 modifier = Modifier.weight(1.4f),
             )
@@ -161,7 +160,7 @@ fun BotEditorSheet(
                 value = branchPrefix,
                 onValueChange = { branchPrefix = it },
                 label = { Text(stringResource(R.string.ui_dal_on_eki)) },
-                placeholder = { Text(stringResource(R.string.ui_bot), style = Mono.tiny) },
+                placeholder = { Text(stringResource(R.string.ui_bot), style = Plain.tiny) },
                 singleLine = true,
                 modifier = Modifier.weight(0.8f),
             )
@@ -185,7 +184,7 @@ fun BotEditorSheet(
                         if (policy == WorkerModelPolicy.FREE_ONLY) maxBudgetUsd = 0.0
                     },
                     shape = SegmentedButtonDefaults.itemShape(index, WorkerModelPolicy.entries.size),
-                    label = { Text(policy.label, style = Mono.tiny) },
+                    label = { Text(policy.label, style = Plain.tiny) },
                 )
             }
         }
@@ -197,7 +196,7 @@ fun BotEditorSheet(
                     selected = autonomyLevel == level,
                     onClick = { autonomyLevel = level },
                     shape = SegmentedButtonDefaults.itemShape(index, AutonomyLevel.entries.size),
-                    label = { Text(level.label, style = Mono.tiny) },
+                    label = { Text(level.label, style = Plain.tiny) },
                 )
             }
         }
@@ -269,12 +268,11 @@ fun BotEditorSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.ui_kilitli_mimara_otomatik_danis), style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text(stringResource(R.string.ui_tasarim_belirsizligi_veya_ust_uste_hata), style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_tasarim_belirsizligi_veya_ust_uste_hata), style = Plain.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = autoAskArchitect,
                 onCheckedChange = { autoAskArchitect = it },
-                activeColor = TesseraSpatialPalette.BotsFg,
                 contentDescription = "Kilitli Mimara Otomatik Danış",
             )
         }
@@ -314,13 +312,12 @@ fun BotEditorSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.ui_vps_persistent_motoru_tam_shell_worktree), style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text(stringResource(R.string.ui_ekran_kapaliyken_izole_worktree_uzerinde), style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_ekran_kapaliyken_izole_worktree_uzerinde), style = Plain.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = preferVpsPersistent && codingControlsEnabled,
                 onCheckedChange = { if (codingControlsEnabled) preferVpsPersistent = it },
                 enabled = codingControlsEnabled,
-                activeColor = TesseraSpatialPalette.BotsFg,
                 contentDescription = "VPS Persistent Motoru (Tam Shell + Worktree)",
             )
         }
@@ -331,13 +328,12 @@ fun BotEditorSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.ui_sandbox_shell_run_shell), style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text(stringResource(R.string.ui_worktree_icinde_bash_yikici_konak_komutl), style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_worktree_icinde_bash_yikici_konak_komutl), style = Plain.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = enableShellTool && codingControlsEnabled,
                 onCheckedChange = { if (codingControlsEnabled) enableShellTool = it },
                 enabled = codingControlsEnabled,
-                activeColor = TesseraSpatialPalette.BotsFg,
                 contentDescription = "Sandbox Shell (run_shell)",
             )
         }
@@ -348,13 +344,12 @@ fun BotEditorSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.ui_otomatik_rebase), style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text(stringResource(R.string.ui_push_oncesi_taban_dalinin_ustune_rebase), style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_push_oncesi_taban_dalinin_ustune_rebase), style = Plain.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = autoRebase && codingControlsEnabled,
                 onCheckedChange = { if (codingControlsEnabled) autoRebase = it },
                 enabled = codingControlsEnabled,
-                activeColor = TesseraSpatialPalette.BotsFg,
                 contentDescription = "Otomatik Rebase",
             )
         }
@@ -365,13 +360,12 @@ fun BotEditorSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.ui_github_ci_yesil_olana_kadar_takip_et), style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text(stringResource(R.string.ui_kirmizi_ci_en_fazla_3_tur_onarilir), style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_kirmizi_ci_en_fazla_3_tur_onarilir), style = Plain.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = waitForCi && codingControlsEnabled,
                 onCheckedChange = { if (codingControlsEnabled) waitForCi = it },
                 enabled = codingControlsEnabled,
-                activeColor = TesseraSpatialPalette.BotsFg,
                 contentDescription = "GitHub CI Yeşil Olana Kadar Takip Et",
             )
         }
@@ -401,7 +395,7 @@ fun BotEditorSheet(
                     onClick = {
                         categories = if (selected) categories - cat else categories + cat
                     },
-                    label = { Text(cat.label, style = Mono.tiny) },
+                    label = { Text(cat.label, style = Plain.tiny) },
                 )
             }
         }
@@ -414,12 +408,11 @@ fun BotEditorSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.ui_yalnizca_final_duraklatmada_bildir), style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text(stringResource(R.string.ui_ara_adimlarda_sessiz_kal), style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_ara_adimlarda_sessiz_kal), style = Plain.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = notifyOnlyFinal,
                 onCheckedChange = { notifyOnlyFinal = it },
-                activeColor = TesseraSpatialPalette.BotsFg,
                 contentDescription = "Yalnızca Final / Duraklatmada Bildir",
             )
         }
@@ -434,12 +427,12 @@ fun BotEditorSheet(
             Text(stringResource(R.string.uif_kalici_bellek, memoryFacts.size), style = MaterialTheme.typography.labelLarge, color = ink)
             if (memoryFacts.isNotEmpty()) {
                 TextButton(onClick = { memoryFacts = emptyList() }) {
-                    Text(stringResource(R.string.ui_tumunu_sifirla), style = Mono.tiny, color = dim)
+                    Text(stringResource(R.string.ui_tumunu_sifirla), style = Plain.tiny, color = dim)
                 }
             }
         }
         if (memoryFacts.isEmpty()) {
-            Text(stringResource(R.string.ui_henuz_kalici_bellek_notu_yok), style = Mono.tiny, color = dim)
+            Text(stringResource(R.string.ui_henuz_kalici_bellek_notu_yok), style = Plain.tiny, color = dim)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 memoryFacts.forEach { fact: BotMemoryFact ->
@@ -453,7 +446,7 @@ fun BotEditorSheet(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(fact.text, style = Mono.tiny, color = ink, modifier = Modifier.weight(1f))
+                            Text(fact.text, style = Plain.tiny, color = ink, modifier = Modifier.weight(1f))
                             IconButton(
                                 onClick = { memoryFacts = memoryFacts.filterNot { it.id == fact.id } },
                                 modifier = Modifier.size(28.dp),
@@ -556,7 +549,7 @@ private fun SafetyRuleBadge(icon: androidx.compose.ui.graphics.vector.ImageVecto
         ) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(5.dp))
-            Text(label, style = Mono.micro, color = MaterialTheme.colorScheme.onSurface)
+            Text(label, style = Plain.micro, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }

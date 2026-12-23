@@ -40,7 +40,7 @@ class VpsJobMessagesTest {
                     }
                 }
             }
-        val s = VpsHttpServer(requestedPort = 0, host = "127.0.0.1", token = "sekret", engine = engine, envProvider = { null })
+        val s = VpsHttpServer(requestedPort = 0, host = "127.0.0.1", token = "sekret", toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-tools-").toFile(), engine = engine, envProvider = { null })
         s.start()
         server = s
         val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()

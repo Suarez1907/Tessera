@@ -60,7 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.suarez.coder.ui.Mono
+import com.suarez.coder.ui.Plain
 import com.suarez.coder.ui.coder
 import com.suarez.coder.vps.AgentRoomActiveLock
 import com.suarez.coder.vps.AgentRoomMessage
@@ -334,7 +334,7 @@ private fun MessageBubble(message: AgentRoomMessage) {
                     Spacer(Modifier.weight(1f))
                     Text(
                         formatMessageTime(message.createdAtMs),
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -345,7 +345,7 @@ private fun MessageBubble(message: AgentRoomMessage) {
                 if (message.lockAction != null || message.lockResource != null) {
                     Text(
                         "Kilit: ${message.lockAction.orEmpty()} ${message.lockResource.orEmpty()}".trim(),
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

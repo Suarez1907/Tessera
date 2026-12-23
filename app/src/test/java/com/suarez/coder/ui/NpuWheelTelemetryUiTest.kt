@@ -67,9 +67,9 @@ class NpuWheelTelemetryUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithText("Cihaz-İçi NPU").assertIsDisplayed()
+        compose.onNodeWithText("Telefondaki zekâ").assertIsDisplayed()
         val list = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
-        for (kept in listOf("Cihazdaki arama modeli", "Yürütme Modu", "Arama modeli seç", "Cihaz-İçi ONNX Modeli", "Cihaz-İçi Kalkanlar")) {
+        for (kept in listOf("İşler nerede yürüsün", "Arama modeli", "Küçük dil modeli", "Telefonun kendi denetimleri")) {
             compose.onNode(list).performScrollToNode(hasText(kept))
             compose.onNodeWithText(kept).assertIsDisplayed()
             for (gone in listOf("Dual-Hub", "Kalite", "%97", "NPU ne kazandırdı")) {

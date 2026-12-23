@@ -6,6 +6,7 @@ import com.suarez.coder.gardener.GardenerRunConfig
 import com.suarez.coder.gardener.GardenerRunMode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.suarez.coder.vps.abilities.Abilities
 import com.suarez.coder.vps.bench.BenchmarkCompareHandler
 import com.suarez.coder.vps.benchmark.BenchmarkScorecard
 import com.suarez.coder.vps.benchmark.BenchmarkScorecardAggregator
@@ -57,6 +58,9 @@ import java.util.concurrent.Executors
  *  - `GET  /v2/jobs?limit=N`              → `{"ok":true,"jobs":[...]}` newest-first iş özetleri (varsayılan 20, üst sınır 50)
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
+ *  - `POST /v2/jobs/warm`                 → the user is typing; gets the repository and the model's connection ready
+ *  - `GET|PUT /v2/abilities`, `DELETE /v2/abilities/tools/{name}`, `POST /v2/abilities/services/{name}`
+ *                                         → programs, skills and services that jobs can use
  *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
  *  - `GET  /v2/jobs/{id}/pictures/{n}`    → what the worker looked at in the step whose `tool_result` has `picture: n`
  */
@@ -78,7 +82,8 @@ class VpsHttpServer(
     private val keepAliveMs: Long = 10_000L,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val envProvider: (String) -> String? = System::getenv,
-    private val toolWorkspacesRoot: File = File("/opt/workspaces/tool-endpoints"),
+    /** Holds what the runner keeps between restarts. No default: a test that forgot it would work on the live server's jobs. */
+    private val toolWorkspacesRoot: File,
     private val toolWorktreeFactory: ((String, String, File) -> VpsLocalTools)? = null,
     private val enablePricingCatalogSync: Boolean = false,
     private val githubApiBase: String = "https://api.github.com",
@@ -97,6 +102,7 @@ class VpsHttpServer(
      */
     private val chatExternalTools: Map<String, ChatToolExecutor> =
         VpsChatWebTools.defaultExecutors(File(toolWorkspacesRoot, "browser-screenshots")),
+    private val abilities: Abilities? = null,
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
     private val pendingJobStore = VpsPendingJobStore(File(toolWorkspacesRoot, "pending-jobs.json"))
@@ -219,6 +225,7 @@ class VpsHttpServer(
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/abilities") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/queue") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/chat") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
@@ -342,6 +349,14 @@ class VpsHttpServer(
             // A path of its own, so that a runner that does not know it starts no work.
             path == "/v2/jobs/go-back" && exchange.requestMethod == "POST" -> {
                 createJob(exchange, goesBackOnly = true)
+            }
+
+            path == "/v2/jobs/warm" && exchange.requestMethod == "POST" -> {
+                warmUp(exchange)
+            }
+
+            path == "/v2/abilities" || path.startsWith("/v2/abilities/") -> {
+                routeAbilities(exchange, path)
             }
 
             path == "/v2/chat/sessions" && exchange.requestMethod == "POST" -> {
@@ -1026,6 +1041,59 @@ class VpsHttpServer(
         resumableRequests.save(jobId, obj)
         launchJob(job, spec, jobId)
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
+    }
+
+    /** Answers before the work is done. Nobody has to hear that it failed: the job then does the same itself and says why. */
+    private fun warmUp(exchange: HttpExchange) {
+        val obj = readToolJson(exchange) ?: return
+        val repo = obj.optString("repo").trim()
+        val baseBranch = obj.optString("baseBranch").trim().ifEmpty { "main" }
+        if (!VpsLocalTools.isSafeRepository(repo) || !VpsLocalTools.isSafeBranch(baseBranch)) {
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Geçersiz repo veya dal adı"))
+            return
+        }
+        val githubToken = VpsJobSpec.resolveGithubToken(obj.optString("githubToken"), envProvider)
+        scope.launch { runCatching { engine.warmUp(repo, baseBranch, githubToken) } }
+        sendJson(exchange, 202, JSONObject().put("ok", true).putOpt("abilities", abilities?.stamp))
+    }
+
+    /** What jobs can use beyond their own tools: programs they installed, and the skills and services that the user keeps in the app. */
+    private fun routeAbilities(
+        exchange: HttpExchange,
+        path: String,
+    ) {
+        val name = path.removePrefix("/v2/abilities").removePrefix("/")
+        when {
+            abilities == null -> {
+                sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bu sunucuda araç kutusu yok"))
+            }
+
+            name.isEmpty() && exchange.requestMethod == "GET" -> {
+                sendJson(exchange, 200, abilities.toJson().put("ok", true))
+            }
+
+            name.isEmpty() && exchange.requestMethod == "PUT" -> {
+                val obj = readBoundedJson(exchange, MAX_ABILITIES_BYTES) ?: return
+                abilities.update(obj)
+                sendJson(exchange, 200, JSONObject().put("ok", true))
+            }
+
+            name.startsWith("tools/") && exchange.requestMethod == "DELETE" -> {
+                val isGone = abilities.toolbox.remove(name.removePrefix("tools/"))
+                sendJson(exchange, if (isGone) 200 else 404, JSONObject().put("ok", isGone))
+            }
+
+            // Asks the service again what it can do and says what went wrong.
+            name.startsWith("services/") && exchange.requestMethod == "POST" -> {
+                val config = abilities.services.configs().firstOrNull { it.name == name.removePrefix("services/") }
+                val error = if (config == null) "Böyle bir hizmet yok" else abilities.services.ask(config)
+                sendJson(exchange, if (config == null) 404 else 200, abilities.toJson().put("ok", error.isEmpty()).put("error", error))
+            }
+
+            else -> {
+                sendJson(exchange, 405, JSONObject().put("ok", false).put("error", "Yöntem desteklenmiyor"))
+            }
+        }
     }
 
     /** Registers a job unless one for the same repo and branch, or of the same chat, is still active. Returns (job, null) or (null, activeId). */
@@ -2245,7 +2313,7 @@ class VpsHttpServer(
                 return TokenScope.ADMIN
             }
             if (method == "POST") {
-                if (path == "/v2/jobs" || path == "/v2/jobs/go-back") return TokenScope.JOBS
+                if (path in JOB_POST_PATHS) return TokenScope.JOBS
                 if (CONTROL_PATH.matches(path) || MESSAGES_PATH.matches(path) || RESUME_PATH.matches(path)) return TokenScope.JOBS
             }
             return TokenScope.ADMIN
@@ -2261,6 +2329,8 @@ class VpsHttpServer(
                 "/v2/rooms/status",
                 "/v2/queue",
             )
+        private const val MAX_ABILITIES_BYTES = 8 * 1024 * 1024
+        private val JOB_POST_PATHS = setOf("/v2/jobs", "/v2/jobs/go-back", "/v2/jobs/warm")
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
         /** Asks the event stream for `live` events, which carry what the model is writing right now. */

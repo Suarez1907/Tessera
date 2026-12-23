@@ -143,7 +143,7 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
                         }
                         Column {
                             val idLabel = if (t.durationMs > 0L) "${t.id} · ${DurationFormatter.formatDurationTr(t.durationMs)}" else t.id
-                            Text("$idLabel · ${t.title}", style = Mono.tiny.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("$idLabel · ${t.title}", style = Plain.tiny.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outlineVariant)) {
                                 Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(MaterialTheme.colorScheme.onSurface))
                             }
@@ -154,10 +154,10 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
                 plan.tasks.forEach { t -> TaskRow(t) }
                 if (plan.roleCosts.isNotEmpty()) {
                     Text(plan.roleCosts.entries.joinToString(" · ") { "${it.key} ${Pricing.formatUsd(it.value)}" },
-                        style = Mono.tiny, color = coder.muted)
+                        style = Plain.tiny, color = coder.muted)
                 }
                 if (plan.mode == OrchestratorMode.FULL_MULTI_AGENT && plan.reviewRound > 0) {
-                    Text(stringResource(R.string.uif_inceleme_turu, plan.reviewRound, vm.settings.orchMaxReviewRounds), style = Mono.tiny, color = coder.muted)
+                    Text(stringResource(R.string.uif_inceleme_turu, plan.reviewRound, vm.settings.orchMaxReviewRounds), style = Plain.tiny, color = coder.muted)
                 }
                 val busy = vm.running
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -214,9 +214,9 @@ private fun TaskRow(t: SubTask) {
                 if (t.requiresCi) "CI" else null,
                 t.costUsd.takeIf { it > 0 }?.let { Pricing.formatUsd(it) },
                 t.status.label,
-            ).joinToString(" · "), style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ).joinToString(" · "), style = Plain.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             t.error?.takeIf { t.status == TaskStatus.FAILED || t.status == TaskStatus.PENDING }?.let {
-                Text(it.lines().first().take(160), style = Mono.tiny, color = coder.warn, maxLines = 2)
+                Text(it.lines().first().take(160), style = Plain.tiny, color = coder.warn, maxLines = 2)
             }
         }
     }

@@ -77,7 +77,7 @@ fun NpuImpactSavingsCard(snapshot: NpuImpactTelemetry.Snapshot) {
             )
             Text(
                 "Ön-getirme: ${snapshot.npuPreFetchHits} görev · Embedding: ${snapshot.totalNpuEmbeddings}",
-                style = Mono.tiny,
+                style = Plain.tiny,
                 color = coder.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -97,7 +97,7 @@ private fun KpiTile(label: String, value: String, modifier: Modifier = Modifier)
     ) {
         Text(
             label,
-            style = Mono.tiny,
+            style = Plain.tiny,
             color = coder.muted,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

@@ -6,6 +6,7 @@ import com.suarez.coder.data.Settings
 import com.suarez.coder.llm.Http
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.RoleBindingResolver
+import com.suarez.coder.util.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -156,6 +157,8 @@ class PersistentVpsRunnerClient(
         /** Swarm sub-branch ceiling, clamped to 2..3 on the wire. */
         val swarmMaxBranches: Int = 3,
         val voiceTranscript: String = "",
+        /** What the user wants of every job. */
+        val instructions: String = "",
         val visualProofEnabled: Boolean = false,
         /**
          * Locked red line: production callers must keep this `false` (see [enforceRedLines]).
@@ -498,6 +501,7 @@ class PersistentVpsRunnerClient(
             payload.put("parallelSwarmEnabled", true)
             payload.put("swarmMaxBranches", req.swarmMaxBranches.coerceIn(2, 3))
         }
+        if (req.instructions.isNotBlank()) payload.put("instructions", req.instructions.trim())
         req.voiceTranscript
             .trim()
             .take(600)
@@ -585,6 +589,52 @@ class PersistentVpsRunnerClient(
             throw PersistentRunnerException(res.code, "VPS tool $endpoint yanıtı (${res.code}): ${res.body.take(300)}")
         }
         return ToolResult(tool = endpoint, code = res.code, body = res.body)
+    }
+
+    /** What a runner says that heard that a message is being written. */
+    class WarmUp(
+        /** The mark of the skills and services that it has from an app; null when it is too old to take any. */
+        val abilities: String?,
+    )
+
+    /**
+     * `POST {sandboxUrl}/v2/jobs/warm`: tells the runner that a message about [repo] is being written. An answer also means that
+     * the runner is there; null comes from one that does not know this or does not answer.
+     */
+    suspend fun warmUp(
+        repo: String,
+        baseBranch: String,
+    ): WarmUp? {
+        if (cleanBaseUrl.isBlank()) return null
+        val (code, answer) = runCatchingCancellable { ask("POST", "/v2/jobs/warm", JSONObject().put("repo", repo).put("baseBranch", baseBranch)) }.getOrNull() ?: return null
+        return if (code in 200..299) WarmUp(if (answer.has("abilities")) answer.optString("abilities") else null) else null
+    }
+
+    /** One request to the runner: the code and the object of its answer, which is empty when it sent none. */
+    internal suspend fun ask(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        timeoutMs: Long = CONTROL_TIMEOUT_MS,
+    ): Pair<Int, JSONObject> {
+        val req =
+            Request
+                .Builder()
+                .url(cleanBaseUrl + path)
+                .header("Accept", "application/json")
+                .withAuth()
+                .method(method, body?.toString()?.toRequestBody(JSON_MEDIA))
+                .build()
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        val res = withContext(Dispatchers.IO) { Http.execute(req, client) }
+        return res.code to (runCatching { JSONObject(res.body) }.getOrNull() ?: JSONObject())
     }
 
     /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */

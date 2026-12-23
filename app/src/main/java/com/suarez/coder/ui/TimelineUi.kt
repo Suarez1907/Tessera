@@ -55,7 +55,7 @@ fun TimelineDialog(spans: List<Span>, onDismiss: () -> Unit) {
                 LazyColumn(Modifier.heightIn(max = 260.dp)) {
                     items(steps) { s ->
                         Column(Modifier.padding(vertical = 3.dp)) {
-                            Text("${TimelineReport.secs(s.ms)} · ${s.name}" + (if (!s.ok) " · hata" else ""), style = Mono.tiny,
+                            Text("${TimelineReport.secs(s.ms)} · ${s.name}" + (if (!s.ok) " · hata" else ""), style = Plain.tiny,
                                 color = if (s.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.width((240f * s.ms / maxMs).coerceAtLeast(2f).dp).height(6.dp)

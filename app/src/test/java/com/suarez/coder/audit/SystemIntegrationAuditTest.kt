@@ -143,8 +143,8 @@ class SystemIntegrationAuditTest {
         // Bot Group Room StateFlow + Inline Approval Cards + UntrustedDataBoundary
         assertTrue(botsScreenKt.contains("BotGroupRoomCard"))
         assertTrue(botsScreenKt.contains("collectAsState()"))
-        assertTrue(botsScreenKt.contains("Satır İçi Onay Gerekli"))
-        assertTrue(botsScreenKt.contains("Mimara Sor"))
+        assertTrue(botsScreenKt.contains("Onayını bekliyor"))
+        assertTrue(botsScreenKt.contains("Mimara sor"))
         assertTrue(toolKt.contains("UntrustedDataBoundary.wrap"))
 
         // Sapphire Studio AGSL live UI wiring (non-duplicating & complete)
@@ -158,14 +158,14 @@ class SystemIntegrationAuditTest {
         assertTrue(chatScreenKt.contains("conicAura(") && chatScreenKt.contains("streamingTypeReveal("))
         assertTrue(chatScreenKt.contains("GlassApprovalCard") && chatScreenKt.contains("askLockedArchitectOnPending"))
         assertTrue(diffViewerKt.contains("LazyColumn") && diffViewerKt.contains("\"replace_lines\""))
-        assertTrue(botsScreenKt.contains("ParallelSlotsTelemetryStrip") && botsScreenKt.contains("horizontalScroll"))
+        assertTrue(botsScreenKt.contains("LiveMissionCard") && botsScreenKt.contains("horizontalScroll"))
         assertTrue(mainActivityKt.contains("Kokpit") && mainActivityKt.contains("liquidGlass("))
-        assertTrue(cockpitScreenKt.contains("SapphireVpsCockpitCard") && cockpitScreenKt.contains("SapphireBalanceBadgesCard"))
+        assertTrue(cockpitScreenKt.contains("SpendingContent") && cockpitScreenKt.contains("SapphireBalanceBadgesCard"))
 
         // agslQualityMode is actively read & written by SettingsScreen + Cockpit + Screens
         assertTrue(settingsScreenKt.contains("agslQualityMode"))
-        assertTrue(settingsScreenKt.contains("AGSL Görsel Motor Kalitesi"))
-        assertTrue(settingsScreenKt.contains("Tam 120Hz") && settingsScreenKt.contains("Pil Tasarrufu 0 FPS"))
+        assertTrue(settingsScreenKt.contains("Arka plan hareketi"))
+        assertTrue(settingsScreenKt.contains("FULL_120HZ.name to") && settingsScreenKt.contains("POWER_SAVE_0FPS.name to"))
         assertTrue(chatScreenKt.contains("agslQualityMode") && botsScreenKt.contains("agslQualityMode"))
         assertFalse(gradleKts.contains("filament", ignoreCase = true))
 
@@ -443,6 +443,7 @@ class SystemIntegrationAuditTest {
 
         // Compounding Self-Evolution v1 + Multimodal EmbeddingGemma 2 zero-orphan live wiring
         val evoEngineKt = File(root, "evolution/EvolutionEngine.kt").readText()
+        val npuScreenKt = File(root, "ui/OnDeviceNpuScreen.kt").readText()
         val hybridSearchKt = File(root, "memory/HybridMemorySearch.kt").readText()
         val visualQaKt = File(root, "qa/VisualQaGate.kt").readText()
         val briefingKt = File(root, "bots/ProactiveBriefingEngine.kt").readText()
@@ -450,7 +451,7 @@ class SystemIntegrationAuditTest {
         val preflightKt = File(coreSrc, "harness/PreFlightValidator.kt").readText()
         val selfPrOrchKt = File(root, "evolution/SelfPrOrchestrator.kt").readText()
 
-        assertTrue(settingsScreenKt.contains("EmbeddingGemma 2") && settingsScreenKt.contains("OnDeviceEmbeddingManager"))
+        assertTrue(npuScreenKt.contains("Arama modeli") && npuScreenKt.contains("OnDeviceEmbeddingManager"))
         assertTrue(chatVmKt.contains("downloadEmbeddingModule") && chatVmKt.contains("multimodalMemory"))
         assertTrue(agentKt.contains("multimodalMemory") && agentKt.contains("recallMultimodal"))
         assertTrue(hybridSearchKt.contains("MultimodalSemanticMemory") && visualQaKt.contains("recordVisualMemory"))
@@ -462,7 +463,7 @@ class SystemIntegrationAuditTest {
         assertTrue(ongoingDotKt.contains("runCompoundingCycle") && ongoingDotKt.contains("pendingWinnerCandidates"))
         assertTrue(toolRegistryKt.contains("researchEvolutionBridge") && agentBotWorkerKt2.contains("ResearchToEvolutionBridge"))
         assertTrue(preflightKt.contains("registerSynthesizedRule"))
-        assertTrue(briefingKt.contains("EvolutionEvidenceCard") && botsDataTabsKt.contains("Diff İncele") && botsDataTabsKt.contains("PR Onayla"))
+        assertTrue(briefingKt.contains("EvolutionEvidenceCard") && botsDataTabsKt.contains("Değişikliği gör") && botsDataTabsKt.contains("PR aç"))
         assertTrue(botsScreenKt.contains("evoParetoCandidates") && chatVmKt.contains("approveEvolutionCandidate"))
         assertTrue(selfPrOrchKt.contains("draft = true"))
 
@@ -527,8 +528,8 @@ class SystemIntegrationAuditTest {
         assertTrue(confidenceRouterKt.contains("enforceRoleLocks") && selfManagerKt.contains("RoleBindingResolver"))
         assertTrue(crossVerifierKt.contains("lockedVerifier") && evoEngineKt.contains("RoleBindingResolver"))
         assertTrue(botIdProfileKt.contains("endpointBinding") && botPoolKt.contains("resolveBotEndpoint"))
-        assertTrue(agentBotWorkerKt.contains("resolveForBot") && botsScreenKt.contains("API / Model Kilitle"))
-        assertTrue(settingsScreenKt.contains("NVIDIA NIM") && settingsScreenKt.contains("Rol Bazlı API & Model Yönlendirme"))
+        assertTrue(agentBotWorkerKt.contains("resolveForBot") && botsScreenKt.contains("BotEndpointBindingSheet"))
+        assertTrue(settingsScreenKt.contains("NVIDIA NIM") && settingsScreenKt.contains("ROLE_ROUTING"))
         assertTrue(settingsScreenKt.contains("testProviderConnection"))
 
         // ONNX Runtime Android 1.32.0 (NNAPI -> CPU XNNPACK -> BM25) gerçek çıkarım + 3 hazır ONNX ön-ayarı + tokenizer
@@ -553,8 +554,7 @@ class SystemIntegrationAuditTest {
         assertTrue(onnxTokenizerKt.contains("fromVocabTxt") && onnxTokenizerKt.contains("fromTokenizerJson"))
         assertTrue(embMgrKt.contains("OnnxEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
         assertTrue(chatVmKt.contains("benchmarkEmbeddings"))
-        assertTrue(settingsScreenKt.contains("Canlı Test (ms)") && settingsScreenKt.contains("Telefondan Dosya Seç"))
-        assertTrue(settingsScreenKt.contains("Motor Teşhisi:"))
+        assertTrue(npuScreenKt.contains("benchmarkEmbeddings") && npuScreenKt.contains("ui_telefondan_dosya_sec"))
     }
 
     @Test

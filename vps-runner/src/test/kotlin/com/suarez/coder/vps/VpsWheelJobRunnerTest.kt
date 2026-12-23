@@ -482,16 +482,14 @@ class VpsWheelJobRunnerTest {
         val tools =
             VpsLocalTools(root, commandRunner = { args, _ ->
                 log += args
-                VpsLocalTools.CommandResult(0, "")
+                VpsLocalTools.CommandResult(0, if (args.last() == "refs/heads/ccr-cb1cf617-73w6ci^{commit}") "abc123" else "")
             })
-        // targetBranch verilmezse baseBranch hedeflenir; uzak dal mevcut (fetch exit=0).
-        tools.prepareWorktree("Suarez1907/coder", "ccr-cb1cf617-73w6ci", "")
+        // Ayna güncellendikten sonra GitHub'daki her dal orada; ikinci bir ağ isteği gerekmez.
+        tools.prepareWorktree("Suarez1907/coder", "main", "", targetBranch = "ccr-cb1cf617-73w6ci")
 
-        val fetch = log.firstOrNull { it.contains("fetch") && it.contains("ccr-cb1cf617-73w6ci") }
-        assertNotNull("git fetch <url> <targetBranch> denenmeli: $log", fetch)
+        assertEquals("tek ağ isteği: $log", 1, log.count { it.contains("fetch") || it.contains("clone") })
         val worktreeAdd = log.first { it.contains("worktree") && it.contains("add") }
-        assertTrue("Uzak PR dalı varken FETCH_HEAD seçilmeli: $worktreeAdd", worktreeAdd.contains("FETCH_HEAD"))
-        assertFalse(worktreeAdd.contains("ccr-cb1cf617-73w6ci"))
+        assertEquals("Uzak PR dalı varken o dal seçilmeli", "ccr-cb1cf617-73w6ci", worktreeAdd.last())
         assertTrue(worktreeAdd.contains("--detach"))
     }
 
@@ -548,18 +546,13 @@ class VpsWheelJobRunnerTest {
         val tools =
             VpsLocalTools(root, commandRunner = { args, _ ->
                 log += args
-                if (args.contains("fetch") && args.contains("ccr-kirmizi-pr")) {
-                    VpsLocalTools.CommandResult(128, "fatal: couldn't find remote ref ccr-kirmizi-pr")
-                } else {
-                    VpsLocalTools.CommandResult(0, "")
-                }
+                VpsLocalTools.CommandResult(if (args.last() == "refs/heads/ccr-kirmizi-pr^{commit}") 1 else 0, "")
             })
-        // Uzak dal henüz yok → fetch başarısız → origin/<baseBranch> (aynada baseBranch) üzerinden aç.
+        // Uzak dal henüz yok → baseBranch üzerinden aç.
         tools.prepareWorktree("Suarez1907/coder", "dev", "", targetBranch = "ccr-kirmizi-pr")
 
         val worktreeAdd = log.first { it.contains("worktree") && it.contains("add") }
-        assertTrue("Uzak dal yokken baseBranch seçilmeli: $worktreeAdd", worktreeAdd.contains("dev"))
-        assertFalse("FETCH_HEAD seçilmemeli: $worktreeAdd", worktreeAdd.contains("FETCH_HEAD"))
+        assertEquals("Uzak dal yokken baseBranch seçilmeli", "dev", worktreeAdd.last())
     }
 
     @Test
@@ -581,11 +574,7 @@ class VpsWheelJobRunnerTest {
         val tools =
             VpsLocalTools(root, commandRunner = { args, _ ->
                 log += args
-                if (args.contains("fetch") && args.lastOrNull() == "feat/vps-test") {
-                    VpsLocalTools.CommandResult(1, "remote feature branch not found")
-                } else {
-                    VpsLocalTools.CommandResult(0, "")
-                }
+                VpsLocalTools.CommandResult(if (args.last() == "refs/heads/feat/vps-test^{commit}") 1 else 0, "")
             })
         tools.prepareWorktree("r/x", "main", "", targetBranch = "feat/vps-test")
         val worktreeAdd = log.first { it.contains("worktree") && it.contains("add") }

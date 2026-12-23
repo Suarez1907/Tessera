@@ -3,11 +3,7 @@ package com.suarez.coder.ui
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
@@ -15,97 +11,31 @@ import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.agent.routerRef
-import com.suarez.coder.apk.ApkDownloader
 import com.suarez.coder.apk.ApkTarget
-import com.suarez.coder.bots.AgentBotWorker
-import com.suarez.coder.bots.BotMission
-import com.suarez.coder.bots.BotMissionStatus
-import com.suarez.coder.bots.BotProfile
-import com.suarez.coder.bots.BotProfileStore
-import com.suarez.coder.bots.BotQueueStore
-import com.suarez.coder.bots.BotRunnerPool
-import com.suarez.coder.bots.CiRadarMission
-import com.suarez.coder.bots.FreeModelRateLimiter
-import com.suarez.coder.bots.SupervisorDecision
-import com.suarez.coder.bots.SupervisorDecisionType
-import com.suarez.coder.ci.CiWatchService
-import com.suarez.coder.cost.CostBreakdown
-import com.suarez.coder.cost.Ledger
-import com.suarez.coder.cost.LedgerEntry
-import com.suarez.coder.cost.Pricing
-import com.suarez.coder.cost.PricingCatalogSync
-import com.suarez.coder.council.ChairmanVerdict
-import com.suarez.coder.council.ConsensusState
-import com.suarez.coder.council.CouncilClientFactory
-import com.suarez.coder.council.CouncilPriceLookup
-import com.suarez.coder.council.KonseyConfig
-import com.suarez.coder.council.KonseyConfigSeeder
-import com.suarez.coder.council.KonseyMessageKind
-import com.suarez.coder.council.KonseyPhase
-import com.suarez.coder.council.KonseyState
-import com.suarez.coder.council.KonseyStore
-import com.suarez.coder.council.LiveCouncilOrchestrator
-import com.suarez.coder.data.CompactionJournal
-import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.Provider
-import com.suarez.coder.data.SessionMeta
-import com.suarez.coder.data.SessionStore
-import com.suarez.coder.data.Settings
 import com.suarez.coder.decision.Route
-import com.suarez.coder.evolution.AdaptiveRouting
-import com.suarez.coder.evolution.EvoTier
-import com.suarez.coder.evolution.EvolutionEngine
-import com.suarez.coder.evolution.EvolutionGuard
-import com.suarez.coder.evolution.EvolutionLogEntry
-import com.suarez.coder.evolution.EvolutionWorker
-import com.suarez.coder.evolution.PendingSelfPr
-import com.suarez.coder.evolution.PrState
 import com.suarez.coder.evolution.SessionTraceRecorder
 import com.suarez.coder.execution.ChatConversation
 import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.execution.ExecutionModeResolver
 import com.suarez.coder.execution.PersistentVpsRunnerClient
-import com.suarez.coder.github.OpenPullRequestWithChecks
-import com.suarez.coder.github.PullRequestCiStatus
-import com.suarez.coder.llm.CallOptions
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.Http
-import com.suarez.coder.llm.LlmClient
-import com.suarez.coder.llm.LlmException
-import com.suarez.coder.llm.LlmResponse
-import com.suarez.coder.llm.MessageJson
 import com.suarez.coder.llm.ModelRef
-import com.suarez.coder.llm.OpenAiCompatClient
-import com.suarez.coder.llm.OpenRouterCatalog
-import com.suarez.coder.llm.RoleBindingResolver
-import com.suarez.coder.llm.ToolSpec
 import com.suarez.coder.media.ImagePrep
 import com.suarez.coder.notifications.CoderMissionNotification
 import com.suarez.coder.notifications.TaskNotificationOutcome
-import com.suarez.coder.orchestrator.OrchestratorHooks
 import com.suarez.coder.orchestrator.OrchestratorMode
-import com.suarez.coder.orchestrator.OrchestratorPlan
-import com.suarez.coder.orchestrator.OrchestratorStore
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.tools.GitHub
-import com.suarez.coder.tools.ToolRegistry
 import com.suarez.coder.util.runCatchingCancellable
 import com.suarez.coder.wheel.NpuImpactTelemetry
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -209,7 +139,7 @@ private fun ChatViewModel.isReadingDocument(): Boolean {
  * Whether the chat is a conversation on the runner. The runner shows a picture to the model that works, and when that one is
  * blind, another model tells it what is there.
  */
-private fun ChatViewModel.talksOnRunner(): Boolean =
+internal fun ChatViewModel.talksOnRunner(): Boolean =
     settings.sandboxUrl.isNotBlank() && runBackendFor(settings.executionMode, settings.npuGuidedVpsExecution, override = null) != RunBackend.PHONE
 
 /**
@@ -715,6 +645,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
                 a.botProfile?.sanitized()?.readOnly != true,
         swarmMaxBranches = settings.swarmMaxBranches,
         voiceTranscript = pendingVoiceTranscript.trim().take(600),
+        instructions = settings.customInstructions,
         visualProofEnabled = effectiveVisualProofEnabled(),
         // Locked red line: allowAutoMerge stays false (never forwarded as true);
         // autoRelease only fires when the prompt queue is drained.
@@ -753,6 +684,12 @@ internal fun ChatViewModel.updateEffectiveModeUi(
     }
 }
 
+/** The repository that a job of this chat works on. */
+internal fun ChatViewModel.runnerRepo(
+    a: Agent,
+    target: ChatSessionTarget,
+): String = a.tools.normalizeRepo(target.repo).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+
 /**
  * Uses the configured ref when it is a real branch name. A blank ref asks GitHub for
  * `default_branch` instead of assuming `main` (repos whose default is `develop` or `trunk`).
@@ -764,7 +701,9 @@ internal suspend fun ChatViewModel.resolveVpsBaseBranch(
 ): String {
     VpsBaseBranchResolver.configured(branch, "")?.let { return it }
     if (repo.isBlank() || settings.githubToken.isBlank()) return "main"
-    val remote = runCatchingCancellable { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
+    val known = runnerReadiness.defaultBranches[repo]
+    val remote = known ?: runCatchingCancellable { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
+    if (!remote.isNullOrBlank()) runnerReadiness.defaultBranches[repo] = remote
     return VpsBaseBranchResolver.resolve(branch, "", remote)
 }
 
@@ -803,13 +742,17 @@ private suspend fun ChatViewModel.runVpsPersistent(
     val promptText = lastRequestIn(work)?.text.orEmpty()
     val prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText }
     val resolution =
-        withContext(Dispatchers.IO) {
-            ExecutionModeResolver.resolve(
-                requested = settings.executionMode,
-                sandboxUrl = settings.sandboxUrl,
-                sandboxWakeUrl = settings.sandboxWakeUrl,
-                hotBackend = a.tools.hotBackend(),
-            )
+        if (runnerReadiness.isThere(runnerAddress)) {
+            ExecutionModeResolver.reached(settings.executionMode, runnerAddress)
+        } else {
+            withContext(Dispatchers.IO) {
+                ExecutionModeResolver.resolve(
+                    requested = settings.executionMode,
+                    sandboxUrl = settings.sandboxUrl,
+                    sandboxWakeUrl = settings.sandboxWakeUrl,
+                    hotBackend = a.tools.hotBackend(),
+                )
+            }
         }
     val banner =
         listOfNotNull(resolution.urlUpdateNotice, resolution.notice)
@@ -835,11 +778,7 @@ private suspend fun ChatViewModel.runVpsPersistent(
     if (targetUrl.isNotBlank() && targetUrl != settings.sandboxUrl.trim().trimEnd('/')) {
         settings.sandboxUrl = targetUrl
     }
-    val repo =
-        a.tools
-            .normalizeRepo(
-                target.repo,
-            ).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+    val repo = runnerRepo(a, target)
     val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
     a.wheelController.selectGear(
         com.suarez.coder.wheel.WheelGearAndThinkingController.GearSelectionInput(
@@ -954,9 +893,9 @@ private suspend fun ChatViewModel.runNpuGuidedHybridVps(
     val lastUser = lastRequestIn(work)
     val promptText = lastUser?.text.orEmpty()
     val prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText }
-    val targetUrl = settings.sandboxUrl.trim().trimEnd('/')
+    val targetUrl = runnerAddress
     val vpsHealthy =
-        targetUrl.isNotBlank() &&
+        runnerReadiness.isThere(targetUrl) || targetUrl.isNotBlank() &&
             withContext(Dispatchers.IO) {
                 runCatching {
                     a.tools
@@ -974,11 +913,7 @@ private suspend fun ChatViewModel.runNpuGuidedHybridVps(
     val npuMark = work.size
     a.npuImpact.beginRun()
     try {
-        val repo =
-            a.tools
-                .normalizeRepo(
-                    target.repo,
-                ).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+        val repo = runnerRepo(a, target)
         // Asked at once. The hints only save the worker a search, so nobody waits for a model that is still loading.
         val search = viewModelScope.async(Dispatchers.IO) { buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty()) }
         val (baseBranch, hints) =

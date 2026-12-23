@@ -88,18 +88,16 @@ fun VpsJobsCard(
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "VPS İşleri",
+                        "Sunucudaki işler",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "MCP dahil dışarıdan başlatılan işler · canlı SSE + duraklat/sürdür/iptal",
-                        style = Mono.micro,
-                        color = TesseraSpatialPalette.CockpitFg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        "Başka yerden başlatılanlar da burada. Durdurabilir, sürdürebilirsin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = coder.muted,
                     )
                 }
                 if (activeCount > 0) {
@@ -108,7 +106,7 @@ fun VpsJobsCard(
             }
             if (!vpsConfigured) {
                 Text(
-                    "VPS bağlı değil. Ayarlar'dan sandbox adresini yapılandırın.",
+                    "Sunucu bağlı değil. Ayarlar > Sunucu bölümünden bağlayabilirsin.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -118,13 +116,13 @@ fun VpsJobsCard(
                     onClick = { dialogVisible = true },
                     enabled = vpsConfigured,
                 ) {
-                    Text("İşleri Görüntüle")
+                    Text("İşleri aç")
                 }
                 FilledTonalButton(
                     onClick = { agentRoomVisible = true },
                     enabled = vpsConfigured,
                 ) {
-                    Text("Ajan Odası")
+                    Text("Ajan odası")
                 }
             }
         }
@@ -182,7 +180,7 @@ fun VpsJobsDialog(
                 Text("Kapat")
             }
         },
-        title = { Text(if (ctl.selectedJobId != null) "İş Raporu" else "VPS İşleri") },
+        title = { Text(if (ctl.selectedJobId != null) "İş Raporu" else "Sunucu işleri") },
         text = {
             val selectedId = ctl.selectedJobId
             if (selectedId != null) {
@@ -203,7 +201,7 @@ fun VpsJobsDialog(
                         val report = remember(fallback) { vpsJobCleanReport(fallback) }
                         ResultSummaryCard(
                             report = report,
-                            title = fallback.repo.ifBlank { "VPS İşi" },
+                            title = fallback.repo.ifBlank { "Sunucu işi" },
                         )
                         if (selectedFailure != null && selectedFailure.hasContent) {
                             VpsFailureSummaryCallout(
@@ -257,7 +255,7 @@ private fun VpsJobsListPane(ctl: VpsJobsController) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text("Yükleniyor…", style = Mono.micro, color = coder.muted)
+                Text("Yükleniyor…", style = Plain.micro, color = coder.muted)
             }
         }
         if (ctl.unsupported) {
@@ -276,7 +274,7 @@ private fun VpsJobsListPane(ctl: VpsJobsController) {
         ctl.notice
             .takeIf { it.isNotBlank() }
             ?.let {
-                Text(it, style = Mono.micro, color = coder.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(it, style = Plain.micro, color = coder.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         if (ctl.jobs.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -319,7 +317,7 @@ private fun VpsFilterChip(
     ) {
         Text(
             label,
-            style = Mono.micro,
+            style = Plain.micro,
             color = TesseraSpatialPalette.CockpitFg,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
@@ -407,7 +405,7 @@ private fun VpsJobRow(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        job.repo.ifBlank { "VPS İşi" },
+                        job.repo.ifBlank { "Sunucu işi" },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -429,7 +427,7 @@ private fun VpsJobRow(
                     badges.forEach { badge ->
                         Text(
                             badge,
-                            style = Mono.micro,
+                            style = Plain.micro,
                             color = TesseraSpatialPalette.CockpitFg,
                             maxLines = 1,
                         )
@@ -438,7 +436,7 @@ private fun VpsJobRow(
             }
             Text(
                 formatJobAge(job.createdAtMs).ifBlank { "" },
-                style = Mono.micro,
+                style = Plain.micro,
                 color = coder.muted,
                 maxLines = 1,
             )
@@ -460,7 +458,7 @@ private fun VpsJobRow(
             }
             Text(
                 JobCardLabels.tapHint(status),
-                style = Mono.micro,
+                style = Plain.micro,
                 color = coder.muted,
                 maxLines = 1,
             )
@@ -510,7 +508,7 @@ private fun VpsFailureSummaryCompactPreview(summary: VpsFailureSummary) {
             if (!categoryLabel.isNullOrBlank()) {
                 Text(
                     categoryLabel,
-                    style = Mono.micro,
+                    style = Plain.micro,
                     fontWeight = FontWeight.SemiBold,
                     color = accent,
                     maxLines = 1,
@@ -529,7 +527,7 @@ private fun VpsFailureSummaryCompactPreview(summary: VpsFailureSummary) {
             if (nextStep.isNotBlank()) {
                 Text(
                     "Sonraki adım: $nextStep",
-                    style = Mono.micro,
+                    style = Plain.micro,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -556,7 +554,7 @@ private fun VpsJobStatusPill(
     ) {
         Text(
             label.uppercase(Locale.US),
-            style = Mono.micro,
+            style = Plain.micro,
             color = TesseraSpatialPalette.CockpitFg,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )

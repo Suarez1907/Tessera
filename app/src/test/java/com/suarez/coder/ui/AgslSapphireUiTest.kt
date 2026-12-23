@@ -1,23 +1,28 @@
 package com.suarez.coder.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
+import com.suarez.coder.BuildConfig
 import com.suarez.coder.R
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ToolCall
+import com.suarez.coder.ui.LocalDeveloperTelemetry
 import com.suarez.coder.ui.shader.AgslQualityMode
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
-import androidx.compose.runtime.CompositionLocalProvider
-import com.suarez.coder.ui.LocalDeveloperTelemetry
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -40,18 +45,20 @@ class AgslSapphireUiTest {
                 SettingsScreen(vm) {}
             }
         }
-        compose.onNodeWithText("AGSL Görsel Motor Kalitesi").assertIsDisplayed()
-        compose.onNodeWithText("Pil Tasarrufu 0 FPS").performClick()
+        compose.onNodeWithTag("settings_page_LOOK").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Arka plan hareketi").assertIsDisplayed()
+        compose.onNodeWithText("Kapalı").performClick()
         compose.waitForIdle()
         assertEquals(AgslQualityMode.POWER_SAVE_0FPS, vm.settings.agslQualityMode)
 
-        compose.onNodeWithText("Dengeli 60Hz").performClick()
+        compose.onNodeWithText("Dengeli").performClick()
         compose.waitForIdle()
         assertEquals(AgslQualityMode.BALANCED_60HZ, vm.settings.agslQualityMode)
     }
 
     @Test
-    fun botsScreenShowsParallelSlotsTelemetryAndFilters() {
+    fun theBotsScreenStartsWithANewTaskAndNamesTheBotsByWhatTheyDo() {
         val vm = ChatViewModel(ApplicationProvider.getApplicationContext())
         compose.setContent {
             CoderTheme("dark") {
@@ -59,13 +66,16 @@ class AgslSapphireUiTest {
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithText("5 Paralel Bot Telemetrisi").assertIsDisplayed()
-        compose.onNode(hasText("Tümü", substring = true)).assertIsDisplayed()
-        compose.onNode(hasText("Aktif", substring = true)).assertIsDisplayed()
+        compose.onNodeWithText("Bir bota iş ver").assertIsDisplayed()
+        compose.onAllNodesWithText("Özellik geliştirici").onFirst().assertIsDisplayed()
+        // Nothing runs and nothing waits: no slots, no filters, no empty briefing.
+        for (idle in listOf("Slot", "Tümü", "özeti", "Feature Builder Bot")) {
+            compose.onAllNodesWithText(idle, substring = true).assertCountEquals(0)
+        }
     }
 
     @Test
-    fun cockpitScreenDisplaysVpsAndBalanceSapphireCards() {
+    fun theCockpitShowsWhatRunsNowAndTheMoneyOnItsOwnTab() {
         val vm = ChatViewModel(ApplicationProvider.getApplicationContext())
         compose.setContent {
             CompositionLocalProvider(LocalDeveloperTelemetry provides true) {
@@ -77,15 +87,18 @@ class AgslSapphireUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("Kokpit").assertIsDisplayed()
         compose.onNode(hasText("0 FPS · IDLE", substring = true)).assertIsDisplayed()
-        compose.onNodeWithText("Canlı VPS & LSP Kokpiti").assertIsDisplayed()
-        compose.onNodeWithText("Canlı API Bakiyeleri & Anahtar Havuzu").assertIsDisplayed()
+        compose.onNodeWithText("Açık PR'lar").assertIsDisplayed()
+        compose.onNodeWithText("Bu ay").assertDoesNotExist()
         compose.onNodeWithText("Otomasyon").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Paralel çalışma (swarm)").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Harcama").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Paralel çalışma (swarm)").assertDoesNotExist()
     }
 
     @Test
-    fun tesseraBrandingAndProviderDotsAreVisibleInSettings() {
+    fun theSettingsAreGroupedAndNameTheVersion() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         assertEquals("Tessera", ctx.getString(R.string.app_name))
         val vm = ChatViewModel(ctx as android.app.Application)
@@ -95,10 +108,8 @@ class AgslSapphireUiTest {
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithText("Tessera").assertIsDisplayed()
-        listOf("Gemini", "DeepSeek", "OpenRouter", "Claude", "Qwen", "NVIDIA", "GitHub").forEach { provider ->
-            compose.onNodeWithText(provider).assertIsDisplayed()
-        }
+        for (group in listOf("Yapay zekâ", "Yetenekler")) compose.onNodeWithText(group).assertIsDisplayed()
+        compose.onNodeWithText("Tessera ${BuildConfig.VERSION_NAME}").performScrollTo().assertIsDisplayed()
     }
 
     @Test

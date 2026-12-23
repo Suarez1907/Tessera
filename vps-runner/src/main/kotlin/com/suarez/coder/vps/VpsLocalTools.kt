@@ -245,8 +245,18 @@ class VpsLocalTools(
         if (downloads.isNotEmpty()) runCatching { commandRunner.run(Downloads.unstage(downloads), worktree) }
     }
 
-    private fun commandEnvironment(): Map<String, String> =
-        shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + toolchains()
+    /** Programs that earlier jobs installed. Null for a job that has only what the machine brings. */
+    @Volatile
+    internal var toolbox: com.suarez.coder.vps.abilities.Toolbox? = null
+
+    private fun commandEnvironment(): Map<String, String> {
+        val chains = toolchains()
+        val kept = toolbox?.let { runCatching { it.environment(chains.getValue("PATH")) }.getOrNull() }.orEmpty()
+        return shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + chains + kept
+    }
+
+    /** Says why [command] may not run because of a path in it. The toolbox is outside the worktree, and still a job's to use. */
+    internal fun pathBlockReason(command: String): String? = shellWorktreeBlockReason(command, root, listOfNotNull(toolbox?.home))
 
     private fun toolchains(): Map<String, String> =
         Toolchains.environment(shellEnvironment["PATH"] ?: envProvider("PATH") ?: System.getenv("PATH") ?: "/usr/bin:/bin", env = envProvider)
@@ -369,10 +379,8 @@ class VpsLocalTools(
     /**
      * İzole worktree: ayna klon + `git worktree add --detach`. Kimlik doğrulama URL'ye veya argv'ye yazılmaz.
      *
-     * Önce `git fetch <url> <targetBranch>` denenir: uzak dal GitHub'da zaten varsa
-     * (ör. kırmızı bir PR dalı düzeltiliyorsa) worktree doğrudan `FETCH_HEAD` üzerinden açılır.
-     * Uzak dal henüz yoksa ayna klondaki `baseBranch` (aynada `origin/<baseBranch>` ile eşdeğer,
-     * `--mirror` refs'leri birebir eşler) üzerinden yeni dal açılır.
+     * Ayna tek ağ isteğiyle güncellenir, [warmUp] az önce güncellediyse hiç istek gitmez. Uzak dal GitHub'da varsa
+     * (ör. kırmızı bir PR dalı düzeltiliyorsa) worktree o dal üzerinden, yoksa [baseBranch] üzerinden açılır.
      */
     fun prepareWorktree(
         repo: String,
@@ -386,36 +394,77 @@ class VpsLocalTools(
         require(!targetBranch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master worktree'si açılamaz" }
         require(baseBranch.isNotBlank()) { "baseBranch boş olamaz" }
         require(targetBranch.isNotBlank()) { "targetBranch boş olamaz" }
-        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
-        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
-        val url = "https://github.com/$repo.git"
-        val mirrorParent = root.parentFile ?: root
-        mirrorParent.mkdirs()
-        val mirror = File(mirrorParent, repo.substringAfterLast('/') + "-mirror.git")
+        val mirror = jobMirror(repo)
         withMirrorLock(mirror) {
-            if (!mirror.exists()) {
-                checked(
-                    listOf("git", "clone", "--mirror", url, mirror.absolutePath),
-                    mirrorParent,
-                    "git clone --mirror",
-                    effectiveToken,
-                    gitEnvironment,
-                )
-            } else {
-                fetchMirrorKeepingLiveBranches(mirror, url, effectiveToken, gitEnvironment, mustUpdate = setOf(baseBranch, targetBranch))
-            }
+            // Whoever wrote to GitHub since the warm-up is met again before delivery, so one job may start from it.
+            if (!takeWarm(mirror, targetBranch)) updateMirror(mirror, repo, githubToken, setOf(baseBranch, targetBranch))
             // The worker may commit too, a merge for instance, and git refuses that on a machine that names no user.
             commandRunner.run(listOf("git", "-C", mirror.absolutePath, "config", "user.name", COMMITTER_NAME), mirror)
             commandRunner.run(listOf("git", "-C", mirror.absolutePath, "config", "user.email", COMMITTER_EMAIL), mirror)
-            val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
+            val isOnGitHub = hasBranch(mirror, targetBranch)
             checked(
-                listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, startRef),
+                listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, if (isOnGitHub) targetBranch else baseBranch),
                 mirror,
                 "git worktree add",
             )
-            seenOnGitHub = if (startRef == FETCH_HEAD) shaOf("HEAD") else ""
+            seenOnGitHub = if (isOnGitHub) shaOf("HEAD") else ""
         }
     }
+
+    /**
+     * Brings the copy of [repo] up to date while the user still types. The next job then starts without asking GitHub. Nothing
+     * else depends on it: a job that comes much later, or a second one, looks for itself.
+     */
+    fun warmUp(
+        repo: String,
+        baseBranch: String,
+        githubToken: String,
+    ) {
+        val mirror = jobMirror(repo)
+        withMirrorLock(mirror) {
+            if (isWarm(mirror)) return
+            updateMirror(mirror, repo, githubToken, setOf(baseBranch))
+            WARMED_AT_NS[mirror.absolutePath] = System.nanoTime()
+        }
+    }
+
+    private fun jobMirror(repo: String): File {
+        val parent = root.parentFile ?: root
+        parent.mkdirs()
+        return File(parent, repo.substringAfterLast('/') + "-mirror.git")
+    }
+
+    private fun isWarm(mirror: File): Boolean = WARMED_AT_NS[mirror.absolutePath]?.let { System.nanoTime() - it < WARM_FOR_NS } == true
+
+    /** False too when another worktree holds [branch], because an update leaves the branches of others alone. */
+    private fun takeWarm(
+        mirror: File,
+        branch: String,
+    ): Boolean = isWarm(mirror).also { WARMED_AT_NS.remove(mirror.absolutePath) } && "refs/heads/$branch" !in liveWorktreeBranchRefs(mirror)
+
+    /** Afterwards the branches of [mirror] are the ones on GitHub, but for those that other jobs have checked out. */
+    private fun updateMirror(
+        mirror: File,
+        repo: String,
+        githubToken: String,
+        mustUpdate: Set<String>,
+    ) {
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val environment = authenticatedGitEnvironment(token)
+        val url = "https://github.com/$repo.git"
+        if (mirror.exists()) {
+            fetchMirrorKeepingLiveBranches(mirror, url, token, environment, mustUpdate)
+        } else {
+            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), mirror.parentFile, "git clone --mirror", token, environment)
+        }
+    }
+
+    private fun hasBranch(
+        mirror: File,
+        branch: String,
+    ): Boolean =
+        commandRunner.run(listOf("git", "-C", mirror.absolutePath, "rev-parse", "--quiet", "--verify", "refs/heads/$branch^{commit}"), mirror)
+            .let { it.exitCode == 0 && it.output.isNotBlank() }
 
     /** Creates a disposable detached worktree for the authenticated tool endpoints. */
     fun prepareIsolatedToolWorktree(
@@ -906,25 +955,6 @@ class VpsLocalTools(
         return pruned
     }
 
-    /**
-     * Uzak [targetBranch] varsa `FETCH_HEAD`, yoksa [baseBranch] döner.
-     * Fetch hatası (uzak dal yok / ağ sorunu) fırlatılmaz; çıktı/token loglanmaz, sessizce geri düşülür.
-     */
-    internal fun resolveWorktreeStartRef(
-        mirror: File,
-        url: String,
-        targetBranch: String,
-        baseBranch: String,
-        environment: Map<String, String> = emptyMap(),
-    ): String {
-        if (targetBranch.isBlank()) return baseBranch
-        val fetch =
-            runCatching {
-                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "fetch", url, targetBranch), mirror, environment)
-            }.getOrNull()
-        return if (fetch != null && fetch.exitCode == 0) FETCH_HEAD else baseBranch
-    }
-
     // ---------------------------------------------------------------- araçlar
 
     fun rgSearch(
@@ -1323,7 +1353,7 @@ class VpsLocalTools(
         shellBlockReason(cmd, checkedOutBranches)?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
-        shellWorktreeBlockReason(cmd, root)?.let { reason ->
+        pathBlockReason(cmd)?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         val started = System.nanoTime()
@@ -3854,6 +3884,9 @@ class VpsLocalTools(
             }
         }
         val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git", ".kotlin")
+        /** When [warmUp] last brought a mirror up to date, by its path. */
+        private val WARMED_AT_NS = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private const val WARM_FOR_NS = 60_000_000_000L
         internal val MIRROR_FETCH_REFSPECS: List<String> = listOf("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 
         /**
@@ -4360,9 +4393,11 @@ class VpsLocalTools(
         internal fun shellWorktreeBlockReason(
             command: String,
             worktreeRoot: File,
+            alsoAllowed: List<File> = emptyList(),
         ): String? {
             val root = worktreeRoot.canonicalFile
             val rootPrefix = root.path + File.separator
+            val others = alsoAllowed.map { it.canonicalFile }
             // A slash behind `*`, `?` or `]` goes on with a relative pattern such as `*/build/*`.
             val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/*?\]-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
             for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
@@ -4418,12 +4453,12 @@ class VpsLocalTools(
                         }
                     }
                     // `${TMPDIR}/x` names the worktree temp dir like `$TMPDIR/x` does; the scan needs the braces dropped.
-                    val scanned = token.replace("\${TMPDIR}", "\$TMPDIR")
+                    val scanned = token.replace("\${TMPDIR}", "\$TMPDIR").replace("\${TOOLBOX}", "\$TOOLBOX")
                     for (match in absolutePath.findAll(scanned)) {
                         val candidate = match.value.trimEnd(',', ':', '.', ']', '}')
                         if (candidate == "/") return "Worktree dışındaki / yoluna erişim yasak"
                         val resolved = runCatching { File(candidate).canonicalFile }.getOrNull() ?: continue
-                        if (resolved != root && !resolved.path.startsWith(rootPrefix)) {
+                        if (resolved != root && !resolved.path.startsWith(rootPrefix) && others.none { resolved.startsWith(it) }) {
                             return "Worktree dışındaki yola erişim yasak: $candidate${sharedTmpHint(candidate)}"
                         }
                     }

@@ -434,12 +434,12 @@ class ProactiveBotsV2Test {
             researchReports = listOf(ResearchReport(title = "AGSL", query = "agsl", summary = "Özet", findingsMarkdown = "md", sourceUrls = listOf("https://example.com"))),
             hourOfDay = 9,
         )
-        assertEquals("Sabah Brifingi", morning.periodLabel)
+        assertEquals("Sabah özeti", morning.periodLabel)
         assertEquals(1, morning.completedCount)
         assertEquals(1, morning.pendingApprovalCount)
         assertEquals(1, morning.researchFindingsCount)
 
         val evening = ProactiveBriefingEngine.buildBriefing(missions = emptyList(), hourOfDay = 20)
-        assertEquals("Akşam Brifingi", evening.periodLabel)
+        assertEquals("Akşam özeti", evening.periodLabel)
     }
 }

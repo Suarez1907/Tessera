@@ -25,12 +25,10 @@ import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,7 +55,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -66,40 +63,31 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Report
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -127,7 +115,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -176,9 +163,7 @@ import com.suarez.coder.ui.components.TesseraDarkSapphireCard
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
 import com.suarez.coder.ui.components.TesseraTopBarStatus
-import com.suarez.coder.ui.components.TesseraMulticolorBorderCard
 import com.suarez.coder.ui.components.TesseraSurfaceCard
-import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.chat.CiTone
@@ -1244,7 +1229,7 @@ private fun ChatTopBar(
                 } else {
                     "Tek Model · ${shortModel(vm.agent.singleRef().model)}"
                 },
-                style = Mono.micro,
+                style = Plain.micro,
                 color = coder.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1310,7 +1295,7 @@ private fun AutonomousNeuralFlowCard(
                         hasCompletedTurn -> "Doğrulandı"
                         else -> "Beklemede"
                     },
-                    style = Mono.micro,
+                    style = Plain.micro,
                     color = Color.White.copy(alpha = 0.78f),
                 )
             }
@@ -1368,7 +1353,7 @@ private fun AutonomousNeuralFlowCard(
                         ) {
                             Text(
                                 text = label,
-                                style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+                                style = Plain.micro.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
@@ -1406,7 +1391,7 @@ private fun WheelTelemetryPill(text: String) {
     ) {
         Text(
             text = text,
-            style = Mono.micro,
+            style = Plain.micro,
             color = Color.White.copy(alpha = 0.92f),
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -1455,7 +1440,7 @@ private fun ChatBentoOverviewRow(vm: ChatViewModel) {
                     )
                     Text(
                         plan?.state?.label ?: "Hazır",
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = coder.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1486,7 +1471,7 @@ private fun ChatBentoOverviewRow(vm: ChatViewModel) {
                     )
                     Text(
                         "%$cacheHitPct · ${Pricing.formatUsd(sessionCost)}",
-                        style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+                        style = Plain.micro.copy(fontWeight = FontWeight.SemiBold),
                         color = TesseraSpatialPalette.CockpitFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1494,7 +1479,7 @@ private fun ChatBentoOverviewRow(vm: ChatViewModel) {
                     val wt = vm.wheelTelemetry
                     Text(
                         "${wt.activeGear.shortLabel} · L2 Sayfa: ${wt.l2PagedCount} · L${wt.effortLowCount}/M${wt.effortMediumCount}/H${wt.highCombinedCount}",
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = coder.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1627,7 +1612,7 @@ private fun TraceCapsuleRow(
                     if (telemetryLine.isNotBlank()) {
                         Text(
                             telemetryLine,
-                            style = Mono.tiny,
+                            style = Plain.tiny,
                             color = coder.muted,
                             modifier = Modifier.testTag("trace_telemetry_line"),
                         )
@@ -1697,7 +1682,7 @@ private fun OmniRoutingChipRow(route: ChatMessage.RouteInfo) {
                 }
                 Text(
                     text = route.text + if (!route.detail.isNullOrBlank()) (if (detailOpen) " ▴" else " ▾") else "",
-                    style = Mono.micro.copy(fontWeight = FontWeight.Medium),
+                    style = Plain.micro.copy(fontWeight = FontWeight.Medium),
                     color = if (isDark) Color.White.copy(alpha = 0.92f) else accent,
                     maxLines = if (detailOpen) 3 else 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1714,7 +1699,7 @@ private fun OmniRoutingChipRow(route: ChatMessage.RouteInfo) {
             ) {
                 Text(
                     text = detail,
-                    style = Mono.tiny,
+                    style = Plain.tiny,
                     color = coder.muted,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
@@ -1744,7 +1729,7 @@ private fun TraceRouteRow(
         )
         val routeDetail = m.detail
         if (detailOpen && routeDetail != null) {
-            Text(routeDetail, style = Mono.tiny, color = coder.muted)
+            Text(routeDetail, style = Plain.tiny, color = coder.muted)
         }
         if (isLatest && m.canOverride) {
             TextButton(onClick = onOverride, contentPadding = PaddingValues(0.dp)) {
@@ -1784,7 +1769,7 @@ private fun TraceNoticeRow(step: TraceStep.Notice) {
             )
             Text(
                 step.title + if (step.detail != null) (if (open) " ▴" else " ▾") else "",
-                style = if (step.isCost) Mono.tiny else MaterialTheme.typography.bodySmall,
+                style = if (step.isCost) Plain.tiny else MaterialTheme.typography.bodySmall,
                 color = coder.muted,
                 maxLines = if (open) 6 else 2,
                 overflow = TextOverflow.Ellipsis,
@@ -2311,7 +2296,7 @@ private fun AttachmentRow(
         }
         Text(
             "${paths.size}/${ImagePrep.MAX_IMAGES}",
-            style = Mono.tiny,
+            style = Plain.tiny,
             color = coder.muted,
             modifier = Modifier.align(Alignment.CenterVertically),
         )
@@ -2380,7 +2365,7 @@ fun ApkActions(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     (state as? DownloadState.Failed)?.message ?: url.substringAfter("github.com/").take(48),
-                    style = Mono.tiny,
+                    style = Plain.tiny,
                     color = if (state is DownloadState.Failed) coder.warn else coder.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2430,7 +2415,7 @@ private fun ControlSheet(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { vm.refreshCatalog() }) { Text(stringResource(R.string.ui_model_listesini_guncelle)) }
-            vm.catalogStatus?.let { Text(it, style = Mono.tiny, color = coder.muted) }
+            vm.catalogStatus?.let { Text(it, style = Plain.tiny, color = coder.muted) }
         }
 
         Text(stringResource(R.string.ui_orkestrator), style = MaterialTheme.typography.labelLarge, color = coder.muted)
@@ -2495,7 +2480,7 @@ private fun ControlSheet(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.ui_onbellek), style = MaterialTheme.typography.bodyLarge)
-                Text(vm.agent.cacheStatus, style = Mono.tiny, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(vm.agent.cacheStatus, style = Plain.tiny, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             FilledTonalButton(onClick = { vm.clearCache() }, enabled = !vm.running) { Text(stringResource(R.string.ui_temizle)) }
         }
@@ -2524,7 +2509,6 @@ private fun SheetSwitch(
         TesseraFacetSwitch(
             checked = value,
             onCheckedChange = onChange,
-            activeColor = TesseraSpatialPalette.PrimaryBlue,
             contentDescription = title,
         )
     }
@@ -2605,7 +2589,7 @@ private fun ModelSelect(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text("${ref.provider.label} · ${priceOf(ref)}", style = Mono.tiny, color = coder.muted)
+                                Text("${ref.provider.label} · ${priceOf(ref)}", style = Plain.tiny, color = coder.muted)
                             }
                         }
                     }
@@ -3051,7 +3035,7 @@ private fun ToolRow(
             Spacer(Modifier.width(8.dp))
             Text(
                 summarize(call),
-                style = Mono.tiny,
+                style = Plain.tiny,
                 color = coder.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -3094,7 +3078,7 @@ fun CodeBox(text: String) {
         SelectionContainer {
             Text(
                 text,
-                style = Mono.tiny,
+                style = Plain.tiny,
                 modifier =
                     Modifier
                         .heightIn(max = 320.dp)

@@ -58,7 +58,7 @@ object ProactiveBriefingEngine {
         crossPollinationCount: Int = 0,
     ): BriefingCard {
         val isMorning = hourOfDay < 15
-        val periodLabel = if (isMorning) "Sabah Brifingi" else "Akşam Brifingi"
+        val periodLabel = if (isMorning) "Sabah özeti" else "Akşam özeti"
         val completed = missions.filter { it.status == BotMissionStatus.COMPLETED }
         val pendingApprovals = missions.filter {
             it.status == BotMissionStatus.PAUSED_FOR_USER || it.status == BotMissionStatus.WAITING_ARCHITECT
@@ -200,7 +200,7 @@ object ProactiveBriefingEngine {
         val evoSuffix = if (winnerEvolution.isNotEmpty()) " · ${winnerEvolution.size} evrim adayı" else ""
         val compact = String.format(
             Locale.US,
-            "%s · %d tamamlandı · %d onay bekliyor · %d CI uyarısı · %d araştırma%s",
+            "%s · %d görev bitti · %d onayını bekliyor · %d CI uyarısı · %d araştırma%s",
             periodLabel,
             completed.size,
             pendingApprovals.size + unreadWalletWarnings + winnerEvolution.size,

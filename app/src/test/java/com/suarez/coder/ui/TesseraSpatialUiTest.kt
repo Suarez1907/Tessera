@@ -210,10 +210,7 @@ class TesseraSpatialUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithText("Cihaz-İçi NPU").assertIsDisplayed()
-        compose.onNodeWithText("Gecikme").assertIsDisplayed()
-        compose.onNodeWithText("Benzerlik").assertIsDisplayed()
-        compose.onNodeWithText("Canlı Test (ms)").assertIsDisplayed()
+        compose.onNodeWithText("Telefondaki zekâ").assertIsDisplayed()
 
         val npuList = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
         compose.onNode(npuList).performScrollToNode(hasText("all-MiniLM-L6-v2"))
@@ -249,23 +246,23 @@ class TesseraSpatialUiTest {
         }
         compose.waitForIdle()
 
-        // 1. BotsScreen tek katmanlı 4'lü sekme çubuğu (Botlar / Görevler / Raporlar / Evrim)
+        // 1. BotsScreen tek katmanlı 4'lü sekme çubuğu (Botlar / Görevler / Raporlar / Öneriler)
         compose.onAllNodesWithText("Botlar")[0].assertIsDisplayed()
         compose.onNodeWithText("Görevler").assertIsDisplayed()
         compose.onNodeWithText("Raporlar").assertIsDisplayed()
-        compose.onNodeWithText("Evrim").assertIsDisplayed()
-        compose.onNodeWithText("Evrim").performClick()
+        compose.onNodeWithText("Öneriler").assertIsDisplayed()
+        compose.onNodeWithText("Öneriler").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Evrim Adayları (Pareto & HyperAgent V3)").assertIsDisplayed()
+        compose.onNodeWithText("Bekleyen öneri yok").assertIsDisplayed()
 
-        // 2. CockpitScreen 2-way Segmented Control + 7-day chart
+        // 2. CockpitScreen what runs now, and the money on its own tab
         compose.runOnIdle { stage.intValue = 1 }
         compose.waitForIdle()
-        compose.onNodeWithText("Kredi Havuzu").assertIsDisplayed()
-        compose.onNodeWithText("Maliyet & CI").assertIsDisplayed()
-        compose.onNodeWithText("Maliyet & CI").performClick()
+        compose.onNodeWithText("Şimdi").assertIsDisplayed()
+        compose.onNodeWithText("Harcama").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("7 Günlük Maliyet & Önbellek").performScrollTo().assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Bu ay").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Bu ay").assertIsDisplayed()
 
         // 3. ChatScreen Otonom Sinir Ağı Akışı + Live Status Pill, once the wheel has something to tell
         vm.agent.wheelController.recordEffort(ThinkingEffort.LOW)

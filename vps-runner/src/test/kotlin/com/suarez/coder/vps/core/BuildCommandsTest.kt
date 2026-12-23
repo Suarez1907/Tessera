@@ -1,7 +1,9 @@
 package com.suarez.coder.vps.core
 
 import com.suarez.coder.vps.core.BuildCommands.Kind
+import com.suarez.coder.vps.VpsLocalTools
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -55,6 +57,22 @@ class BuildCommandsTest {
     fun removesNoDaemonFromGradleOnly() {
         assertEquals("./gradlew :core:test -q | tail", BuildCommands.withoutNoDaemon("./gradlew :core:test --no-daemon -q | tail"))
         assertEquals("echo --no-daemon", BuildCommands.withoutNoDaemon("echo --no-daemon"))
+    }
+
+    @Test
+    fun dropsSudoOnlyWhereACommandStarts() {
+        assertEquals("apt-get install -y jq; ls\nmake install", BuildCommands.withoutSudo("sudo apt-get install -y jq; sudo  ls\nsudo make install"))
+        for (kept in listOf("echo \"a; sudo b\"", "rg sudo docs", "cat > i.sh <<'E'\nsudo make\nE", "sudo -u ada ls", "echo it\\'s && echo sudo x", "sudoku solve")) {
+            assertEquals(kept, BuildCommands.withoutSudo(kept))
+        }
+    }
+
+    /** Asks only for the verdict and starts nothing. */
+    @Test
+    fun whatIsRefusedStaysRefusedBehindSudo() {
+        for (hidden in listOf("sudo systemctl stop x", "ls && sudo systemctl stop x", "sudo sudo systemctl stop x")) {
+            assertNotNull(hidden, VpsLocalTools.shellBlockReason(BuildCommands.withoutSudo(hidden)))
+        }
     }
 
     @Test

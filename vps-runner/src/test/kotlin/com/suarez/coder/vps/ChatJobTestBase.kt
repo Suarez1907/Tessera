@@ -13,6 +13,9 @@ abstract class ChatJobTestBase : CoreJobTestBase() {
     protected var splitFrom = ""
     protected var sent = 0
 
+    /** What the user wants of every job. */
+    protected var instructions = ""
+
     /** Sends [message] on a branch of its own, with what the user sees above it. */
     protected fun say(
         message: String,
@@ -47,7 +50,7 @@ abstract class ChatJobTestBase : CoreJobTestBase() {
         sent++
         return run(
             spec(*bindings.toTypedArray(), prompt = "As one text, for runners without chats: ${conversation.message}")
-                .copy(newBranch = "feat/chat-$sent", waitForCi = waitForCi, conversation = conversation),
+                .copy(newBranch = "feat/chat-$sent", waitForCi = waitForCi, conversation = conversation, instructions = instructions),
             jobId = "job-$sent",
             during = during,
         )

@@ -24,6 +24,8 @@ data class CostBreakdown(
     val byRepo: List<Triple<String, Double, Double?>>,
     /** role group → usd */
     val byRole: List<Pair<String, Double>>,
+    /** model → usd */
+    val byModel: List<Pair<String, Double>>,
     /** "2026-11" → usd, newest first */
     val byMonth: List<Pair<String, Double>>,
     val cacheHitRate: Double?,
@@ -87,6 +89,7 @@ class Ledger(private val file: File) {
                 byRepo = entries.groupBy { it.repo.ifBlank { "Genel" } }
                     .map { (r, l) -> Triple(r, l.sumOf { it.usd }, hit(l)) }.sortedByDescending { it.second },
                 byRole = entries.groupBy { roleGroup(it.role) }.map { (g, l) -> g to l.sumOf { it.usd } }.sortedByDescending { it.second },
+                byModel = entries.groupBy { it.model.substringAfterLast('/') }.map { (m, l) -> m to l.sumOf { it.usd } }.sortedByDescending { it.second },
                 byMonth = entries.groupBy { monthKey(it.at) }.map { (m, l) -> m to l.sumOf { it.usd } }
                     .sortedWith(compareBy<Pair<String, Double>> { it.first == "Önceki kayıtlar" }.thenByDescending { it.first }),
                 cacheHitRate = hit(entries),

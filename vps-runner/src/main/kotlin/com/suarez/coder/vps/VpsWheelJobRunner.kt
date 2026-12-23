@@ -55,6 +55,7 @@ import com.suarez.coder.wheel.WheelGear
 import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
+import com.suarez.coder.vps.abilities.Abilities
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.routing.ProviderSwitchPolicy
@@ -122,6 +123,7 @@ import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
 import com.suarez.coder.vps.llm.BedrockConverseClient
 import com.suarez.coder.vps.llm.ClaudeMessagesClient
+import com.suarez.coder.vps.llm.ConverseStream
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.UncachedTurnCap
 import com.suarez.coder.vps.llm.OpenAiSseReader
@@ -257,6 +259,8 @@ class VpsWheelJobRunner(
     /** Where chats wait for their next message. */
     private val conversations: ConversationStore =
         ConversationStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/conversations")),
+    /** What jobs can use beyond their own tools. Null leaves them with those. */
+    private val abilities: Abilities? = null,
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -675,6 +679,21 @@ class VpsWheelJobRunner(
     }
 
     private val activeJobCount = AtomicInteger(0)
+
+    /** Where the last job's model was asked. */
+    @Volatile private var lastModelAddress: okhttp3.HttpUrl? = null
+
+    override fun warmUp(
+        repo: String,
+        baseBranch: String,
+        githubToken: String,
+    ) {
+        // Whatever the server says to this, the connection is open afterwards and the next call goes over it.
+        lastModelAddress?.resolve("/")?.let { address ->
+            runCatching { Http.streamClient(WARM_UP_TIMEOUT_MS, base = httpClient).newCall(Request.Builder().url(address).head().build()).execute().close() }
+        }
+        VpsLocalTools(File(workspacesRoot, "warm-up"), githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider).warmUp(repo, baseBranch, githubToken)
+    }
 
     override suspend fun run(ctx: VpsJobContext) {
         activeJobCount.incrementAndGet()
@@ -5572,9 +5591,18 @@ class VpsWheelJobRunner(
                     reveal = ::revealSecret,
                     pictures = if (VisionModels.canSee(worker.model)) pictures else emptyList(),
                     web = webTools,
-                    pages = if (tools.hasBrowser) PageView(workdir, tools) else null,
+                    pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
+                    abilities = offer,
+                    wishes = spec.instructions,
                 )
             return CoreHarness(workdir, tools, setup, host)
+        }
+
+        /** An evaluation has to find the same tools every time, so it gets none of these. */
+        private val offer: Abilities.Offer? by lazy {
+            if (spec.evalOnly || abilities == null) return@lazy null
+            tools.toolbox = abilities.toolbox
+            abilities.offerTo(workdir, spec.readOnly, hasNetwork = !tools.networkClosed)
         }
 
         /** The answer to an evaluation task is public, so its job has no internet. */
@@ -5628,6 +5656,7 @@ class VpsWheelJobRunner(
             val host = JobCoreHost(gear, branch)
             val worker = host.worker
             branch.tools.userWords = tools.userWords
+            branch.tools.toolbox = tools.toolbox
             val setup =
                 CoreHarness.Setup(
                     task = BranchTask.task(branch),
@@ -7877,9 +7906,15 @@ class VpsWheelJobRunner(
                             ) { _, freshSocket, heartbeat ->
                                 val client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient)
                                 live?.begin()
-                                val claude = ClaudeMessagesClient.serves(activeBinding.baseUrl, activeBinding.model)
-                                if (claude || body.optBoolean("stream")) {
-                                    val format = if (claude) ClaudeMessagesClient.streamOf(body) else StreamFormat.ChatCompletions
+                                lastModelAddress = currentRequest.url
+                                val format =
+                                    when {
+                                        ClaudeMessagesClient.serves(activeBinding.baseUrl, activeBinding.model) -> ClaudeMessagesClient.streamOf(body)
+                                        BedrockConverseClient.isConverseBinding(activeBinding.provider, activeBinding.model, activeBinding.baseUrl) -> ConverseStream()
+                                        body.optBoolean("stream") -> StreamFormat.ChatCompletions
+                                        else -> null
+                                    }
+                                if (format != null) {
                                     OpenAiSseReader.read(currentRequest, client, streamLimits, { live?.update(it) }, format, heartbeat)
                                 } else {
                                     Http.executeWithRetry(
@@ -7946,6 +7981,12 @@ class VpsWheelJobRunner(
                             throw io
                         }
 
+                    if (BedrockConverseClient.isStreamRefused(res.code, res.body) && !streamFallbackTried) {
+                        streamFallbackTried = true
+                        url = BedrockConverseClient.wholeAnswerUrl(activeBinding.baseUrl, activeBinding.model)
+                        currentRequest = buildRequest(body)
+                        continue
+                    }
                     if (res.code == 400) {
                         if (body.optBoolean("stream") && !streamFallbackTried && STREAM_PARAM_REJECTED.containsMatchIn(res.body)) {
                             streamFallbackTried = true
@@ -9612,6 +9653,7 @@ class VpsWheelJobRunner(
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
         /** SSE keepalive cadence while a non-streaming LLM call is in flight. */
+        private const val WARM_UP_TIMEOUT_MS = 10_000L
         const val LLM_HEARTBEAT_INTERVAL_MS = 20_000L
         const val CRITIC_REVIEW_TIMEOUT_MS = 180_000L
 

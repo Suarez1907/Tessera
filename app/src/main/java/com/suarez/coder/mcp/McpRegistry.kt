@@ -54,6 +54,8 @@ class McpRegistry(servers: List<McpServerConfig> = emptyList(), tools: List<McpT
                     .put("authHeader", s.authHeader ?: "").put("enabled", s.enabled).put("readOnly", s.readOnly)
                 if (s.stdioCommand.isNotBlank()) obj.put("stdioCommand", s.stdioCommand)
                 if (s.stdioArgs.isNotEmpty()) obj.put("stdioArgs", JSONArray(s.stdioArgs))
+                if (s.env.isNotEmpty()) obj.put("env", JSONObject(s.env))
+                if (s.headers.isNotEmpty()) obj.put("headers", JSONObject(s.headers))
                 arr.put(obj)
             }
         }.toString()
@@ -74,9 +76,13 @@ class McpRegistry(servers: List<McpServerConfig> = emptyList(), tools: List<McpT
                     readOnly = o.optBoolean("readOnly", true),
                     stdioCommand = o.optString("stdioCommand").trim(),
                     stdioArgs = args,
+                    env = texts(o.optJSONObject("env")),
+                    headers = texts(o.optJSONObject("headers")),
                 )
             }
         }.getOrDefault(emptyList())
+
+        internal fun texts(o: JSONObject?): Map<String, String> = o?.keys()?.asSequence()?.associateWith { o.optString(it) }.orEmpty()
 
         fun toolsToJson(list: List<McpToolInfo>): String = JSONArray().also { arr ->
             list.forEach { t ->

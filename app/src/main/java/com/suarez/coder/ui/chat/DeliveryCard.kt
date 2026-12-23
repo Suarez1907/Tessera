@@ -53,6 +53,7 @@ import com.suarez.coder.llm.Delivery
 import com.suarez.coder.ui.DiffViewer
 import com.suarez.coder.ui.LocalIsDark
 import com.suarez.coder.ui.Mono
+import com.suarez.coder.ui.Plain
 import com.suarez.coder.ui.coder
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.TesseraRadius
@@ -97,6 +98,11 @@ private fun nextWish(delivery: Delivery): Pair<String, String>? =
         delivery.ci == "FAILED" -> "Hatayı düzelt" to "CI neden geçmedi? Düzelt."
         else -> null
     }
+
+internal const val FIND_WEAK_SPOT = "Açığını bul"
+
+/** Asks for a test instead of an opinion: a model that only judges its own work finds it good, a test that fails does not. */
+internal const val WEAK_SPOT_WISH = "Bu değişiklikte hatanın en olası olduğu yer neresi? Oraya hatayı ortaya çıkaracak bir test yaz ve çalıştır. Test bir hata bulursa düzelt."
 
 /**
  * What a job delivered: the pull request with the state of its checks, the changed files and what was tested. Everything
@@ -199,6 +205,11 @@ internal fun DeliveryCard(
                     if (wish != null && onSay != null) {
                         Button(onClick = { onSay(wish.second) }, contentPadding = BUTTON, modifier = Modifier.testTag("delivery_wish")) {
                             Text(wish.first, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    if (wish == null && delivery.isOpen && onSay != null) {
+                        OutlinedButton(onClick = { onSay(WEAK_SPOT_WISH) }, contentPadding = BUTTON, modifier = Modifier.testTag("delivery_weak_spot")) {
+                            Text(FIND_WEAK_SPOT, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                     if (delivery.prUrl.isNotEmpty()) {
@@ -318,6 +329,6 @@ private fun CheckRow(
             tint = if (passed) goodColor() else coder.warn,
             modifier = Modifier.size(15.dp),
         )
-        Text(text, style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = Plain.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

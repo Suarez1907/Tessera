@@ -15,7 +15,9 @@ import com.suarez.coder.ui.saveProfile
 import com.suarez.coder.ui.CoderTheme
 import com.suarez.coder.ui.SettingsScreen
 import org.json.JSONObject
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import org.junit.Rule
 import androidx.compose.foundation.verticalScroll
@@ -79,7 +81,7 @@ class ScreenshotTest {
     @Test fun settingsArchitect() {
         val vm = vm()
         compose.setContent { CoderTheme("dark") { SettingsScreen(vm) {} } }
-        compose.onNode(androidx.compose.ui.test.hasText("Mimar & Yönlendirme")).performClick()
+        compose.onNodeWithTag("settings_page_ROLE_ROUTING").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/settings_architect.png")
     }
@@ -90,7 +92,7 @@ class ScreenshotTest {
         compose.onNode(androidx.compose.ui.test.hasText("adımda çözüldü", substring = true)).performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/chat_tools_open.png")
-        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F")).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Gemini 4 Hydrogen · Gemini 3.8 Flash")).performClick()
         compose.waitForIdle()
         // The bottom sheet is its own window: capture that root.
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/chat_sheet.png")
@@ -122,7 +124,7 @@ class ScreenshotTest {
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Sohbetler")).performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/history_drawer.png")
-        compose.onNode(androidx.compose.ui.test.hasText("Maliyet Panosu", substring = true)).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Harcama")).performClick()
         compose.waitForIdle()
         compose.onAllNodes(androidx.compose.ui.test.isRoot()).let { n -> n[n.fetchSemanticsNodes().size - 1] }
             .captureRoboImage("build/outputs/roborazzi/cost_dashboard.png")
@@ -160,7 +162,7 @@ class ScreenshotTest {
         compose.setContent { CoderTheme("oled") { ChatScreen(vm) {} } }
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/orchestrator_card.png")
-        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F")).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Gemini 4 Hydrogen · Gemini 3.8 Flash")).performClick()
         compose.waitForIdle()
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/orchestrator_sheet.png")
     }
@@ -187,7 +189,7 @@ class ScreenshotTest {
         compose.setContent { CoderTheme("dark") { SettingsScreen(vm) {} } }
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/settings_home.png")
-        compose.onNode(androidx.compose.ui.test.hasText("Öz-Gelişim")).performClick()
+        compose.onNodeWithTag("settings_page_EVOLUTION").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/evolution.png")
     }
@@ -195,7 +197,7 @@ class ScreenshotTest {
     @Test fun skillsAndCloudResult() {
         val vm = vm()
         compose.setContent { CoderTheme("dark") { SettingsScreen(vm) {} } }
-        compose.onNode(androidx.compose.ui.test.hasText("Yetenekler (Skills)")).performClick()
+        compose.onNodeWithTag("settings_page_SKILLS").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/skills.png")
     }

@@ -198,7 +198,7 @@ fun RepoGardenerCard(
                     )
                     Text(
                         "Yalnızca Draft PR · blockMain=true",
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = TesseraSpatialPalette.CockpitFg,
                         maxLines = 1,
                     )
@@ -233,7 +233,7 @@ fun RepoGardenerCard(
             status?.pauseReason?.takeIf { it.isNotBlank() }?.let { reason ->
                 Text(
                     "Duraklatma nedeni: $reason",
-                    style = Mono.micro,
+                    style = Plain.micro,
                     color = coder.muted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -242,7 +242,7 @@ fun RepoGardenerCard(
             if (status != null && (status.totalRuns > 0 || status.recentReportsCount > 0)) {
                 Text(
                     "Toplam koşu: ${status.totalRuns} · Kayıtlı rapor: ${status.recentReportsCount}",
-                    style = Mono.micro,
+                    style = Plain.micro,
                     color = coder.muted,
                     maxLines = 1,
                 )
@@ -329,7 +329,7 @@ fun RepoGardenerCard(
                     )
                     Text(
                         "${latest.newFindingCount} yeni bulgu · ${latest.scannedFiles} dosya · allowAutoMerge=false · blockMain=true",
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = coder.muted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -338,7 +338,7 @@ fun RepoGardenerCard(
                         Text(
                             "• [${finding.severity}] ${finding.title} — ${finding.filePath}" +
                                 if (finding.line > 0) ":${finding.line}" else "",
-                            style = Mono.micro,
+                            style = Plain.micro,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -347,7 +347,7 @@ fun RepoGardenerCard(
                     latest.morningBriefMarkdown.takeIf { it.isNotBlank() }?.let { brief ->
                         Text(
                             brief,
-                            style = Mono.micro,
+                            style = Plain.micro,
                             color = coder.muted,
                             maxLines = 12,
                             overflow = TextOverflow.Ellipsis,
@@ -373,7 +373,7 @@ fun RepoGardenerCard(
                     )
                     Text(
                         latest.morningBriefMarkdown,
-                        style = Mono.micro,
+                        style = Plain.micro,
                     )
                 }
             },

@@ -60,7 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -68,7 +67,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.suarez.coder.cost.CostBreakdown
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.bots.BotMission
 import com.suarez.coder.bots.BotMissionStatus
@@ -119,7 +117,7 @@ private fun DrawerPill(text: String, accent: Color) {
     Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.14f)) {
         Text(
             text,
-            style = Mono.tiny,
+            style = Plain.tiny,
             color = accent,
             maxLines = 1,
             softWrap = false,
@@ -410,7 +408,7 @@ private fun DrawerSessionRow(
                     repoLabel?.let { DrawerPill(it, coder.architect) }
                     if (badge.label.isNotBlank()) DrawerPill(badge.label, badgeAccent(badge))
                     DrawerPill(Pricing.formatUsd(session.costUsd), coder.cost)
-                    Text(fmt.format(Date(session.updatedAt)), style = Mono.tiny, color = coder.muted, maxLines = 1, softWrap = false)
+                    Text(fmt.format(Date(session.updatedAt)), style = Plain.tiny, color = coder.muted, maxLines = 1, softWrap = false)
                 }
             }
             IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Sil", tint = coder.muted, modifier = Modifier.size(16.dp)) }
@@ -442,15 +440,15 @@ private fun DrawerVpsJobRow(
                 )
                 Text(
                     thread.subtitle,
-                    style = Mono.micro,
+                    style = Plain.micro,
                     color = coder.muted,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DrawerPill("VPS İşi", coder.architect)
+                    DrawerPill("Sunucu işi", coder.architect)
                     if (thread.badge.label.isNotBlank()) DrawerPill(thread.badge.label, badgeAccent(thread.badge))
                     if (thread.sortAtMs > 0L) {
-                        Text(fmt.format(Date(thread.sortAtMs)), style = Mono.tiny, color = coder.muted, maxLines = 1, softWrap = false)
+                        Text(fmt.format(Date(thread.sortAtMs)), style = Plain.tiny, color = coder.muted, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -531,7 +529,7 @@ private fun PinnedKonseyDrawerRow(
                             )
                             Text(
                                 "Sabit",
-                                style = Mono.micro,
+                                style = Plain.micro,
                                 color = goldAccent,
                             )
                         }
@@ -564,7 +562,7 @@ private fun PinnedKonseyDrawerRow(
                 ) {
                     Text(
                         text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                        style = Mono.tiny,
+                        style = Plain.tiny,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -794,7 +792,7 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
         if (sel != null) {
             Text(stringResource(R.string.uif_dal, sel.fullName), style = Mono.small, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (branchLoading) RepoHint("Dallar yükleniyor…", true)
-            branchError?.let { Text(it, style = Mono.tiny, color = coder.warn) }
+            branchError?.let { Text(it, style = Plain.tiny, color = coder.warn) }
             branches.chunked(3).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     row.forEach { b -> BranchChip(b, b == branch, Modifier.weight(1f)) { branch = b } }
@@ -831,7 +829,7 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
                                 p.contextFiles.size.takeIf { it > 0 }?.let { "$it dosya" },
                                 p.instructions.ifBlank { null }?.let { "talimat" },
                             ).joinToString(" · ").ifBlank { "varsayılan ayarlar" },
-                            style = Mono.tiny, color = coder.muted, maxLines = 1,
+                            style = Plain.tiny, color = coder.muted, maxLines = 1,
                         )
                     }
                     TextButton(onClick = { editing = p }) {
@@ -920,7 +918,7 @@ private fun BranchChip(name: String, active: Boolean, modifier: Modifier = Modif
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
             Text(
-                name, style = Mono.tiny,
+                name, style = Plain.tiny,
                 color = if (active) coder.architect else coder.muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -964,13 +962,6 @@ private fun ProfileEditor(p: ProjectProfile, canDelete: Boolean, onSave: (Projec
 
 @Composable
 fun CostDashboard(vm: ChatViewModel, onDismiss: () -> Unit) {
-    var data by remember { mutableStateOf<CostBreakdown?>(null) }
-    var finops by remember { mutableStateOf<com.suarez.coder.cost.FinOpsReport.Summary?>(null) }
-    LaunchedEffect(Unit) {
-        data = vm.costBreakdown()
-        finops = vm.finOpsSummary()
-    }
-    val rate = vm.settings.usdTry
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         SystemBarsEffect()
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -979,81 +970,10 @@ fun CostDashboard(vm: ChatViewModel, onDismiss: () -> Unit) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Kapat") }
                     Text(stringResource(R.string.ui_maliyet_panosu), style = MaterialTheme.typography.headlineMedium)
                 }
-                val d = data
-                if (d == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.ui_hesaplaniyor), color = coder.muted) }
-                    return@Column
-                }
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        StatCard("Toplam", d.totalUsd, rate, Modifier.weight(1f))
-                        StatCard("Bu ay", d.monthUsd, rate, Modifier.weight(1f))
-                    }
-                    finops?.let { FinOpsSavingsCard(it) }
-                    DashGroup("Önbellek isabeti") {
-                        Text(d.cacheHitRate?.let { "%${(it * 100).toInt()}" } ?: "–", style = Mono.body.copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize, fontFeatureSettings = "tnum"),
-                            color = d.cacheHitRate?.let { if (it >= 0.6) coder.cacheGood else if (it >= 0.3) coder.cacheMid else coder.muted } ?: coder.muted)
-                        Text(stringResource(R.string.ui_onbellekten_okunan_giris_tokeni_orani_ka), style = MaterialTheme.typography.bodySmall, color = coder.muted)
-                    }
-                    DashGroup("Repo bazında") {
-                        if (d.byRepo.isEmpty()) Text(stringResource(R.string.ui_kayit_yok), color = coder.muted)
-                        d.byRepo.forEach { (repo, usd, hit) ->
-                            BarRow(repo, usd, d.totalUsd, rate, hit?.let { "önbellek %${(it * 100).toInt()}" })
-                        }
-                    }
-                    DashGroup("Rol dağılımı") {
-                        d.byRole.forEach { (role, usd) -> BarRow(role, usd, d.totalUsd, rate, null) }
-                    }
-                    DashGroup("Aylar") {
-                        d.byMonth.forEach { (m, usd) -> BarRow(m, usd, d.byMonth.maxOf { it.second }, rate, null) }
-                    }
-                    Text(stringResource(R.string.uif_tutarlar_kayit_anindaki_fiyatlarla_hesap, rate),
-                        style = MaterialTheme.typography.bodySmall, color = coder.muted)
+                    SpendingContent(vm)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StatCard(title: String, usd: Double, rate: Double, modifier: Modifier) {
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier = modifier.clip(shape).background(MaterialTheme.colorScheme.surface)
-            .border(0.5.dp, coder.border, shape).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(Pricing.formatUsd(usd), style = Mono.body.copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize, fontFeatureSettings = "tnum"), color = coder.cost, maxLines = 1)
-        Text(Pricing.formatTry(usd * rate), style = Mono.small.copy(fontFeatureSettings = "tnum"), color = coder.muted, maxLines = 1)
-    }
-}
-
-@Composable
-private fun DashGroup(title: String, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier = Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
-            .border(0.5.dp, coder.border, shape).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-        content()
-    }
-}
-
-@Composable
-private fun BarRow(label: String, usd: Double, max: Double, rate: Double, extra: String?) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(Pricing.formatUsd(usd), style = Mono.small.copy(fontFeatureSettings = "tnum"), color = coder.cost)
-            Text(stringResource(R.string.ui_text) + Pricing.formatTry(usd * rate), style = Mono.tiny.copy(fontFeatureSettings = "tnum"), color = coder.muted)
-        }
-        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.06f))) {
-            val f = if (max > 0) (usd / max).toFloat().coerceIn(0f, 1f) else 0f
-            Box(Modifier.fillMaxWidth(f).height(6.dp).clip(RoundedCornerShape(50)).background(coder.architect))
-        }
-        if (extra != null) Text(extra, style = MaterialTheme.typography.bodySmall, color = coder.muted)
     }
 }

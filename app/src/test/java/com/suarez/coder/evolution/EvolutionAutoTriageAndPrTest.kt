@@ -744,7 +744,7 @@ class EvolutionAutoTriageAndPrTest {
 
     @Test
     fun botsScreenExposesJudgeCandidatesAction() {
-        // The "Adayları Hakeme İncelet" action on the Botlar/Evrim screen must stay
+        // The "Hakeme incelet" action on the Botlar/Evrim screen must stay
         // wired to the ViewModel judge entry point (guards against silent removal).
         val source =
             listOf(
@@ -759,7 +759,7 @@ class EvolutionAutoTriageAndPrTest {
                     .takeIf { it.isFile }
                     ?.readText()
             } ?: error("Bots UI source not found from test working dir: ${java.io.File(".").absolutePath}")
-        assertTrue(source.contains("Adayları Hakeme İncelet"))
+        assertTrue(source.contains("Hakeme incelet"))
         assertTrue(source.contains("runEvolutionTriageJudgeNow"))
     }
 
@@ -851,9 +851,9 @@ class EvolutionAutoTriageAndPrTest {
         compose.onNodeWithText("Hakem Önerisi: ONAYLA (%88)").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("GitHub'da taslak PR açılıyor...").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("GitHub HTTP 403 yetki hatası").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Tekrar Dene").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Tekrar dene").performScrollTo().assertIsDisplayed()
 
-        compose.onNodeWithText("GitHub'da Aç (#77) · evo/map-xover-refactor-balanced").performScrollTo().performClick()
+        compose.onNodeWithText("GitHub'da aç (#77) · evo/map-xover-refactor-balanced").performScrollTo().performClick()
         assertEquals("https://github.com/Suarez1907/coder/pull/77", openedUrl)
 
         // Katlanabilir Otomatik Elenenler (2) önce kapalı, tıklayınca gerekçeler açılır

@@ -1,112 +1,25 @@
 package com.suarez.coder.ui
 
-import com.suarez.coder.util.runCatchingCancellable
 import android.app.Application
-import android.net.Uri
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suarez.coder.agent.Agent
-import com.suarez.coder.agent.AgentUi
-import com.suarez.coder.agent.DurationFormatter
-import com.suarez.coder.agent.StopException
-import com.suarez.coder.agent.WatchdogStagnationException
-import com.suarez.coder.apk.ApkDownloader
-import com.suarez.coder.apk.ApkTarget
-import com.suarez.coder.bots.AgentBotWorker
-import com.suarez.coder.bots.BotMission
-import com.suarez.coder.bots.BotMissionStatus
-import com.suarez.coder.bots.BotProfile
-import com.suarez.coder.bots.BotProfileStore
-import com.suarez.coder.bots.BotQueueStore
-import com.suarez.coder.bots.BotRunnerPool
-import com.suarez.coder.bots.CiRadarMission
-import com.suarez.coder.bots.FreeModelRateLimiter
-import com.suarez.coder.bots.SupervisorDecision
-import com.suarez.coder.bots.SupervisorDecisionType
-import com.suarez.coder.ci.CiWatchService
 import com.suarez.coder.cost.CostBreakdown
-import com.suarez.coder.cost.Ledger
 import com.suarez.coder.cost.LedgerEntry
 import com.suarez.coder.cost.Pricing
-import com.suarez.coder.cost.PricingCatalogSync
-import com.suarez.coder.council.ChairmanVerdict
-import com.suarez.coder.council.ConsensusState
-import com.suarez.coder.council.CouncilClientFactory
-import com.suarez.coder.council.CouncilPriceLookup
-import com.suarez.coder.council.KonseyConfig
-import com.suarez.coder.council.KonseyConfigSeeder
-import com.suarez.coder.council.KonseyMessageKind
-import com.suarez.coder.council.KonseyPhase
-import com.suarez.coder.council.KonseyState
-import com.suarez.coder.council.KonseyStore
-import com.suarez.coder.council.LiveCouncilOrchestrator
-import com.suarez.coder.data.CompactionJournal
-import com.suarez.coder.data.ProjectProfile
-import com.suarez.coder.data.Provider
-import com.suarez.coder.data.SessionMeta
-import com.suarez.coder.data.SessionStore
-import com.suarez.coder.data.Settings
-import com.suarez.coder.decision.Route
-import com.suarez.coder.evolution.AdaptiveRouting
-import com.suarez.coder.evolution.EvoTier
-import com.suarez.coder.evolution.EvolutionEngine
-import com.suarez.coder.evolution.EvolutionGuard
-import com.suarez.coder.evolution.EvolutionLogEntry
-import com.suarez.coder.evolution.EvolutionWorker
-import com.suarez.coder.evolution.PendingSelfPr
-import com.suarez.coder.evolution.PrState
-import com.suarez.coder.evolution.SessionTraceRecorder
 import com.suarez.coder.execution.ExecutionMode
-import com.suarez.coder.execution.ExecutionModeResolver
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.github.OpenPullRequestWithChecks
-import com.suarez.coder.github.PullRequestCiStatus
-import com.suarez.coder.llm.CallOptions
 import com.suarez.coder.llm.ChatMessage
-import com.suarez.coder.llm.Http
-import com.suarez.coder.llm.LlmClient
-import com.suarez.coder.llm.LlmException
-import com.suarez.coder.llm.LlmResponse
-import com.suarez.coder.llm.MessageJson
-import com.suarez.coder.llm.ModelRef
-import com.suarez.coder.llm.OpenAiCompatClient
-import com.suarez.coder.llm.OpenRouterCatalog
-import com.suarez.coder.llm.RoleBindingResolver
-import com.suarez.coder.llm.ToolSpec
-import com.suarez.coder.media.ImagePrep
 import com.suarez.coder.notifications.CoderMissionNotification
-import com.suarez.coder.notifications.TaskNotificationOutcome
-import com.suarez.coder.orchestrator.OrchestratorHooks
-import com.suarez.coder.orchestrator.OrchestratorMode
-import com.suarez.coder.orchestrator.OrchestratorPlan
-import com.suarez.coder.orchestrator.OrchestratorStore
-import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.tools.GitHub
-import com.suarez.coder.tools.ToolRegistry
-import com.suarez.coder.wheel.NpuImpactTelemetry
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Collections
-import kotlin.coroutines.coroutineContext
 
 // Cost dashboard, webhooks, autopilot and session targets. State stays in ChatViewModel; these are its methods, kept in their own file.
 
@@ -575,9 +488,16 @@ internal fun ChatViewModel.isPowerSaveMode(): Boolean =
         pm?.isPowerSaveMode == true
     }.getOrDefault(false)
 
-/** Debounced, free countTokens preview of what the next request would cost. */
+/** Gets ready for the message that is being written. On the phone that includes a free, debounced preview of what it would cost. */
 fun ChatViewModel.onInputChanged(text: String) {
     previewJob?.cancel()
+    if (talksOnRunner()) {
+        // The worker there finds its files itself, and only the runner knows how long the conversation is.
+        preview = null
+        prefetcher.clear()
+        if (settings.speculativePrefetchEnabled && text.isNotBlank() && !running) getRunnerReady()
+        return
+    }
     if (text.isBlank() || running) {
         preview = null
         prefetcher.clear()

@@ -13,12 +13,12 @@ enum class AgentRole(
     val description: String,
     val defaultLocked: Boolean = false,
 ) {
-    ARCHITECT("architect", "Mimar", "Salt-okunur mimari planlama ve yükseltme rehberliği", defaultLocked = true),
-    IMPLEMENTER("implementer", "Uygulayıcı", "Kod düzenleme, SEARCH/REPLACE ve yama uygulaması", defaultLocked = false),
-    AGENT("agent", "Genel Ajan / Sohbet", "Tek-model sohbet ve doğrudan araç döngüsü", defaultLocked = false),
-    PLANNER("planner", "Planlayıcı", "Orkestratör ve DAG görev bölme planlaması", defaultLocked = false),
-    VERIFIER("verifier", "Doğrulayıcı / Critic", "Plan eleştirmeni, öz-denetim ve çapraz diff incelemesi", defaultLocked = false),
-    EVOLUTION("evolution", "Evrim", "Öz-evrim sentezi ve oturum sonrası öğrenme", defaultLocked = false);
+    ARCHITECT("architect", "Mimar", "İşi yapan model takılınca devreye girer. En güçlü modelini buraya koy.", defaultLocked = true),
+    IMPLEMENTER("implementer", "Uygulayıcı", "Kodu yazar, testleri çalıştırır, sohbette cevap verir. Maliyetin neredeyse tamamı burada.", defaultLocked = false),
+    AGENT("agent", "Genel Ajan / Sohbet", "Tessera telefonda tek modelle çalışırken kullanılır.", defaultLocked = false),
+    PLANNER("planner", "Planlayıcı", "Büyük bir işi paralel yürüyecek parçalara böler.", defaultLocked = false),
+    VERIFIER("verifier", "Doğrulayıcı / Critic", "Biten değişikliği ikinci bir gözle inceler.", defaultLocked = false),
+    EVOLUTION("evolution", "Evrim", "Biten işlerden sonraki işlere ders çıkarır.", defaultLocked = false);
 
     companion object {
         fun fromId(raw: String?): AgentRole? {

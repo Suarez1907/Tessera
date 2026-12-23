@@ -12,8 +12,8 @@ import java.util.Locale
  * `cachePoint` block gets real cache reads. Only [CONVERSE_MODELS] take this path; every other binding keeps the
  * OpenAI-compatible chat-completions call.
  *
- * The runner keeps its OpenAI-shaped message list. [buildRequestBody] maps it to Converse, and [toOpenAiShape] maps
- * the Converse answer back to a chat-completions body, so the existing response parser, usage accounting and tool
+ * The runner keeps its OpenAI-shaped message list. [buildRequestBody] maps it to Converse, [ConverseStream] reads the
+ * answer while it is written, and [toOpenAiShape] maps the whole one back to a chat-completions body, so the existing response parser, usage accounting and tool
  * call handling run unchanged.
  */
 object BedrockConverseClient {
@@ -29,6 +29,9 @@ object BedrockConverseClient {
 
     /** Models that reject the `temperature` field. It is never sent to them. */
     private val NO_TEMPERATURE_MODELS: Set<String> = setOf(ERGO_MODEL, ERGO_GLOBAL_MODEL)
+
+    /** An API key may be allowed to ask a model without being allowed to have the answer streamed. */
+    fun isStreamRefused(status: Int, body: String): Boolean = status == 403 && body.contains("ResponseStream", ignoreCase = true)
 
     private const val SUFFIX_OPENAI_V1 = "/openai/v1"
 
@@ -50,8 +53,13 @@ object BedrockConverseClient {
         return onBedrock && isConverseModel(model)
     }
 
-    /** Converse endpoint: `{runtimeBase}/model/{modelId}/converse`, where runtimeBase drops a trailing `/openai/v1`. */
-    fun converseUrl(baseUrl: String, model: String): String {
+    /**
+     * Converse endpoint: `{runtimeBase}/model/{modelId}/converse-stream`, where runtimeBase drops a trailing `/openai/v1`.
+     * [wholeAnswerUrl] is the one that sends nothing before the answer is complete.
+     */
+    fun converseUrl(baseUrl: String, model: String): String = "${wholeAnswerUrl(baseUrl, model)}-stream"
+
+    fun wholeAnswerUrl(baseUrl: String, model: String): String {
         val runtimeBase = baseUrl.trim().trimEnd('/').removeSuffix(SUFFIX_OPENAI_V1).trimEnd('/')
         val encodedModel = URLEncoder.encode(model.trim(), "UTF-8")
         return "$runtimeBase/model/$encodedModel/converse"

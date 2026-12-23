@@ -91,6 +91,7 @@ class VpsEnvTokenAndWarmGradleTest {
                 requestedPort = 0,
                 host = "127.0.0.1",
                 token = "sekret",
+                toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-tools-").toFile(),
                 engine = engine,
                 envProvider = { k -> if (k == "GITHUB_TOKEN") envSecret else null },
             )

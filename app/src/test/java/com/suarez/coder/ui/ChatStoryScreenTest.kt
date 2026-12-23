@@ -280,10 +280,20 @@ class ChatStoryScreenTest {
     }
 
     @Test
+    fun theWeakSpotOfAGoodDeliveryIsLookedForWithOneTap() {
+        open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery))
+        compose.onAllNodesWithTag("delivery_wish").assertCountEquals(0)
+        compose.onNodeWithTag("delivery_weak_spot").performClick()
+        settle { said().size == 2 }
+        assertTrue(said().last().contains("test yaz ve çalıştır"))
+    }
+
+    @Test
     fun redChecksAreHandedToTheAgentWithOneTap() {
         outside.checks = """[{"name":"test-app","status":"completed","conclusion":"failure"}]"""
         open(ChatMessage.User("Düzelt"), step(1, "edit_file", "src/a.py"), ChatMessage.Assistant("Düzelttim.", delivery = delivery.copy(ci = "PENDING")))
         settle { shows("CI geçmedi") }
+        compose.onAllNodesWithTag("delivery_weak_spot").assertCountEquals(0)
         compose.onNodeWithText("Hatayı düzelt").performClick()
         settle { said().size == 2 }
         assertEquals("CI neden geçmedi? Düzelt.", said().last())
@@ -393,7 +403,8 @@ class ChatStoryScreenTest {
         compose.onNodeWithTag("chat_input_field").assertTextContains("Testi de ekle")
         assertNull("the composer has it now", vm.returnedDraft)
         assertEquals(listOf("Düzelt"), said())
-        assertEquals(emptyList<String>(), outside.asked.filter { it.startsWith("POST") })
+        // The words are back in the composer, so the runner may get ready; no job starts and no code moves.
+        assertEquals(emptyList<String>(), outside.asked.filter { it.startsWith("POST") } - "POST /v2/jobs/warm")
         // What the dropped answer cost is no part of the one before, but was still spent.
         compose.onNodeWithTag("work_story_head").assertTextContains("1 adım · 1 dosya değişti")
         assertEquals(listOf(0.05), vm.messages.filterIsInstance<ChatMessage.UsageRecord>().map { it.actualUsd })

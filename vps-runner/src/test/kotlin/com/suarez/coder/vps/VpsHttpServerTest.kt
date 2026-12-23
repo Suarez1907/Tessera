@@ -38,7 +38,7 @@ class VpsHttpServerTest {
     }
 
     private fun start(engine: VpsJobEngine, token: String = "sekret", keepAliveMs: Long = 100L): VpsHttpServer {
-        val s = VpsHttpServer(requestedPort = 0, host = "127.0.0.1", token = token, engine = engine, keepAliveMs = keepAliveMs)
+        val s = VpsHttpServer(requestedPort = 0, host = "127.0.0.1", token = token, toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-tools-").toFile(), engine = engine, keepAliveMs = keepAliveMs)
         s.start()
         server = s
         return s

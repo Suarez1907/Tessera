@@ -35,6 +35,7 @@ import com.suarez.coder.report.CleanResultReport
 import com.suarez.coder.report.ReportStatus
 import com.suarez.coder.report.ResultSummaryFormatter
 import com.suarez.coder.ui.Mono
+import com.suarez.coder.ui.Plain
 import com.suarez.coder.ui.VpsFailureSummary
 import com.suarez.coder.ui.coder
 import com.suarez.coder.ui.components.DisclosureSection
@@ -112,7 +113,7 @@ fun VpsJobDetailPane(
         ) {
             TextButton(onClick = onBack) { Text("← Liste") }
             Text(
-                (detail?.repo ?: fallback?.repo)?.ifBlank { "VPS İşi" } ?: "VPS İşi",
+                (detail?.repo ?: fallback?.repo)?.ifBlank { "Sunucu işi" } ?: "Sunucu işi",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -127,11 +128,11 @@ fun VpsJobDetailPane(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text("Rapor yükleniyor…", style = Mono.micro, color = coder.muted)
+                Text("Rapor yükleniyor…", style = Plain.micro, color = coder.muted)
             }
         }
         if (notice.isNotBlank()) {
-            Text(notice, style = Mono.micro, color = coder.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(notice, style = Plain.micro, color = coder.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         if (detail == null && fallback != null) {
             // Eski koşucu: detay endpoint'i yok; dialog tarafı temiz rapor kartını gösterir.
@@ -209,7 +210,7 @@ fun VpsFailureSummaryCallout(
                     ) {
                         Text(
                             text = categoryLabel,
-                            style = Mono.micro,
+                            style = Plain.micro,
                             color = accent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -279,7 +280,7 @@ private fun TerminalJobPane(
     val report = androidx.compose.runtime.remember(detail) { vpsDetailReport(detail) }
     ResultSummaryCard(
         report = report,
-        title = detail.repo.ifBlank { "VPS İşi" },
+        title = detail.repo.ifBlank { "Sunucu işi" },
     )
     val st = detail.status.name.lowercase(java.util.Locale.US)
     val canResume = detail.isTerminal && (st == "failed" || st == "error" || st == "cancelled" || st == "canceled")
@@ -321,7 +322,7 @@ private fun TerminalJobPane(
             )
         }
         if (detail.events.isEmpty()) {
-            Text("Kayıtlı olay yok.", style = Mono.micro, color = coder.muted)
+            Text("Kayıtlı olay yok.", style = Plain.micro, color = coder.muted)
         } else {
             Column(
                 modifier =
@@ -360,7 +361,7 @@ private fun RunningJobPane(
     )
     Text(
         liveLine.ifBlank { "Canlı akış bekleniyor…" },
-        style = Mono.micro,
+        style = Plain.micro,
         color = coder.muted,
         maxLines = 6,
         overflow = TextOverflow.Ellipsis,
@@ -368,11 +369,11 @@ private fun RunningJobPane(
     if (liveDigest.isNotEmpty()) {
         Text(
             "Yerel özet",
-            style = Mono.micro,
+            style = Plain.micro,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         liveDigest.forEach { line ->
-            Text(line, style = Mono.micro, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(line, style = Plain.micro, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
     if (detail.changedFiles.isNotEmpty()) {
@@ -407,15 +408,15 @@ private fun MetricsSection(detail: VpsJobDetail) {
         fontWeight = FontWeight.SemiBold,
     )
     if (lines.isEmpty()) {
-        Text("Metrik henüz yok.", style = Mono.micro, color = coder.muted)
+        Text("Metrik henüz yok.", style = Plain.micro, color = coder.muted)
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             lines.forEach { (label, value) ->
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(label, style = Mono.micro, color = coder.muted, modifier = Modifier.weight(1f))
+                    Text(label, style = Plain.micro, color = coder.muted, modifier = Modifier.weight(1f))
                     Text(
                         value,
-                        style = Mono.micro,
+                        style = Plain.micro,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

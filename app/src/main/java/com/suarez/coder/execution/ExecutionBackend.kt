@@ -20,18 +20,18 @@ enum class ExecutionMode(
 ) {
     ZERO_VPS_ACTIONS(
         id = "zero_vps",
-        badgeLabel = "Sıfır VPS",
-        description = "VPS'e dokunmaz; yalnızca GitHub REST + GitHub Actions kullanır.",
+        badgeLabel = "Telefon",
+        description = "Her şeyi telefon yürütür, testleri GitHub Actions çalıştırır. Uygulama açık kalmalı.",
     ),
     HYBRID_PHONE_VPS(
         id = "hybrid",
         badgeLabel = "Hibrit",
-        description = "Telefon ajanı + sıcak VPS hızlı Gradle (VPS yoksa otomatik Sıfır VPS).",
+        description = "Telefon ilgili dosyaları önceden arar, iş sunucuda yürür. Sunucu yoksa telefonla sürer.",
     ),
     VPS_PERSISTENT(
         id = "vps_persistent",
-        badgeLabel = "VPS Persistent",
-        description = "Görevi kalıcı VPS koşucusunda (/v2/jobs SSE) sürdürür; VPS yoksa otomatik düşer.",
+        badgeLabel = "Sunucu",
+        description = "İş tümüyle sunucuda yürür ve telefon kapansa da sürer. Önerilen.",
     );
 
     companion object {
@@ -71,6 +71,12 @@ object ExecutionModeResolver {
     /** How long a freshly booted VPS (new IP or woken) gets to bring the runner up before we fall back. */
     const val BOOT_GRACE_MS = 90_000L
     const val BOOT_POLL_MS = 5_000L
+
+    /** The answer of [resolve] for a runner that was heard at [url] a moment ago. */
+    fun reached(
+        requested: ExecutionMode,
+        url: String,
+    ) = ExecutionModeResolution(requested = requested, effective = requested, resolvedSandboxUrl = url)
 
     fun stepDown(mode: ExecutionMode): ExecutionMode? = when (mode) {
         ExecutionMode.VPS_PERSISTENT -> ExecutionMode.HYBRID_PHONE_VPS

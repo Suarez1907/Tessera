@@ -36,7 +36,7 @@ internal class WebTools(
         val page = VpsWebTools.webFetch(url, MAX_PAGE_CHARS, fetcher, resolver = resolver, maxBytes = MAX_PAGE_BYTES)
         if (page.error != null) return "ERROR: $url could not be read: ${page.error}"
         if (NO_TEXT.containsMatchIn(page.contentType)) return "ERROR: $url is ${page.contentType}, not text. Download it with run_shell if you need it."
-        if (page.text.isBlank()) return "ERROR: $url holds no text. The page may be drawn by scripts; look for its data or its source instead."
+        if (page.text.isBlank()) return "ERROR: $url holds no text. Scripts may draw it: open it with view_page, or look for its data or its source."
         return part(page.text, args.optString("find").trim(), args.optInt("start")).let { (shown, note) -> UntrustedDataBoundary.wrap("$FETCH ${page.finalUrl}", shown) + note }
     }
 

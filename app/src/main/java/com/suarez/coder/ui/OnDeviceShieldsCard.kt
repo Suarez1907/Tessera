@@ -30,20 +30,20 @@ enum class OnDeviceShield(
     val detail: String,
 ) {
     SECRET_MASK(
-        title = "Gizli anahtar maskesi",
-        detail = "Buluta giden metinde anahtar ve token'ları maskeler.",
+        title = "Gizli anahtarları maskele",
+        detail = "Yapay zekâya giden metindeki anahtar ve token'ları gizler.",
     ),
     DUPLICATE(
         title = "Tekrar iş uyarısı",
-        detail = "Yeni VPS işi yakın bir işle aynıysa uyarır. İşi engellemez.",
+        detail = "Yeni iş, az önceki bir işle aynıysa haber verir. İşi engellemez.",
     ),
     JOB_DIGEST(
-        title = "Canlı iş özeti",
-        detail = "VPS olay akışını cihazda 1–3 satıra özetler.",
+        title = "Süren işi özetle",
+        detail = "Sunucudaki işin ne yaptığını birkaç satırda yazar.",
     ),
     INTENT_ROUTE(
-        title = "Niyet sınıflandırma",
-        detail = "İsteği cihazda sınıflandırır. Bulut token harcamaz.",
+        title = "İsteğin türünü telefonda anla",
+        detail = "Sohbet mi, kod işi mi, telefonda ayırır. Token harcamaz.",
     ),
     ;
 
@@ -85,14 +85,14 @@ fun OnDeviceShieldsCard(
                     iconSize = 16.dp,
                 )
                 Text(
-                    "Cihaz-İçi Kalkanlar",
+                    "Telefonun kendi denetimleri",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
             Text(
                 sessionLine(stats),
-                style = Mono.tiny.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.bodySmall,
                 color = coder.muted,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -115,10 +115,8 @@ fun OnDeviceShieldsCard(
                         )
                         Text(
                             shield.detail,
-                            style = Mono.micro,
+                            style = MaterialTheme.typography.bodySmall,
                             color = coder.muted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     TesseraFacetSwitch(
@@ -131,7 +129,7 @@ fun OnDeviceShieldsCard(
             }
             Text(
                 "Bir kalkan hata verirse mesaj ve iş değişmeden devam eder.",
-                style = Mono.micro,
+                style = Plain.micro,
                 color = coder.muted,
             )
         }
@@ -139,9 +137,8 @@ fun OnDeviceShieldsCard(
 }
 
 private fun sessionLine(stats: OnDeviceGuardStats): String {
-    if (stats.maskedSecrets == 0 && stats.duplicateWarnings == 0 && stats.lastIntent == null) {
-        return "Bu oturum: henüz olay yok"
+    if (stats.maskedSecrets == 0 && stats.duplicateWarnings == 0) {
+        return "Bu oturumda henüz bir şey yakalanmadı"
     }
-    val intent = stats.lastIntent?.name ?: "—"
-    return "Bu oturum: ${stats.maskedSecrets} maske · ${stats.duplicateWarnings} tekrar uyarısı · son niyet $intent"
+    return "Bu oturumda ${stats.maskedSecrets} gizli anahtar maskelendi, ${stats.duplicateWarnings} tekrar yakalandı"
 }

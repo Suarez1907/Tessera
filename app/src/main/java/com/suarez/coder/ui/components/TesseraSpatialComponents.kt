@@ -85,6 +85,7 @@ import com.suarez.coder.ui.ChatViewModel
 import com.suarez.coder.ui.LocalDeveloperTelemetry
 import com.suarez.coder.ui.LocalIsDark
 import com.suarez.coder.ui.Mono
+import com.suarez.coder.ui.Plain
 import com.suarez.coder.ui.cleanStatusLabel
 import com.suarez.coder.ui.coder
 import com.suarez.coder.ui.motion.pressScale
@@ -533,7 +534,7 @@ fun TesseraLiveStatusPill(
                 ) {
                     Text(
                         text = execMode.badgeLabel,
-                        style = Mono.micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        style = Plain.micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                         color = if (isDark) SapphirePalette.TextPrimary else accent,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).testTag("live_status_exec_mode_badge"),
@@ -541,7 +542,7 @@ fun TesseraLiveStatusPill(
                 }
                 Text(
                     text = statusText,
-                    style = Mono.micro.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                    style = Plain.micro.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
                     color = if (isDark) SapphirePalette.TextPrimary else accent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -568,13 +569,13 @@ fun TesseraLiveStatusPill(
                         Text(
                             "Mod: ${execMode.badgeLabel} · Maliyet: ${Pricing.formatUsd(sessionCost)} (${Pricing.formatTry(sessionCost * vm.settings.usdTry)})" +
                                 (elapsedClock?.let { " · Süre $it" } ?: ""),
-                            style = Mono.tiny.copy(fontFeatureSettings = "tnum"),
+                            style = Plain.tiny.copy(fontFeatureSettings = "tnum"),
                             color = coder.muted,
                         )
                         if (!vm.executionModeNotice.isNullOrBlank()) {
                             Text(
                                 vm.executionModeNotice.orEmpty(),
-                                style = Mono.micro,
+                                style = Plain.micro,
                                 color = TesseraSpatialPalette.WarningAmber,
                             )
                         }
@@ -709,7 +710,7 @@ fun TesseraCleanStatusChip(
     ) {
         Text(
             text = label,
-            style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+            style = Plain.micro.copy(fontWeight = FontWeight.SemiBold),
             color = if (isDark) SapphirePalette.TextPrimary else accent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -786,7 +787,7 @@ fun TesseraScreenHeader(
         ) {
             Text(
                 text = subtitle,
-                style = Mono.tiny,
+                style = MaterialTheme.typography.bodySmall,
                 color = coder.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -979,7 +980,7 @@ fun TesseraCircularProgressRing(
             if (!subLabel.isNullOrBlank()) {
                 Text(
                     text = subLabel,
-                    style = Mono.micro.copy(fontSize = 9.sp),
+                    style = Plain.micro.copy(fontSize = 9.sp),
                     color = coder.muted,
                     maxLines = 1,
                 )

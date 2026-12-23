@@ -447,6 +447,7 @@ class VpsJobEventStoreTest {
                 requestedPort = 0,
                 host = "127.0.0.1",
                 token = "sekret",
+                toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-tools-").toFile(),
                 engine = engine,
                 keepAliveMs = 100L,
                 jobStoreDir = storeDir,

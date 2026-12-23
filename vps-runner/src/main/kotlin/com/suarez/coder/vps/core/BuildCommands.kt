@@ -21,6 +21,8 @@ internal object BuildCommands {
         val code: Int,
     )
 
+    /** With options it may name another user, which stays refused. */
+    private val SUDO = Regex("""sudo\s+(?=[^-\s])""")
     private const val WRAPPERS = """(?:(?:[A-Za-z_]\w*=\S*|time|nice(?:\s+-n\s*-?\d+)?|env|command|timeout(?:\s+-\S+)*\s+\S+|xvfb-run(?:\s+-\S+)*|bash|sh|exec)\s+)*"""
     private val GRADLE = Regex("""^\s*$WRAPPERS(?:[\w./-]*/)?gradlew?\s+(.*)$""", RegexOption.DOT_MATCHES_ALL)
     private val OTHER_TEST =
@@ -120,6 +122,38 @@ internal object BuildCommands {
 
     /** The strongest kind among the checks of a shell line: a test run says more than a compile. */
     fun kindOfLine(command: String): Kind? = checksIn(command).mapNotNull { kindOf(it.text) }.minOrNull()
+
+    /**
+     * [command] without `sudo`. Commands run as the runner's user anyway, and a model that writes it out of habit means the
+     * command behind it, which is then checked like any other. What stands in quotes or in a here-document stays as it is.
+     */
+    fun withoutSudo(command: String): String {
+        if ("sudo" !in command) return command
+        val out = StringBuilder()
+        var quote = ' '
+        var isStart = true
+        var i = 0
+        while (i < command.length) {
+            val c = command[i]
+            if (quote == ' ' && command.startsWith("<<", i)) return out.append(command, i, command.length).toString()
+            val sudo = if (isStart && quote == ' ') SUDO.matchAt(command, i) else null
+            if (sudo != null) {
+                i = sudo.range.last + 1
+                continue
+            }
+            if (c == '\\' && quote != '\'' && i + 1 < command.length) {
+                out.append(c).append(command[i + 1])
+                i += 2
+                isStart = false
+                continue
+            }
+            if (c == quote) quote = ' ' else if (quote == ' ' && (c == '"' || c == '\'')) quote = c
+            isStart = quote == ' ' && (c in ";&|(\n" || (isStart && c.isWhitespace()))
+            out.append(c)
+            i++
+        }
+        return out.toString()
+    }
 
     /** Removes `--no-daemon`: a cold JVM start and configuration per run is pure waiting. */
     fun withoutNoDaemon(command: String): String {

@@ -152,6 +152,8 @@ data class VpsJobSpec(
     val spinBreakerMaxHandoffs: Int = DEFAULT_SPIN_BREAKER_MAX_HANDOFFS,
     /** Killer #4: redacted voice-brief transcript attached to the Draft PR visual-proof section. */
     val voiceTranscript: String = "",
+    /** What the user wants of every job, from the settings of the app. */
+    val instructions: String = "",
     /** Killer #4: collect `.tessera/visual-proof/` screenshots and embed the proof section. */
     val visualProofEnabled: Boolean = false,
     /**
@@ -394,6 +396,7 @@ data class VpsJobSpec(
                         .optInt("spinBreakerMaxHandoffs", DEFAULT_SPIN_BREAKER_MAX_HANDOFFS)
                         .coerceIn(0, MAX_SPIN_BREAKER_MAX_HANDOFFS),
                 voiceTranscript = o.optString("voiceTranscript"),
+                instructions = o.optString("instructions").trim().take(MAX_INSTRUCTIONS_CHARS),
                 visualProofEnabled = o.optBoolean("visualProofEnabled", false),
                 allowAutoMerge =
                     strictBoolean(o, "allowAutoMerge") ||
@@ -565,6 +568,7 @@ data class VpsJobSpec(
         }
 
         const val MAX_NPU_HINT_FILES = 12
+        const val MAX_INSTRUCTIONS_CHARS = 8_000
         const val DEFAULT_CRITIC_REVIEW_CYCLES = 2
         const val MAX_CRITIC_REVIEW_CYCLES = 3
         const val DEFAULT_CI_REPAIR_CYCLES = 2
@@ -621,4 +625,11 @@ data class VpsJobSpec(
 /** Sunucunun iş başına çağırdığı motor sözleşmesi (testlerde sahte motor takılabilir). */
 interface VpsJobEngine {
     suspend fun run(ctx: VpsJobContext)
+
+    /** The user is typing: does now what the next job of [repo] would wait for. */
+    fun warmUp(
+        repo: String,
+        baseBranch: String,
+        githubToken: String,
+    ) = Unit
 }

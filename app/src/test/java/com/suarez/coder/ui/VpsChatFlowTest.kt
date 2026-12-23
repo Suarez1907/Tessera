@@ -2,6 +2,9 @@ package com.suarez.coder.ui
 
 import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.mcp.McpRegistry
+import com.suarez.coder.mcp.McpServerConfig
+import java.io.File
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -14,7 +17,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 
 /** One chat with a runner that keeps conversations: every message is a job, and what is said during a job reaches it. */
 @RunWith(RobolectricTestRunner::class)
@@ -57,6 +59,81 @@ class VpsChatFlowTest : VpsChatTestBase() {
         assertEquals("GREEN", vm.messages.filterIsInstance<ChatMessage.Assistant>().last().delivery!!.ci)
         assertNull(vm.streamingText)
         assertEquals(7, vm.prForSession(vm.currentSessionId)!!.second)
+    }
+
+    @Test
+    fun theRunnerGetsTheUsersServicesOnceAndNotAgain() {
+        vm.settings.mcpServers = McpRegistry.serversToJson(listOf(McpServerConfig("Takvim", "https://mcp.example.com/mcp", authHeader = "Bearer k")))
+        runner.has = ""
+        vm.onInputChanged("takvimimde ne var?")
+        pump { runner.shared.size == 1 }
+        val service = runner.shared.single().getJSONArray("services").getJSONObject(0)
+        assertEquals("https://mcp.example.com/mcp", service.getString("url"))
+        assertEquals("Bearer k", service.getString("auth"))
+
+        runner.script += listOf(answered("Toplantı var."))
+        runner.script += listOf(answered("Yok."))
+        vm.send("takvimimde ne var?")
+        pump { !vm.running && said().size == 2 }
+        vm.onInputChanged("yarın?")
+        vm.send("yarın?")
+        pump { !vm.running && said().size == 4 }
+        assertEquals("the runner already has them", 1, runner.shared.size)
+        vm.settings.mcpServers = ""
+    }
+
+    @Test
+    fun aRunnerThatKnowsNoServicesIsSentNone() {
+        vm.settings.mcpServers = McpRegistry.serversToJson(listOf(McpServerConfig("Takvim", "https://mcp.example.com/mcp")))
+        runner.script += listOf(answered("Merhaba."))
+        vm.onInputChanged("merhaba")
+        pump { runner.warmed!!.size == 1 }
+        vm.send("merhaba")
+        pump { !vm.running && said().size == 2 }
+        assertTrue(runner.shared.isEmpty())
+        vm.settings.mcpServers = ""
+    }
+
+    @Test
+    fun theRunnerGetsReadyWhileTheUserTypes() {
+        runner.script += listOf(answered("Merhaba."))
+        listOf("depo", "depoda ne", "depoda ne var?").forEach(vm::onInputChanged)
+        pump { runner.warmed!!.size == 1 && vm.runnerReadiness.isThere(vm.runnerAddress) }
+        val told = runner.warmed!!.single()
+        assertEquals("o/r main", "${told.getString("repo")} ${told.getString("baseBranch")}")
+        assertNull("what the phone would send tells nothing about the runner", vm.preview)
+
+        val before = runner.healthChecks.get()
+        vm.send("depoda ne var?")
+        pump { !vm.running && said().size == 2 }
+        assertEquals("nobody asks again whether the runner is there", before, runner.healthChecks.get())
+    }
+
+    @Test
+    fun aRunnerThatCannotGetReadyIsAskedAsBefore() {
+        runner.warmed = null
+        runner.script += listOf(answered("Merhaba."))
+        vm.onInputChanged("depoda ne var?")
+        vm.send("depoda ne var?")
+        pump { !vm.running && said().size == 2 }
+        assertTrue(runner.healthChecks.get() > 0)
+        assertFalse(vm.runnerReadiness.isThere(vm.runnerAddress))
+    }
+
+    @Test
+    fun readinessIsOnlyBelievedForAMoment() {
+        var now = 0L
+        val readiness = RunnerReadiness { now }
+        assertTrue(readiness.shouldAsk("a"))
+        assertFalse("one question for a stretch of typing", readiness.shouldAsk("a"))
+        readiness.answered("a")
+        assertTrue(readiness.isThere("a"))
+        assertFalse(readiness.isThere("b"))
+        now += 60_000
+        assertFalse(readiness.isThere("a"))
+        assertTrue(readiness.shouldAsk("b"))
+        readiness.answered("a")
+        assertFalse("an answer of the old address says nothing about the new one", readiness.isThere("b"))
     }
 
     @Test

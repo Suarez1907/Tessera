@@ -440,7 +440,7 @@ class OmniBotIntegrationTest {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(25))
             compose.waitForIdle()
             if (compose
-                    .onAllNodesWithText("Bot Profilleri (", substring = true)
+                    .onAllNodesWithText("Botların (", substring = true)
                     .fetchSemanticsNodes()
                     .isNotEmpty()
             ) {
@@ -450,13 +450,12 @@ class OmniBotIntegrationTest {
 
         compose.onNodeWithTag("bots_lazy_list").performScrollToKey("bot-${OmniBotProfile.BOT_ID}")
         compose.waitForIdle()
-        compose.onAllNodesWithText("Tessera Omni-Bot", substring = true).onFirst().assertIsDisplayed()
+        compose.onAllNodesWithText("Omni").onFirst().assertIsDisplayed()
         compose.onAllNodesWithText("@tessera", substring = false).onFirst().assertIsDisplayed()
         compose.onNodeWithTag("omni_open_chat_button").assertIsDisplayed()
-        compose.onNodeWithText("Omni Router", substring = true).assertIsDisplayed()
 
         compose.onNodeWithTag("bots_lazy_list").performScrollToKey("bot-template-feature-builder")
         compose.waitForIdle()
-        compose.onAllNodesWithText("Feature Builder Bot", substring = true).onFirst().assertIsDisplayed()
+        compose.onAllNodesWithText("Özellik geliştirici").onFirst().assertIsDisplayed()
     }
 }

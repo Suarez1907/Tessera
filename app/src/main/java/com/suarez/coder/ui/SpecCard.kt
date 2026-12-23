@@ -60,7 +60,7 @@ fun SpecCard(card: SpecCardModel, onApprove: (disabled: Set<String>, note: Strin
             Text(stringResource(R.string.ui_spec), style = Mono.small, fontWeight = FontWeight.SemiBold, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
             Text(
                 "${card.risk} · ${Pricing.formatUsd(card.costLowUsd)}–${Pricing.formatUsd(card.costHighUsd)} · Mimar kilitli",
-                style = Mono.tiny,
+                style = Plain.tiny,
                 color = coder.muted,
             )
             card.files.take(8).forEach { path ->
@@ -87,7 +87,7 @@ fun SpecCard(card: SpecCardModel, onApprove: (disabled: Set<String>, note: Strin
                 cursorBrush = SolidColor(androidx.compose.material3.MaterialTheme.colorScheme.onSurface),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 decorationBox = { inner ->
-                    if (note.isEmpty()) Text(stringResource(R.string.ui_tek_satir_not), style = Mono.tiny, color = coder.muted)
+                    if (note.isEmpty()) Text(stringResource(R.string.ui_tek_satir_not), style = Plain.tiny, color = coder.muted)
                     inner()
                 },
             )

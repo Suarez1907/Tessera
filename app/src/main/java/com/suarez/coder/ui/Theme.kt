@@ -91,6 +91,13 @@ object Mono {
     val micro = TextStyle(fontFamily = TesseraFonts.Mono, fontSize = 10.sp, lineHeight = 14.sp, fontFeatureSettings = "tnum")
 }
 
+/** The same small sizes in the app's normal typeface, for words and numbers people read. [Mono] is for code, paths and ids. */
+object Plain {
+    val small = TextStyle(fontFamily = TesseraFonts.Body, fontSize = 13.sp, lineHeight = 18.sp, fontFeatureSettings = "tnum")
+    val tiny = TextStyle(fontFamily = TesseraFonts.Body, fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum")
+    val micro = TextStyle(fontFamily = TesseraFonts.Body, fontSize = 11.sp, lineHeight = 15.sp, fontFeatureSettings = "tnum")
+}
+
 private fun ideDark(oled: Boolean): ColorScheme {
     val bg = if (oled) SapphirePalette.Obsidian else Color(0xFF090C14)
     val surface = if (oled) SapphirePalette.Panel else Color(0xFF111724)
@@ -176,25 +183,28 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private const val SHORT_MODEL_CHARS = 14
+private const val SHORT_MODEL_CHARS = 22
 
 /** Bedrock ids name the region, the vendor and a revision around the model: us.amazon.nova-2-lite-v1:0. */
 private val BEDROCK_PREFIX = Regex("^((us|eu|apac|global)\\.)?[a-z]+\\.(?=[a-z])")
-private val REVISION = Regex("(-\\d{8})?(-v\\d+(:\\d+)?)?$")
-private val CLAUDE = Regex("^claude-([a-z]+)-(\\d+)(?:-(\\d{1,2}))?$")
+private val REVISION = Regex("(-\\d{8})?(-v\\d+(:\\d+)?)?(:free)?$")
+private val SPLIT_VERSION = Regex("(?<=[a-z]-)(\\d)-(\\d{1,2})(?=-|$)")
+private val PARTS = Regex("[a-z]\\d+[a-z]?")
+private val IN_CAPITALS = setOf("gpt", "glm", "vl", "oss")
+private val SPELLED = mapOf("deepseek" to "DeepSeek", "openai" to "OpenAI", "minimax" to "MiniMax")
 
-/** Short model names for the compact control bar: gemini-4-hydrogen -> H4, gemini-3.8-flash -> 3.8F, claude-opus-5-6 -> Opus 5.6. */
+/** What people call a model: us.amazon.ergo-1.0 -> Ergo 1.0, claude-opus-5-6 -> Opus 5.6, gemini-3.8-flash -> Gemini 3.8 Flash. */
 fun shortModel(model: String): String {
-    val m = model.lowercase().substringAfterLast('/').replace(BEDROCK_PREFIX, "").replace(REVISION, "") // OpenRouter ids: vendor/model
-    Regex("^gemini-4-([a-z])").find(m)?.let { return it.groupValues[1].uppercase() + "4" }
-    Regex("^gemini-(\\d+(?:\\.\\d+)?)-(flash-lite|flash|pro)").find(m)?.let {
-        val suffix = when (it.groupValues[2]) { "flash-lite" -> "FL"; "flash" -> "F"; else -> "P" }
-        return it.groupValues[1] + suffix
-    }
-    CLAUDE.find(m)?.let {
-        val (family, major, minor) = it.destructured
-        return family.replaceFirstChar(Char::uppercase) + " " + listOf(major, minor).filter(String::isNotEmpty).joinToString(".")
-    }
-    if (m.startsWith("deepseek")) return "DS-" + m.removePrefix("deepseek-").take(6)
-    return m.take(SHORT_MODEL_CHARS).trimEnd('-', '.')
+    // OpenRouter ids: vendor/model
+    val bare = model.lowercase().substringAfterLast('/').replace(BEDROCK_PREFIX, "").replace(REVISION, "").removePrefix("claude-")
+    val words =
+        bare.replace(SPLIT_VERSION, "$1.$2").split('-').filter { it.isNotEmpty() }.map { word ->
+            when {
+                word in IN_CAPITALS || word.first().isDigit() || PARTS.matches(word) -> word.uppercase()
+                else -> SPELLED[word] ?: word.replaceFirstChar(Char::uppercase)
+            }
+        }
+    val name = words.joinToString(" ").replace(Regex("^GPT "), "GPT-")
+    if (name.length <= SHORT_MODEL_CHARS) return name
+    return name.take(SHORT_MODEL_CHARS + 1).substringBeforeLast(' ').take(SHORT_MODEL_CHARS)
 }
