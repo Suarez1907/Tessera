@@ -28,3 +28,8 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.json:json:20240303")
 }
+
+// PatternsRunOnAndroidTest reads the sources of the app too, so a change there has to run it again.
+tasks.test {
+    inputs.dir(rootProject.file("app/src/main/java")).withPropertyName("appSources").withPathSensitivity(PathSensitivity.RELATIVE)
+}

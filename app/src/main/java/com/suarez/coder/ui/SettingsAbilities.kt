@@ -329,7 +329,7 @@ private fun SecretSetting(
 /** A key that the copied settings leave to the reader, such as `<YOUR_TOKEN>` or an empty text. */
 private fun McpServerConfig.lacksKey(): Boolean = (env.values + headers.values + listOfNotNull(authHeader)).any { it.isBlank() || PLACEHOLDER.containsMatchIn(it) }
 
-private val PLACEHOLDER = Regex("<[^>]+>|\\$\\{[^}]+}|(?i)\\byour[-_ ]")
+private val PLACEHOLDER = Regex("<[^>]+>|\\$\\{[^}]+\\}|(?i)\\byour[-_ ]")
 
 @Composable
 private fun AddService(onAdd: (List<McpServerConfig>) -> Unit) {

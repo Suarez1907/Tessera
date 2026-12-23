@@ -91,9 +91,8 @@ class QueueWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             "Zaman aşımı (${MAX_TASK_MS / 60_000} dk)" to com.suarez.coder.llm.NoticeCode.TIMEOUT
         }
         outcome?.let { (text, code) -> history += ChatMessage.Notice(text, isError = true, code = code) }
-        val sessions = SessionStore(File(ctx.filesDir, "chats"))
         val cost = history.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
-        sessions.save(sessionId, history, t.repo, cost)
+        SessionStore.of(ctx.filesDir).save(sessionId, history, t.repo, cost)
         Ledger(File(ctx.filesDir, "ledger.jsonl")).append(history.filterIsInstance<ChatMessage.UsageRecord>().map { r ->
             LedgerEntry(r.at, sessionId, t.repo, r.role, r.model, r.usage.input, r.usage.cached, r.usage.output + r.usage.thoughts, agent.costOf(r))
         })

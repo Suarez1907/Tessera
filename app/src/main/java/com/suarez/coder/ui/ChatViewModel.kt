@@ -142,7 +142,7 @@ class ChatViewModel(
 
     /** "VPS İşleri" dialog'u: `GET /v2/jobs` listesi + seçili işin canlı SSE akışı ve kontrolü. */
     val vpsJobs by lazy { VpsJobsController(viewModelScope, { autopilotClientOrNull() }, { onDeviceGuards() }) }
-    internal val sessionStore = SessionStore(File(app.filesDir, "chats"), legacyChat = File(app.filesDir, "chat.json"))
+    internal val sessionStore = SessionStore.of(app.filesDir)
 
     /** Yalnızca kilit defteri: sıkıştırmanın başladığı/bittiği yer; sohbet geçmişine dokunmaz. */
     internal val compactionJournal = CompactionJournal(File(app.filesDir, "compaction_journal.jsonl"))
