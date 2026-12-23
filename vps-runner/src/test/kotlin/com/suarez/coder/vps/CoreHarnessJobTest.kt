@@ -68,6 +68,37 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertFalse(pullRequest!!.getString("body"), "Mutation" in pullRequest!!.getString("body"))
     }
 
+    @Test
+    fun aToolThatTheWorkerDownloadedStaysOutOfThePullRequestAndTheUserIsTold() {
+        // What `curl -LO` and `git clone` leave behind, and a worker that stages everything by itself.
+        val fetch = "truncate -s 81525848 obscura && git init -q other && touch other/x && git -C other add x && git -C other -c user.name=o -c user.email=o@localhost -c commit.gpgsign=false commit -qm o"
+        reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "$fetch && git add -A"), call("run_shell", "command" to "./gradlew test"))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        reply(call("finish", "summary" to "hello() now greets the world. The tool is not in the pull request."))
+
+        val job = run(spec())
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals("the worker is told once", 3, requests.size)
+        assertTrue(messages(requests[2]).last(), "./obscura (82 MB), ./other (a repository of its own)" in messages(requests[2]).last().replace("\\/", "/"))
+        assertEquals("src/main/kotlin/demo/Hello.kt", git(origin, "diff", "--name-only", "main", "feat/core-job").trim())
+        val note = "PR'a koymadım: `./obscura` (82 MB), `./other` (indirilmiş başka bir depo). Depoyu kalıcı olarak şişirirdi. Gerekliyse yolunu yazarak iste, örneğin: \"./obscura dosyasını PR'a ekle\"."
+        assertTrue(pullRequest!!.getString("body"), note in pullRequest!!.getString("body"))
+        val completed = job.payloads("completed").single()
+        assertTrue("the chat shows it", note in completed.getString("answer"))
+        assertEquals("[\"src/main/kotlin/demo/Hello.kt\"]", job.payloads("job_summary").single().getJSONArray("modifiedFiles").toString())
+    }
+
+    @Test
+    fun aLargeFileThatTheUserNamesIsDelivered() {
+        reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "truncate -s 6000000 scorer.onnx && ./gradlew test"))
+        reply(call("finish", "summary" to "hello() now greets the world, and the model is there."))
+        val job = run(spec().let { it.copy(prompt = it.prompt + "\nAdd scorer.onnx to the repository too.") })
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(2, requests.size)
+        assertTrue("scorer.onnx" in git(origin, "diff", "--name-only", "main", "feat/core-job"))
+        assertFalse("koymadım" in pullRequest!!.getString("body"))
+    }
+
     /** Puts [files] on main; [withoutGradle] takes the Gradle project away. */
     private fun onMain(
         files: Map<String, String>,
@@ -285,7 +316,7 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertEquals("src/main/kotlin/demo/Hello.kt +1 -1", "${file.getString("path")} +${file.getInt("added")} -${file.getInt("removed")}")
         val check = delivered.getJSONArray("checks").getJSONObject(0)
         assertTrue(check.toString(), check.getBoolean("passed") && check.getString("kind") == "test" && "HelloTest" in check.getString("command"))
-        assertEquals(listOf("landing", "loop", "start", "batch", "map", "suite", "merge", "wrapup", "contract", "verify", "tests_first", "stuck", "checkpoint"), layersOf(job))
+        assertEquals(listOf("landing", "loop", "start", "batch", "map", "suite", "merge", "downloads", "wrapup", "contract", "verify", "tests_first", "stuck", "checkpoint"), layersOf(job))
         val builds = File(workspaces, "gradle.log").readLines()
         assertTrue("the finish ran only the test that covers the change: $builds", ":test --tests *.HelloTest" in builds)
     }

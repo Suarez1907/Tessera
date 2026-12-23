@@ -43,6 +43,7 @@ Kodu yazan döngü sade tutulur: model araç çağırır, sonucunu görür ve i�
 | `wrapup` | İlk yeşil testte görevi ve açık kalanları yeniden gösterir. | yok |
 | `landing` | Bütçenin ya da turların %65'i ve %88'i dolunca haber verir. | yok |
 | `merge` | `finish` sırasında dosyalarda çakışma işareti ya da yarım kalmış bir rebase varsa işi bitirmez. | yok |
+| `downloads` | İşin indirdiği şeyleri (5 MB ve üstü yeni dosya, proje içine klonlanan depo) bitişten önce söyler. Bunlar ve kurulan paketler (`node_modules`, Python ortamı) hiçbir commit'e girmez; kullanıcı dosyanın adını ya da yolunu yazarsa girer. | yalnızca indirme varsa bir tur |
 | `contract` | `finish` sırasında görevde açıkça yazan dosya, bildirim ve beklentileri kodla karşılaştırır. | yok |
 | `verify` | `finish` sırasında değişen türleri anan testleri koşar. | derleme süresi |
 | `suite` | Modelin istediği bütün Android test takımını önce aynı testlere indirir. | yok |

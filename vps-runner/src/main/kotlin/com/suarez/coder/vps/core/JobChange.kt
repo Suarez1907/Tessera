@@ -17,6 +17,9 @@ internal class JobChange(
 ) {
     private val files = TreeState(root, git = git)
 
+    /** See [TreeState.wanted]. */
+    var wanted: (String) -> Boolean by files::wanted
+
     /** HEAD as the harness left it. */
     private var head = ""
 
