@@ -3547,6 +3547,8 @@ class VpsWheelJobRunner(
             if (bin != null) {
                 tools.shellEnvironment = GodotToolchain.shellEnvironment(bin)
                 tools.godotVerifier = { runGodotChecks(plan) }
+                GitExclude.add(workdir, plan.projects.map { (project, _) -> File("/$project/.godot/").normalize().path + "/" })
+                tools.godotImports = lazy { GodotToolchain.restoreImports(plan, workdir, spec.repo, envProvider) }
             }
             ctx.emit(
                 "godot",
@@ -5529,7 +5531,7 @@ class VpsWheelJobRunner(
                     model = worker.model,
                     limits = coreLimits(worker, (spec.maxWorkerTurns ?: CoreLimits.DEFAULT_MAX_TURNS).coerceIn(1, 200)),
                     switches = coreSwitches(worker),
-                    sections = listOf(repoRulesBlock, npuStartHints()),
+                    sections = listOf(repoRulesBlock, godotPlan?.takeIf { tools.godotVerifier != null }?.let(GodotToolchain::describe).orEmpty(), npuStartHints()),
                     lessons = if (isCheap(worker)) runCatching { LessonPrompt.select(task, ctx.lessons) }.getOrDefault("") else "",
                     reviewedLater = !spec.evalOnly && spec.enableCriticReview && freeRouter == null && resolveCriticBinding(spec, roles) != null,
                     base = change::start,

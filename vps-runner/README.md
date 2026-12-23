@@ -109,7 +109,7 @@ Repoda Gradle sarmalayıcısı yoksa ve bir `project.godot` varsa (kökte ya da 
 - **Motor bir kez indirilir** ve `~/.tessera/godot/<sürüm>/godot` altında kalır. Her projenin `.godot` içe aktarma önbelleği de oraya kaydedilir; sonraki işler içe aktarmayı baştan yapmaz.
 - **İçe aktarma 30 dakikada bitmezse** iş başarısız sayılmaz: içe aktarılan kısım önbelleğe alınır, kontroller o işte atlanır ve doğrulama CI'da kalır.
 - **Motorun yazdığı dosyalar geri alınır.** Kontrollerden sonra motorun değiştirdiği `.import` ve yeni `.uid` gibi dosyalar eski haline döner; PR'a yalnızca ajanın değişiklikleri girer.
-- Ajan `run_gradle` çağırdığında bu kontroller çalışır. `run_shell` içinde `godot` ve `$GODOT_BIN` hazırdır.
+- Ajan `run_gradle` çağırdığında bu kontroller çalışır. `run_shell` içinde `godot` ve `$GODOT_BIN` hazırdır; işçi bunu ve teslimden önce koşacak kontrolleri baştan bilir. Kendi koşuları da önceki işin içe aktarmasından başlar.
 
 | Değişken | Anlamı |
 |---|---|

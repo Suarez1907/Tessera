@@ -230,9 +230,14 @@ class VpsLocalTools(
     @Volatile
     internal var cargoBuild: com.suarez.coder.vps.rust.KeptCargoBuild? = null
 
+    /** Fetches the imports of a Godot project that an earlier job kept. */
+    @Volatile
+    internal var godotImports: Lazy<Unit>? = null
+
     /** What the first run of a build tool in a new worktree can take over from an earlier job. */
     private fun prepareFor(command: String) {
         if (CARGO_CALL.containsMatchIn(command)) cargoBuild?.take()
+        if (GODOT_CALL.containsMatchIn(command)) godotImports?.value
     }
 
     /** Says why a command could not connect, so that the model does not look for the cause. */
@@ -4945,6 +4950,9 @@ class VpsLocalTools(
         private val GRADLE_CALL = Regex("""(?:^|[\s;&|(])(?:\S*/)?gradlew?\s+(?:-|:|[a-z])""")
 
         private val CARGO_CALL = Regex("""(?:^|[\s;&|(])(?:\S*/)?cargo\s""")
+
+        /** The engine with an option after it, not a file such as `project.godot`. */
+        private val GODOT_CALL = Regex("""(?:^|[\s;&|(])(?:"?\$\{?GODOT_BIN\}?"?|(?:\S*/)?godot)\s+-""")
 
         /** E10: the Gradle tasks the background prewarm compiles so the first real run finds warm caches. */
         const val PREWARM_GRADLE_TASKS = ":core:compileKotlin :vps-runner:compileKotlin"
