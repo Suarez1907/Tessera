@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.vps.abilities.ServiceTools
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,6 +20,7 @@ internal object ToolCallNormalizer {
             WebTools.SEARCH to listOf("websearch", "search_web", "google_search", "internet_search"),
             WebTools.FETCH to listOf("webfetch", "fetch", "fetch_url", "open_url", "read_url", "browse"),
             CoreToolbox.VIEW_PAGE to listOf("verify_web_ui", "screenshot", "view_web_page"),
+            ServiceTools.NAME to listOf("call_service", "mcp", "mcp_call", "call_tool"),
         ).flatMap { (name, aliases) -> aliases.map { it to name } }.toMap()
 
     private val ARG_ALIASES =
@@ -37,6 +39,9 @@ internal object ToolCallNormalizer {
             "query" to listOf("q", "search_term", "search", "keywords"),
             "url" to listOf("uri", "link", "address"),
             "target" to listOf("url", "path", "file", "address"),
+            "steps" to listOf("actions"),
+            "tool" to listOf("name", "tool_name"),
+            "arguments" to listOf("args", "params", "parameters", "input"),
         )
 
     private val EDIT_ARGS = setOf("path", "old_string", "new_string", "replace_all")
@@ -51,7 +56,8 @@ internal object ToolCallNormalizer {
             "finish" to setOf("summary"),
             WebTools.SEARCH to setOf("query"),
             WebTools.FETCH to setOf("url", "find", "start"),
-            CoreToolbox.VIEW_PAGE to setOf("target", "serve", "width"),
+            CoreToolbox.VIEW_PAGE to setOf("target", "serve", "width", "steps"),
+            ServiceTools.NAME to setOf("tool", "arguments"),
         )
 
     fun normalize(call: CoreToolCall): CoreToolCall {

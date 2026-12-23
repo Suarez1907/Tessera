@@ -211,8 +211,14 @@ class CoreShellTest {
     @Test
     fun blocksWhatLeavesTheWorktree() {
         assertEquals(126, shell.run("git push origin main", null).exitCode)
-        assertEquals(126, shell.run("sudo ls", null).exitCode)
+        assertEquals("as another user", 126, shell.run("sudo -u nobody ls", null).exitCode)
         assertEquals(126, shell.run("cat /etc/passwd", null).exitCode)
+    }
+
+    @Test
+    fun sudoOutOfHabitIsNoReasonToRefuse() {
+        val run = shell.run("sudo echo one && (sudo echo two) | sudo cat", null)
+        assertTrue(run.text, run.exitCode == 0 && run.text.endsWith("\none\ntwo"))
     }
 
     @Test

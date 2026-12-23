@@ -245,8 +245,18 @@ class VpsLocalTools(
         if (downloads.isNotEmpty()) runCatching { commandRunner.run(Downloads.unstage(downloads), worktree) }
     }
 
-    private fun commandEnvironment(): Map<String, String> =
-        shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + toolchains()
+    /** Programs that earlier jobs installed. Null for a job that has only what the machine brings. */
+    @Volatile
+    internal var toolbox: com.suarez.coder.vps.abilities.Toolbox? = null
+
+    private fun commandEnvironment(): Map<String, String> {
+        val chains = toolchains()
+        val kept = toolbox?.let { runCatching { it.environment(chains.getValue("PATH")) }.getOrNull() }.orEmpty()
+        return shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + chains + kept
+    }
+
+    /** Says why [command] may not run because of a path in it. The toolbox is outside the worktree, and still a job's to use. */
+    internal fun pathBlockReason(command: String): String? = shellWorktreeBlockReason(command, root, listOfNotNull(toolbox?.home))
 
     private fun toolchains(): Map<String, String> =
         Toolchains.environment(shellEnvironment["PATH"] ?: envProvider("PATH") ?: System.getenv("PATH") ?: "/usr/bin:/bin", env = envProvider)
@@ -1343,7 +1353,7 @@ class VpsLocalTools(
         shellBlockReason(cmd, checkedOutBranches)?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
-        shellWorktreeBlockReason(cmd, root)?.let { reason ->
+        pathBlockReason(cmd)?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         val started = System.nanoTime()
@@ -4383,9 +4393,11 @@ class VpsLocalTools(
         internal fun shellWorktreeBlockReason(
             command: String,
             worktreeRoot: File,
+            alsoAllowed: List<File> = emptyList(),
         ): String? {
             val root = worktreeRoot.canonicalFile
             val rootPrefix = root.path + File.separator
+            val others = alsoAllowed.map { it.canonicalFile }
             // A slash behind `*`, `?` or `]` goes on with a relative pattern such as `*/build/*`.
             val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/*?\]-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
             for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
@@ -4441,12 +4453,12 @@ class VpsLocalTools(
                         }
                     }
                     // `${TMPDIR}/x` names the worktree temp dir like `$TMPDIR/x` does; the scan needs the braces dropped.
-                    val scanned = token.replace("\${TMPDIR}", "\$TMPDIR")
+                    val scanned = token.replace("\${TMPDIR}", "\$TMPDIR").replace("\${TOOLBOX}", "\$TOOLBOX")
                     for (match in absolutePath.findAll(scanned)) {
                         val candidate = match.value.trimEnd(',', ':', '.', ']', '}')
                         if (candidate == "/") return "Worktree dışındaki / yoluna erişim yasak"
                         val resolved = runCatching { File(candidate).canonicalFile }.getOrNull() ?: continue
-                        if (resolved != root && !resolved.path.startsWith(rootPrefix)) {
+                        if (resolved != root && !resolved.path.startsWith(rootPrefix) && others.none { resolved.startsWith(it) }) {
                             return "Worktree dışındaki yola erişim yasak: $candidate${sharedTmpHint(candidate)}"
                         }
                     }

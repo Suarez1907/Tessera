@@ -55,6 +55,7 @@ import com.suarez.coder.wheel.WheelGear
 import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
+import com.suarez.coder.vps.abilities.Abilities
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.routing.ProviderSwitchPolicy
@@ -258,6 +259,8 @@ class VpsWheelJobRunner(
     /** Where chats wait for their next message. */
     private val conversations: ConversationStore =
         ConversationStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/conversations")),
+    /** What jobs can use beyond their own tools. Null leaves them with those. */
+    private val abilities: Abilities? = null,
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -5588,9 +5591,17 @@ class VpsWheelJobRunner(
                     reveal = ::revealSecret,
                     pictures = if (VisionModels.canSee(worker.model)) pictures else emptyList(),
                     web = webTools,
-                    pages = if (tools.hasBrowser) PageView(workdir, tools) else null,
+                    pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
+                    abilities = offer,
                 )
             return CoreHarness(workdir, tools, setup, host)
+        }
+
+        /** An evaluation has to find the same tools every time, so it gets none of these. */
+        private val offer: Abilities.Offer? by lazy {
+            if (spec.evalOnly || abilities == null) return@lazy null
+            tools.toolbox = abilities.toolbox
+            abilities.offerTo(workdir, spec.readOnly, hasNetwork = !tools.networkClosed)
         }
 
         /** The answer to an evaluation task is public, so its job has no internet. */
@@ -5644,6 +5655,7 @@ class VpsWheelJobRunner(
             val host = JobCoreHost(gear, branch)
             val worker = host.worker
             branch.tools.userWords = tools.userWords
+            branch.tools.toolbox = tools.toolbox
             val setup =
                 CoreHarness.Setup(
                     task = BranchTask.task(branch),

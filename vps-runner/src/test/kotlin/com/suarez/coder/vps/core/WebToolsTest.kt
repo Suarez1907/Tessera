@@ -59,7 +59,7 @@ class WebToolsTest {
     fun whatCannotBeReadSaysWhy() {
         assertTrue(web("x", status = 404).fetch(args("url" to "https://example.com/a")).contains("HTTP 404"))
         assertTrue(web("x", type = "application/pdf").fetch(args("url" to "https://example.com/a.pdf")).contains("not text"))
-        assertTrue(web("<html><script>draw()</script></html>").fetch(args("url" to "https://example.com/app")).contains("drawn by scripts"))
+        assertTrue(web("<html><script>draw()</script></html>").fetch(args("url" to "https://example.com/app")).contains("open it with view_page"))
         assertTrue(web("x").fetch(args()).startsWith("ERROR"))
         assertTrue(web("x").search(args("query" to " ")).startsWith("ERROR"))
     }
