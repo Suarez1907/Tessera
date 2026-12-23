@@ -48,7 +48,11 @@ class EveryScreenOpensTest {
     private fun openPage(title: String) {
         val row = By.text(title)
         repeat(MAX_SCROLLS) {
-            if (!device.hasObject(row)) device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 3, SWIPE_STEPS)
+            if (!device.hasObject(row)) {
+                device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 3, SWIPE_STEPS)
+                // A tap on a list that still moves only stops it.
+                Thread.sleep(SETTLE_MS)
+            }
         }
         find(row).click()
         // What the page asks the server for comes a moment later, and is drawn then.
@@ -102,7 +106,7 @@ class EveryScreenOpensTest {
         const val SETTLE_MS = 2_000L
         const val MAX_SCROLLS = 6
         const val MAX_BACKS = 3
-        const val SWIPE_STEPS = 20
+        const val SWIPE_STEPS = 80
         const val MAX_LINES = 4
         val PAGES =
             listOf(
