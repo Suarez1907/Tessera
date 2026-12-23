@@ -198,7 +198,7 @@ class TesseraSpatialUiTest {
     }
 
     @Test
-    fun onDeviceNpuScreenDisplaysCoreOrbitLiveMetricsAndThreeModelBars() {
+    fun onDeviceNpuScreenDisplaysLiveMetricsAndTheThreeModelsToChooseFrom() {
         val vm = ChatViewModel(ApplicationProvider.getApplicationContext<Application>())
         vm.settings.themeMode = "spatial"
         vm.settings.agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
@@ -212,7 +212,7 @@ class TesseraSpatialUiTest {
 
         compose.onNodeWithText("Cihaz-İçi NPU").assertIsDisplayed()
         compose.onNodeWithText("Gecikme").assertIsDisplayed()
-        compose.onNodeWithText("Kosinüs").assertIsDisplayed()
+        compose.onNodeWithText("Benzerlik").assertIsDisplayed()
         compose.onNodeWithText("Canlı Test (ms)").assertIsDisplayed()
 
         val npuList = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)

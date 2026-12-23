@@ -171,7 +171,7 @@ Each `tessera-*` variant differs from `tessera` in one switch. Run it next to `t
 A layer that costs more without solving more is a candidate to switch off by default.
 
 The phone-side NPU hints cannot be measured here: the benchmark talks to the VPS directly, so jobs never carry them.
-They need an on-device A/B, which the app's Benchmark & A/B screen records.
+They need an A/B with jobs started from the phone.
 
 ### Cascade (cheap model first, stronger model only when needed)
 

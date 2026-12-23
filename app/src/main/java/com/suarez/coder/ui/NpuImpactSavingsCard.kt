@@ -55,18 +55,18 @@ fun NpuImpactSavingsCard(snapshot: NpuImpactTelemetry.Snapshot) {
                     iconSize = 16.dp,
                 )
                 Text(
-                    "NPU Gerçek Etki & Tasarruf",
+                    "NPU ne kazandırdı (tahmin)",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                KpiTile("Atlanan Bulut Arama Turu", turns, Modifier.weight(1f))
-                KpiTile("Tasarruf Edilen Input Token", tokens, Modifier.weight(1f))
+                KpiTile("Atlanan arama turu", turns, Modifier.weight(1f))
+                KpiTile("Gönderilmeyen token", tokens, Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                KpiTile("Ortalama NPU Gecikmesi (ms)", latency, Modifier.weight(1f))
-                KpiTile("KV-Cache Ortalaması (%)", kv, Modifier.weight(1f))
+                KpiTile("Ortalama arama süresi (ms)", latency, Modifier.weight(1f))
+                KpiTile("Önbellekten okunan (%)", kv, Modifier.weight(1f))
             }
             Text(
                 "Epizodik Hata Eşleşmesi: ${snapshot.failureChordEpisodicHits}",
@@ -116,3 +116,6 @@ private fun formatSavedTokens(tokens: Long): String {
     if (tokens <= 0L) return "0"
     return "~${NpuImpactTelemetry.formatTokensCompact(tokens)}"
 }
+
+internal fun NpuImpactTelemetry.Snapshot.hasSomethingToShow(): Boolean =
+    liveCloudSearchTurnsSaved > 0 || liveInputTokensSaved > 0 || totalNpuEmbeddings > 0 || npuPreFetchHits > 0

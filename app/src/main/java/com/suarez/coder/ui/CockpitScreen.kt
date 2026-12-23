@@ -162,9 +162,6 @@ fun CockpitScreen(
             balances = list
             balLoading = false
         }
-        vm.loadHarnessTelemetry()
-        vm.loadEvolutionVelocity()
-        vm.loadBenchmarkRuns()
         costData = vm.costBreakdown()
         finOps = vm.finOpsSummary()
         dailyHistory = vm.dailyFinOpsHistory(7)
@@ -207,9 +204,6 @@ fun CockpitScreen(
                                 balances = list
                                 balLoading = false
                             }
-                            vm.loadHarnessTelemetry()
-                            vm.loadEvolutionVelocity()
-                            vm.loadBenchmarkRuns()
                             vm.refreshGardener()
                         },
                         modifier = Modifier.pressScale(hapticOnPress = false),
@@ -298,22 +292,10 @@ fun CockpitScreen(
 
                     VpsJobsCard(vm = vm)
 
-                    CockpitCollapsibleSection(title = "Öz-Gelişim & Gardener", stateKey = "cockpit_self_evolution") {
-                        RepoGardenerCard(vm = vm)
-                        AutoMergeReleaseCard(vm = vm)
-                        MutationGateCard(vm = vm)
-                        EvolutionVelocityCard(
-                            snapshot = vm.evolutionVelocity,
-                            onRunBenchmark = { vm.benchmarkEmbeddings() },
-                        )
-                    }
-
-                    CockpitCollapsibleSection(title = "Gelişmiş Telemetri", stateKey = "cockpit_advanced_telemetry") {
-                        BenchmarkAbCard(vm = vm)
+                    CockpitCollapsibleSection(title = "Otomasyon", stateKey = "cockpit_self_evolution") {
                         ParallelSwarmCard(vm = vm)
-                        FinOpsSevenDayAreaChartCard(points = dailyHistory)
-                        HarnessMeshTelemetryCard(vm)
-                        AgslEngineControlCard(vm, telemetryState)
+                        AutoMergeReleaseCard(vm = vm)
+                        RepoGardenerCard(vm = vm)
                     }
                 } else {
                     AutopilotCard(vm = vm)
@@ -328,18 +310,6 @@ fun CockpitScreen(
 
                     costData?.let { d ->
                         CostBreakdownSummaryCard(d, vm.settings.usdTry)
-                    }
-
-                    SapphireVpsCockpitCard(
-                        vm = vm,
-                        telemetry = vps,
-                        loadingTelemetry = loadingTelemetry,
-                        statusLine = actionStatus,
-                    )
-
-                    CockpitCollapsibleSection(title = "Gelişmiş Telemetri", stateKey = "cockpit_advanced_telemetry_cost") {
-                        BenchmarkAbCard(vm = vm)
-                        HarnessMeshTelemetryCard(vm)
                     }
                 }
 
@@ -551,12 +521,12 @@ fun ParallelSwarmCard(vm: ChatViewModel) {
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Parallel Swarm DAG",
+                        "Paralel çalışma (swarm)",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        if (enabled) "VPS görevi 2..3 paralel dala bölünür" else "Kapalı · tek dal akışı",
+                        if (enabled) "Bölünebilen işi aynı anda yürütür" else "Kapalı · her iş tek dalda",
                         style = Mono.tiny,
                         color = coder.muted,
                         maxLines = 1,
@@ -567,7 +537,7 @@ fun ParallelSwarmCard(vm: ChatViewModel) {
                     checked = enabled,
                     onCheckedChange = { vm.setParallelSwarmEnabled(it) },
                     activeColor = TesseraSpatialPalette.PrimaryBlue,
-                    contentDescription = "Parallel Swarm DAG",
+                    contentDescription = "Paralel çalışma",
                 )
             }
             if (enabled) {
@@ -684,12 +654,12 @@ fun AutoMergeReleaseCard(vm: ChatViewModel) {
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Otomatik Merge (CI Yeşilse)",
+                        "CI yeşilse otomatik birleştir",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "5 kapı CI yeşilse PR merge edilir; blockMain=true korunur, main'e doğrudan yazılmaz.",
+                        "PR, bütün denetimler geçince birleştirilir. main dalına doğrudan yazılmaz.",
                         style = Mono.tiny,
                         color = coder.muted,
                         maxLines = 2,
@@ -700,7 +670,7 @@ fun AutoMergeReleaseCard(vm: ChatViewModel) {
                     checked = autoMerge,
                     onCheckedChange = { vm.setAutoMergeOnGreenCi(it) },
                     activeColor = TesseraSpatialPalette.PrimaryBlue,
-                    contentDescription = "Otomatik Merge (CI Yeşilse)",
+                    contentDescription = "CI yeşilse otomatik birleştir",
                 )
             }
             Row(
@@ -716,12 +686,12 @@ fun AutoMergeReleaseCard(vm: ChatViewModel) {
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Kuyruk Sonu Release Yayınla",
+                        "Kuyruk bitince sürüm yayımla",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "Sıralı kuyruğun son promptu başarıyla merge edilince bir kez Release yayınlanır.",
+                        "Sıradaki son iş birleşince bir kez sürüm yayımlanır.",
                         style = Mono.tiny,
                         color = coder.muted,
                         maxLines = 2,
@@ -732,7 +702,7 @@ fun AutoMergeReleaseCard(vm: ChatViewModel) {
                     checked = autoRelease,
                     onCheckedChange = { vm.setAutoReleaseOnQueueEnd(it) },
                     activeColor = TesseraSpatialPalette.PrimaryBlue,
-                    contentDescription = "Kuyruk Sonu Release Yayınla",
+                    contentDescription = "Kuyruk bitince sürüm yayımla",
                 )
             }
             if (vm.lastMergeReleaseNotice.isNotBlank()) {
@@ -743,126 +713,6 @@ fun AutoMergeReleaseCard(vm: ChatViewModel) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-    }
-}
-
-/**
- * Mutation Kill Score canlı kontrol kartı: anahtar `vm.setMutationGateEnabled`'a,
- * mutant seçici `vm.setMutationMaxMutants`'a bağlıdır; canlı haplar `vm.mutationStatus` akışından gelir.
- * Anahtar bilgisi bu kartta asla gösterilmez.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun MutationGateCard(vm: ChatViewModel) {
-    val status by vm.mutationStatus.collectAsState()
-
-    @Suppress("UNUSED_VARIABLE")
-    val version = vm.settingsVersion
-    val enabled = status.enabled
-    val isDark = LocalIsDark.current
-    TesseraSurfaceCard {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                TesseraDuotoneIcon(
-                    icon = Icons.Outlined.Hub,
-                    tone = TesseraTone.COCKPIT,
-                    boxSize = 32.dp,
-                    iconSize = 17.dp,
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Mutation Kill Score",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        if (enabled) "VPS teslimatı öncesi diff mutantları koşulur" else "Kapalı · mutant koşusu yok",
-                        style = Mono.tiny,
-                        color = coder.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TesseraFacetSwitch(
-                    checked = enabled,
-                    onCheckedChange = { vm.setMutationGateEnabled(it) },
-                    activeColor = TesseraSpatialPalette.PrimaryBlue,
-                    contentDescription = "Mutation Kill Score",
-                )
-            }
-            if (enabled) {
-                TesseraSegmentedControl(
-                    options =
-                        listOf(
-                            "3" to "3 Mutant",
-                            "6" to "6 Mutant",
-                            "12" to "12 Mutant",
-                        ),
-                    selectedKey = status.maxMutants.toString(),
-                    onSelect = { vm.setMutationMaxMutants(it.toIntOrNull() ?: 6) },
-                    accentColor = TesseraSpatialPalette.PrimaryBlue,
-                )
-                val phaseLabel =
-                    when (status.phase) {
-                        MutationPhase.IDLE -> "Hazır"
-                        MutationPhase.RUNNING -> "Koşuluyor"
-                        MutationPhase.DONE -> "Kill Score: %${status.killScorePercent}"
-                        MutationPhase.UNAVAILABLE -> "Hesaplanamadı"
-                    }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color =
-                        if (status.phase == MutationPhase.UNAVAILABLE) {
-                            TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.16f)
-                        } else if (isDark) {
-                            SapphirePalette.Interactive
-                        } else {
-                            TesseraSpatialPalette.CockpitBg
-                        },
-                ) {
-                    Text(
-                        phaseLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TesseraSpatialPalette.CockpitFg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-                if (status.phase == MutationPhase.DONE) {
-                    Text(
-                        "Killed: ${status.killed} · Survived: ${status.survived} · " +
-                            "Compile errors: ${status.compileErrors} · Timeouts: ${status.timeouts}",
-                        style = Mono.tiny,
-                        color = coder.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (status.survivedLocations.isNotEmpty()) {
-                        Text(
-                            "Survived: ${status.survivedLocations.joinToString(", ")}",
-                            style = Mono.tiny,
-                            color = coder.muted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (status.summary.isNotBlank()) {
-                    Text(
-                        status.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = coder.muted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }
@@ -1162,102 +1012,6 @@ private fun CostBreakdownSummaryCard(
                                     .background(TesseraSpatialPalette.PrimaryBlue),
                             )
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HarnessMeshTelemetryCard(vm: ChatViewModel) {
-    val mesh = vm.harnessTelemetry
-    val wt = vm.wheelTelemetry
-    TesseraSurfaceCard {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "Harness v5 — Atomik Mesh Telemetrisi",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            val totalRuns = mesh?.totalRuns ?: 0
-            val greenPct = mesh?.firstPassGreenPercent ?: 0
-            val avgUsd = mesh?.avgCostUsd ?: 0.0
-            val mcSaves = mesh?.microConsultSaves ?: 0
-            val breakers = mesh?.circuitBreaks ?: 0
-            Text(
-                "Toplam Görev: $totalRuns · İlk Seferde Yeşil: %$greenPct · Ort. Maliyet: $${"%.4f".format(avgUsd)}",
-                style = SapphireType.numericStyle.copy(fontSize = 11.5.sp),
-                color = TesseraSpatialPalette.PrimaryBlue,
-            )
-            Text(
-                "MicroConsult Kurtarma: $mcSaves · Maliyet Sigortası: $breakers · Sembol İndeksi: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
-                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                color = coder.muted,
-            )
-            val hashTag = if (wt.activePrefixHash.isNotBlank()) " (#${wt.activePrefixHash.take(8)})" else ""
-            Text(
-                "Wheel v2: ${wt.activeRing.shortLabel} (${wt.activeGear.shortLabel}) · İşçi: ${wt.parallelWorkerCount} · " +
-                    "FailureChord: ${wt.failureChordCount} · Önek Cache: %${wt.prefixCacheReusePercent}$hashTag",
-                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                color = coder.muted,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AgslEngineControlCard(
-    vm: ChatViewModel,
-    telemetryState: com.suarez.coder.ui.shader.ShaderTelemetryState,
-) {
-    val isDark = LocalIsDark.current
-    val haptic = LocalHapticFeedback.current
-    TesseraSurfaceCard {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.ui_agsl_sapphire_studio_motoru), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Text(
-                "Mod: ${telemetryState.qualityMode.label} · Saat: ${if (telemetryState.clockRunning) "Aktif" else "0 FPS Kilitli"} · İndeks: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
-                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                color = coder.muted,
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AgslQualityMode.entries.forEach { mode ->
-                    val selected = telemetryState.qualityMode == mode
-                    val accent = if (selected) TesseraSpatialPalette.PrimaryBlue else coder.muted
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            vm.settings.agslQualityMode = mode
-                            telemetryState.qualityMode = mode
-                            vm.refreshSettings()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color =
-                            if (selected) {
-                                TesseraTone.CHAT.containerColor(
-                                    isDark,
-                                )
-                            } else {
-                                (if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface)
-                            },
-                        modifier = Modifier.pressScale(hapticOnPress = false),
-                    ) {
-                        Text(
-                            when (mode) {
-                                AgslQualityMode.FULL_120HZ -> "Tam 120Hz"
-                                AgslQualityMode.BALANCED_60HZ -> "Dengeli 60Hz"
-                                AgslQualityMode.POWER_SAVE_0FPS -> "Pil Tasarrufu 0 FPS"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
                     }
                 }
             }

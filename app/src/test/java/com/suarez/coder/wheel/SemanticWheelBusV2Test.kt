@@ -2,17 +2,11 @@ package com.suarez.coder.wheel
 
 import com.suarez.coder.ui.onDeviceIntelligenceTelemetry
 import android.app.Application
-import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.agent.Agent
@@ -57,7 +51,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -631,30 +624,10 @@ class SemanticWheelBusV2Test {
 
         compose.runOnIdle { stage.intValue = 1 }
         compose.waitForIdle()
-        // Kök neden (CI yarışı): CockpitScreen açılışta harness telemetrisi ve sağlayıcı
-        // bakiyelerini Dispatchers.IO üzerinden asenkron yükler (ChatViewModel.loadHarnessTelemetry /
-        // fetchProviderBalances). waitForIdle yalnızca Compose + main looper'ı boşaltır; IO işleri
-        // bitmeden scroll edilirse, sonradan gelen recomposition kart yüksekliklerini/scroll konumunu
-        // değiştirip düğümü görünür alan dışına itebiliyordu. Assertion'dan önce yüklemelerin
-        // tamamlanmasını deterministik biçimde bekle (main looper'ı idle'layarak IO devamını işle).
-        val cockpitSettleDeadline = System.currentTimeMillis() + 10_000L
-        while ((vm.harnessTelemetry == null || vm.providerBalances.isEmpty()) &&
-            System.currentTimeMillis() < cockpitSettleDeadline
-        ) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(10L)
-        }
-        compose.waitForIdle()
-        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("Harness v5 — Atomik Mesh Telemetrisi").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Wheel v2: Dış Halka", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Kokpit").assertIsDisplayed()
 
         compose.runOnIdle { stage.intValue = 2 }
         compose.waitForIdle()
-        val npuList = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
-        compose.onNode(npuList).performScrollToNode(hasText("NPU Wheel v2 · Dual-Hub & Hiperçark"))
-        compose.waitForIdle()
-        compose.onNodeWithText("NPU Wheel v2 · Dual-Hub & Hiperçark").assertIsDisplayed()
+        compose.onNodeWithText("Cihaz-İçi NPU").assertIsDisplayed()
     }
 }

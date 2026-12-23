@@ -194,15 +194,84 @@ class VpsChatFlowTest : VpsChatTestBase() {
     }
 
     @Test
+    fun aGreetingIsAnsweredOnTheSpot() {
+        // Neither Omni nor a phone that is offline and puts small messages by for later may come before it.
+        vm.settings.tier0Classify = true
+        for (omni in listOf(false, true)) {
+            vm.settings.omniRouterEnabled = omni
+            vm.send("merhaba")
+            assertEquals("no job, no model, nothing to wait for", listOf("U: merhaba", "A: Merhaba! Ne yapalım?"), said().takeLast(2))
+            assertFalse(vm.running)
+        }
+        assertEquals(4, vm.messages.size)
+        assertEquals(emptyList<JSONObject>(), runner.created.toList())
+    }
+
+    @Test
+    fun whatWasSaidOnThePhoneIsPartOfTheNextJobsConversation() {
+        runner.script += listOf(answered("Süzme eklendi."))
+        vm.send("merhaba")
+        vm.send("listeye süzme ekle")
+        pump { !vm.running && said().size == 4 }
+
+        val job = runner.created.single()
+        assertEquals("listeye süzme ekle", job.getJSONObject("conversation").getString("message"))
+        assertTrue(job.toString(), job.toString().contains("Ne yapalım?"))
+    }
+
+    @Test
+    fun aGreetingDuringAJobIsForTheJob() {
+        runner.out = 1
+        runner.script += listOf(call(1, "read_file", "a.py"), result(1, "read_file", "a.py"), answered("Tamam."))
+        vm.send("listeye süzme ekle")
+        pump { notices().isNotEmpty() }
+        vm.send("teşekkürler")
+        pump { runner.heard.isNotEmpty() }
+        runner.out = Int.MAX_VALUE
+        pump { !vm.running }
+
+        assertEquals(listOf("teşekkürler"), runner.heard.toList())
+    }
+
+    /** With Omni on, talk and questions used to run in the old loop on the phone, beside the conversation of the chat. */
+    @Test
+    fun withOmniOnTheChatIsStillOneConversation() {
+        vm.settings.omniRouterEnabled = true
+        val said = listOf("Sence hangi veritabanı daha iyi olur?", "Listeler hangi dosyada tutuluyor, araştırır mısın?", "listeye süzme ekle")
+        said.forEach { runner.script += listOf(answered("Cevap: $it")) }
+        said.forEachIndexed { i, message ->
+            vm.send(message)
+            pump { !vm.running && said().size == 2 * (i + 1) }
+        }
+
+        assertEquals(said, runner.created.map { it.getJSONObject("conversation").getString("message") })
+        assertEquals("one chat, one conversation", 1, runner.created.map { it.getJSONObject("conversation").getString("id") }.toSet().size)
+        assertEquals("no routing chip for what is not routed anywhere", emptyList<ChatMessage>(), vm.messages.filterIsInstance<ChatMessage.RouteInfo>())
+    }
+
+    @Test
+    fun onlyAWishNamedByTheUserLeavesTheConversation() {
+        fun stays(message: String) =
+            belongsToConversation(com.suarez.coder.bots.OmniBotDispatcher.route(message, vm.settings, emptyList(), "o/r", "main"))
+        assertTrue(stays("Sence hangisi daha iyi?"))
+        assertTrue(stays("@chat nasıl gidiyor"))
+        assertTrue(stays("bu kütüphanenin son sürümünü araştır"))
+        assertTrue(stays("giriş ekranına şifre alanı ekle"))
+        for (elsewhere in listOf("sadece araştır, kod değiştirme", "@researcher bu kütüphaneyi incele", "@konsey hangisi?", "@review son değişiklik")) {
+            assertFalse(elsewhere, stays(elsewhere))
+        }
+    }
+
+    @Test
     fun aFixedVpsModeTalksToTheRunnerTheSameWay() {
         vm.settings.executionMode = ExecutionMode.VPS_PERSISTENT
         vm.refreshSettings()
-        runner.script += listOf(answered("Merhaba!"))
-        vm.send("merhaba")
+        runner.script += listOf(answered("Listeler a.py'de."))
+        vm.send("listeler nerede?")
         pump { !vm.running && said().size == 2 }
 
-        assertEquals("merhaba", runner.created.single().getJSONObject("conversation").getString("message"))
-        assertEquals(listOf("U: merhaba", "A: Merhaba!"), said())
+        assertEquals("listeler nerede?", runner.created.single().getJSONObject("conversation").getString("message"))
+        assertEquals(listOf("U: listeler nerede?", "A: Listeler a.py'de."), said())
         assertEquals(emptyList<String>(), notices())
     }
 
@@ -216,11 +285,11 @@ class VpsChatFlowTest : VpsChatTestBase() {
                 given = null
             }
         }
-        runner.script += listOf(answered("Selam!"))
-        vm.send("Selam")
+        runner.script += listOf(answered("Bir liste uygulaması."))
+        vm.send("Bu depo ne yapıyor?")
         pump { !vm.running && said().size == 2 }
 
-        assertEquals(listOf("U: Selam", "A: Selam!"), said())
+        assertEquals(listOf("U: Bu depo ne yapıyor?", "A: Bir liste uygulaması."), said())
         assertFalse(runner.created.single().has("npuSemanticHints") || runner.created.single().has("npu_semantic_hints"))
         assertNull("nobody needs the search any more", given)
     }

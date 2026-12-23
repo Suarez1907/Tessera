@@ -1,6 +1,6 @@
 # Session Benchmarks
 
-This ledger records real production runs exported from Tessera's **Session Benchmark & Savings Ledger** (Cockpit → **Benchmark & A/B** → **Copy Markdown**). Output is deterministic (fixed column order, `Locale.ROOT`, LF line endings).
+This ledger records real production runs exported from the **Benchmark & A/B** card that the Cockpit had up to build 1547. The card is gone; the ledger stays as a record of the old loop. Output is deterministic (fixed column order, `Locale.ROOT`, LF line endings).
 
 ## What this ledger does and does not show
 

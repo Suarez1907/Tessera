@@ -7,10 +7,7 @@ import com.suarez.coder.ui.cancelPlan
 import com.suarez.coder.ui.pausePlan
 import com.suarez.coder.ui.startPlan
 import com.suarez.coder.ui.stop
-import android.annotation.SuppressLint
 import android.graphics.RenderEffect
-import android.graphics.Shader
-import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
@@ -68,9 +65,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -806,10 +801,9 @@ fun TesseraScreenHeader(
  * Yüzen Buzlu Cam Alt Dock:
  * - `16dp` yatay kenar boşluğu
  * - `22dp` yumuşak köşe yuvarlaklığı (tam kapsül değil)
- * - Arka plan katmanında `RenderEffect` blur (ön plan ikon ve yazılar %100 keskin kalır)
+ * - Opak arka plan: altından geçen sayfa yazısı görünmez
  * - 5 sekme (`Sohbet`, `Botlar`, `Kokpit`, `NPU`, `Ayarlar`) için pastel duotone vektör ikonlar
  */
-@SuppressLint("NewApi")
 @Composable
 fun TesseraFrostedFloatingDock(
     selectedTab: Int,
@@ -827,30 +821,14 @@ fun TesseraFrostedFloatingDock(
         DockTabItem(4, "Ayarlar", Icons.Outlined.Tune, TesseraTone.SETTINGS),
     )
 
-    val blurEffect = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                RenderEffect.createBlurEffect(18f, 18f, Shader.TileMode.CLAMP).asComposeRenderEffect()
-            }.getOrNull()
-        } else {
-            null
-        }
-    }
-
     val backdropBrush = remember(isDark) {
         if (isDark) {
             Brush.verticalGradient(
-                listOf(
-                    SapphirePalette.Panel.copy(alpha = 0.88f),
-                    SapphirePalette.Obsidian.copy(alpha = 0.92f),
-                ),
+                listOf(SapphirePalette.Panel, SapphirePalette.Obsidian),
             )
         } else {
             Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.92f),
-                    Color(0xFFF6F8FC).copy(alpha = 0.86f),
-                ),
+                listOf(Color.White, Color(0xFFF6F8FC)),
             )
         }
     }
@@ -869,15 +847,8 @@ fun TesseraFrostedFloatingDock(
             .clip(TesseraSpatialShapes.DockShape),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // Buzlu cam arka plan katmanı — RenderEffect yalnızca arka plan kutusuna uygulanır.
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        if (blurEffect != null) renderEffect = blurEffect
-                    }
-                    .background(backdropBrush),
-            )
+            // Opaque: a RenderEffect blurs this layer, not the screen behind it, so the text of the page would show through.
+            Box(modifier = Modifier.matchParentSize().background(backdropBrush))
 
             Row(
                 modifier = Modifier

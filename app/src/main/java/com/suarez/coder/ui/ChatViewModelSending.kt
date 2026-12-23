@@ -185,7 +185,7 @@ fun ChatViewModel.send(text: String): Boolean {
     }
     if (isReadingDocument()) return false
     if (!hasDraft(text)) return true
-    if (attachments.isNotEmpty() && !picturesGoToRunner() && !visionSupported()) {
+    if (attachments.isNotEmpty() && !talksOnRunner() && !visionSupported()) {
         pendingSendText = text
         visionWarning = "Seçili model(ler)den biri görselleri göremiyor. Görseller bu modellere gönderilmez; " +
             "yalnızca bir not eklenir. Yine de gönderilsin mi? Görsel için Gemini veya görsel destekli bir OpenRouter modeli seçin."
@@ -205,9 +205,37 @@ private fun ChatViewModel.isReadingDocument(): Boolean {
     return true
 }
 
-/** The runner shows a picture to the model that works, and when that one is blind, another model tells it what is there. */
-private fun ChatViewModel.picturesGoToRunner(): Boolean =
+/**
+ * Whether the chat is a conversation on the runner. The runner shows a picture to the model that works, and when that one is
+ * blind, another model tells it what is there.
+ */
+private fun ChatViewModel.talksOnRunner(): Boolean =
     settings.sandboxUrl.isNotBlank() && runBackendFor(settings.executionMode, settings.npuGuidedVpsExecution, override = null) != RunBackend.PHONE
+
+/**
+ * Whether a message that Omni looked at stays in the one conversation of the chat, where the model itself tells a question from a
+ * task. Omni takes a message out of it only for something else: a council, a review, a helper the user named, or the wish that
+ * nothing is changed, which the read-only loop on the phone guarantees.
+ */
+internal fun belongsToConversation(dispatch: com.suarez.coder.bots.OmniBotDispatcher.ResolvedOmniDispatch): Boolean {
+    val decision = dispatch.decision
+    if (decision.primaryCapability == com.suarez.coder.omni.OmniCapability.DIRECT_CHAT) return true
+    if (decision.explicitOverrideTag != null || dispatch.useKonsey) return false
+    if (decision.primaryCapability == com.suarez.coder.omni.OmniCapability.RESEARCH_READ_ONLY) {
+        return decision.matchedSignals.none { it in READ_ONLY_WISHES }
+    }
+    return !dispatch.effectiveReadOnly
+}
+
+private val READ_ONLY_WISHES = setOf("read-only-guard", "no-edit-guard", "research-only")
+
+/** A greeting or a thank-you is answered on the spot. A bot answers for itself, and an attachment is something to look at. */
+private fun ChatViewModel.smallTalkAnswer(draft: Draft): String? {
+    val ownChat = activeBotHeaderTitle.isNullOrBlank() || activeBotHeaderTitle == com.suarez.coder.bots.OmniBotProfile.DISPLAY_NAME
+    if (!ownChat || draft.message.images.isNotEmpty() || draft.message.text != draft.masked) return null
+    return com.suarez.coder.omni.SmallTalk
+        .replyTo(draft.body)
+}
 
 /** A message sent while work runs: short, or not a new write task of its own. */
 internal fun isSteeringMessage(text: String): Boolean {
@@ -288,6 +316,12 @@ internal fun ChatViewModel.doSend(text: String) {
     val body = draft.body
     val masked = draft.masked
     noteIntentHint(body)
+    smallTalkAnswer(draft)?.let {
+        messages += draft.message
+        messages += ChatMessage.Assistant(it)
+        save()
+        return
+    }
     if (settings.tier0Classify && offline() && tier0().classify(body) != com.suarez.coder.edge.Tier0Class.COMPLEX) {
         messages += draft.message
         com.suarez.coder.edge
@@ -327,10 +361,9 @@ internal fun ChatViewModel.doSend(text: String) {
                     hasAttachments = draft.message.images.isNotEmpty(),
                     previousCapability = lastOmniDecision?.primaryCapability,
                     openTask = com.suarez.coder.session.TaskState.from(messages).open,
-                ).also { dispatch ->
-                    lastOmniDecision = dispatch.decision
-                    messages += dispatch.routeInfo
-                }
+                ).also { dispatch -> lastOmniDecision = dispatch.decision }
+                .takeUnless { talksOnRunner() && belongsToConversation(it) }
+                ?.also { dispatch -> messages += dispatch.routeInfo }
         } else {
             null
         }
@@ -681,12 +714,6 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
                 !a.forcedReadOnly &&
                 a.botProfile?.sanitized()?.readOnly != true,
         swarmMaxBranches = settings.swarmMaxBranches,
-        // Read-only jobs never run the mutation gate; the runner also enforces this server-side.
-        mutationGateEnabled =
-            settings.mutationGateEnabled &&
-                !a.forcedReadOnly &&
-                a.botProfile?.sanitized()?.readOnly != true,
-        mutationMaxMutants = settings.mutationMaxMutants,
         voiceTranscript = pendingVoiceTranscript.trim().take(600),
         visualProofEnabled = effectiveVisualProofEnabled(),
         // Locked red line: allowAutoMerge stays false (never forwarded as true);
@@ -1566,11 +1593,7 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                         }
                     }
 
-                    "benchmark_summary" -> {
-                        // Yapılandırılmış koşu karnesi: yerel deftere yazılır, Kokpit A/B bunu okur.
-                        recordBenchmarkSummary(evt.json)
-                        agentUi.meaningfulProgress(now)
-                    }
+                    "benchmark_summary" -> agentUi.meaningfulProgress(now)
 
                     "free_tier", "free_tier_rotate" -> {
                         // Canlı Free Tier havuz durumu (Kokpit kartı). Anahtar alanı asla okunmaz/saklanmaz.
@@ -1625,16 +1648,6 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                             }
                         }
                         agentUi.meaningfulProgress(now)
-                    }
-
-                    "mutation_kill_score" -> {
-                        // Canlı Mutation Kill Score durumu (Kokpit kartı). Yalnızca sayılar + survived konumları okunur.
-                        evt.json?.let { applyMutationEvent(kind, it) }
-                        agentUi.meaningfulProgress(now)
-                        if (text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
-                        }
                     }
 
                     "auto_merge", "release_published" -> {
@@ -2620,6 +2633,13 @@ internal fun ChatViewModel.holdSpec(body: String) {
     }
 }
 
+/** The user has seen it. The record itself stays among the crash files of the app. */
+fun ChatViewModel.dismissCrash() {
+    com.suarez.coder.qa.CrashLoopRecorder
+        .resolve(getApplication<Application>().filesDir)
+    crashBanner = null
+}
+
 fun ChatViewModel.fixLastCrash(autoTriggered: Boolean = false) {
     val rec = crashBanner ?: return
     val dir = getApplication<Application>().filesDir
@@ -2847,12 +2867,11 @@ fun ChatViewModel.runHybridSearchDiagnostic(query: String = "5G soket koptu Http
     }
 }
 
-/** Ayarlar ve Kokpit üzerinden tek dokunuşla ONNX (NNAPI / CPU / BM25) kosinüs benchmark çalıştırır. */
+/** Ayarlar ve NPU ekranı üzerinden tek dokunuşla ONNX (NNAPI / CPU / BM25) kosinüs benchmark çalıştırır. */
 fun ChatViewModel.benchmarkEmbeddings(onResult: ((com.suarez.coder.memory.OnnxEmbeddingEngine.BenchmarkResult) -> Unit)? = null) {
     viewModelScope.launch {
         val result = embeddingManager.runLiveBenchmark()
         settings.embeddingGemmaLastAccelerator = result.activeAccelerator.shortLabel
-        loadEvolutionVelocity()
         onResult?.invoke(result)
     }
 }
@@ -2986,134 +3005,6 @@ fun ChatViewModel.fetchSandboxTelemetry(onResult: (com.suarez.coder.execution.Ho
             }
         vpsTelemetry = t
         onResult(t)
-    }
-}
-
-/** Benchmark defterini Dispatchers.IO üzerinde Kokpit'e yükler (son 50 koşu, en yeni önce). */
-fun ChatViewModel.loadBenchmarkRuns() {
-    viewModelScope.launch {
-        val runs = withContext(Dispatchers.IO) { benchmarkStore.load() }
-        benchmarkRuns = runs
-    }
-}
-
-/**
- * `benchmark_summary` SSE gövdesini deftere yazar. Bozuk/eksik payload sessizce atlanır;
- * aynı jobId yeniden gelirse (SSE replay) kayıt güncellenir, çift sayılmaz.
- */
-fun ChatViewModel.recordBenchmarkSummary(payload: org.json.JSONObject?) {
-    val record =
-        payload?.let {
-            runCatching {
-                com.suarez.coder.benchmark.SessionBenchmarkRecord
-                    .fromJson(it)
-            }.getOrNull()
-        } ?: return
-    if (record.jobId.isBlank()) return
-    viewModelScope.launch {
-        val next = withContext(Dispatchers.IO) { benchmarkStore.append(record) }
-        benchmarkRuns = next
-    }
-}
-
-/** Harness v5: okunmuş yörünge telemetrisini Dispatchers.IO üzerinde Kokpit'e yükler. */
-fun ChatViewModel.loadHarnessTelemetry(
-    onResult: ((com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary) -> Unit)? = null,
-) {
-    viewModelScope.launch {
-        val summary =
-            withContext(Dispatchers.IO) {
-                agent.trajectoryRecorder?.readSummary(limit = 200)
-                    ?: com.suarez.coder.mesh.DeterministicTrajectoryRecorder
-                        .TelemetrySummary(0, 0, 0, 0.0, 0, 0)
-            }
-        harnessTelemetry = summary
-        onResult?.invoke(summary)
-    }
-}
-
-/** V2 Bileşik Öz-Gelişim Hızı metriklerini Dispatchers.IO üzerinde Kokpit'e yükler. */
-fun ChatViewModel.loadEvolutionVelocity(onResult: ((EvolutionVelocitySnapshot) -> Unit)? = null) {
-    viewModelScope.launch {
-        val snapshot =
-            withContext(Dispatchers.IO) {
-                val app = getApplication<Application>()
-                val gate =
-                    com.suarez.coder.evolution
-                        .ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
-                val evals = gate.historyBlocking()
-                val cacheStats =
-                    com.suarez.coder.memory.MemoryRuntime
-                        .semanticDecisionCache(app)
-                        .stats()
-                val consolidator =
-                    com.suarez.coder.memory.MemoryConsolidator(
-                        com.suarez.coder.memory.MemoryConsolidator
-                            .defaultStatsFile(app.filesDir),
-                    )
-                val consStats =
-                    consolidator.stats(
-                        com.suarez.coder.memory.MemoryRuntime
-                            .multimodal(app),
-                    )
-                val mapOccupancy =
-                    com.suarez.coder.evolution
-                        .MapElitesEvolutionArchive(
-                            com.suarez.coder.evolution.MapElitesEvolutionArchive
-                                .defaultFile(evoStore.dir),
-                        ).occupancyStats()
-                val goldenSuite =
-                    com.suarez.coder.evolution.GoldenEvalSuite(
-                        com.suarez.coder.evolution.GoldenEvalSuite
-                            .defaultFile(evoStore.dir),
-                    )
-                val framesCount =
-                    com.suarez.coder.memory.MemoryRuntime
-                        .visualRegressionMemory(app)
-                        .allFrames()
-                        .size
-                val lineageCount =
-                    com.suarez.coder.evolution
-                        .DarwinLineageArchive(
-                            com.suarez.coder.evolution.DarwinLineageArchive
-                                .defaultFile(evoStore.dir),
-                        ).allNodesBlocking()
-                        .size
-                val metaCtrl =
-                    com.suarez.coder.evolution.MetaEvolutionController(
-                        com.suarez.coder.evolution.MetaEvolutionController
-                            .defaultFile(evoStore.dir),
-                    )
-                val alphaCount =
-                    com.suarez.coder.evolution
-                        .AlphaEvolveKernelRunner(
-                            com.suarez.coder.evolution.AlphaEvolveKernelRunner
-                                .defaultFile(evoStore.dir),
-                        ).allRecordsBlocking()
-                        .size
-                val expCount =
-                    com.suarez.coder.evolution
-                        .CrossLineageExperienceHub(
-                            com.suarez.coder.evolution.CrossLineageExperienceHub
-                                .defaultFile(evoStore.dir),
-                        ).allCardsBlocking()
-                        .size
-                EvolutionVelocitySnapshot.collect(
-                    paretoEvals = evals,
-                    cacheStats = cacheStats,
-                    consolidationStats = consStats,
-                    mapOccupancy = mapOccupancy,
-                    embeddingState = embeddingManager.state.value,
-                    goldenSuite = goldenSuite,
-                    visualFramesCount = framesCount,
-                    lineageNodesCount = lineageCount,
-                    metaRoundsCount = metaCtrl.currentRoundCount(),
-                    alphaEvolveRecordsCount = alphaCount,
-                    experienceCardsCount = expCount,
-                )
-            }
-        evolutionVelocity = snapshot
-        onResult?.invoke(snapshot)
     }
 }
 

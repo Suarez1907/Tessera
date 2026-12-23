@@ -5,9 +5,11 @@ import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -50,11 +52,11 @@ class NpuWheelTelemetryUiTest {
         }
     }
 
+    /** The read-outs of the old loop and the made-up model scores are gone; what a user can switch is still there. */
     @Test
-    fun emptyTelemetryState_rendersNpuAndCockpitScreensCleanlyWithBaselineCounters() {
+    fun theScreensShowWhatWorksAndNoneOfTheOldReadOuts() {
         val vm = isolatedVm()
         val stage = mutableIntStateOf(0)
-
         compose.setContent {
             CoderTheme("spatial") {
                 when (stage.intValue) {
@@ -65,33 +67,37 @@ class NpuWheelTelemetryUiTest {
         }
         compose.waitForIdle()
 
-        // 1. OnDeviceNpuScreen with empty telemetry
         compose.onNodeWithText("Cihaz-İçi NPU").assertIsDisplayed()
-        val npuList = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
-        compose.onNode(npuList).performScrollToNode(hasText("NPU Wheel v2 · Dual-Hub & Hiperçark"))
-        compose.waitForIdle()
-        compose.onNodeWithText("NPU Wheel v2 · Dual-Hub & Hiperçark").assertIsDisplayed()
-        compose.onNodeWithText("Tek Hat · Vites 1 · Paralel İşçi: 1 · FailureChord: 0").assertIsDisplayed()
-        compose.onNodeWithText("L1 Kilit: 0 dosya (çakışma: 0) · Önek Hash: — · Cache Tekrar: %0")
-            .assertIsDisplayed()
+        val list = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
+        for (kept in listOf("Cihazdaki arama modeli", "Yürütme Modu", "Arama modeli seç", "Cihaz-İçi ONNX Modeli", "Cihaz-İçi Kalkanlar")) {
+            compose.onNode(list).performScrollToNode(hasText(kept))
+            compose.onNodeWithText(kept).assertIsDisplayed()
+            for (gone in listOf("Dual-Hub", "Kalite", "%97", "NPU ne kazandırdı")) {
+                compose.onAllNodesWithText(gone, substring = true).assertCountEquals(0)
+            }
+        }
 
-        // 2. CockpitScreen with empty telemetry
         compose.runOnIdle { stage.intValue = 1 }
         compose.waitForIdle()
-        compose.onNodeWithText("Kokpit").assertIsDisplayed()
-        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
+        compose.onNodeWithText("Otomasyon").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Harness v5 — Atomik Mesh Telemetrisi").performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Toplam Görev: 0 · İlk Seferde Yeşil: %0", substring = true))
-            .performScrollTo()
-            .assertIsDisplayed()
-        compose.onNodeWithText("Wheel v2: Tek Hat (Vites 1) · İşçi: 1 · FailureChord: 0 · Önek Cache: %0")
-            .performScrollTo()
-            .assertIsDisplayed()
+        for (kept in listOf("Paralel çalışma (swarm)", "CI yeşilse otomatik birleştir", "Kuyruk bitince sürüm yayımla")) {
+            compose.onNodeWithText(kept).performScrollTo().assertIsDisplayed()
+        }
+        for (gone in listOf("Harness v5", "Mutation", "AGSL Sapphire", "Benchmark", "Gelişmiş Telemetri", "Öz-Gelişim Hızı")) {
+            compose.onAllNodesWithText(gone, substring = true).assertCountEquals(0)
+        }
     }
 
     @Test
-    fun populatedWheelV2Telemetry_rendersActiveGearRingWorkersFailureChordsAndPrefixCacheInNpuAndCockpit() {
+    fun theNpuScreenSaysWhetherItsModelTakesPartInTheWork() {
+        assertTrue(npuRoleLine(ExecutionMode.VPS_PERSISTENT, guidesServer = true).contains("işe katılmaz"))
+        assertTrue(npuRoleLine(ExecutionMode.HYBRID_PHONE_VPS, guidesServer = true).contains("ipucu"))
+        assertTrue(npuRoleLine(ExecutionMode.ZERO_VPS_ACTIONS, guidesServer = false).contains("Telefonda yürüyen"))
+    }
+
+    @Test
+    fun theWheelOfThePhonesOwnLoopReportsGearRingWorkersAndPrefixCache() {
         val vm = isolatedVm()
 
         runBlocking {
@@ -150,37 +156,5 @@ class NpuWheelTelemetryUiTest {
         assertEquals(100, wt.prefixCacheReusePercent)
         assertTrue(wt.activePrefixHash.isNotBlank())
 
-        val stage = mutableIntStateOf(0)
-        compose.setContent {
-            CoderTheme("spatial") {
-                when (stage.intValue) {
-                    0 -> OnDeviceNpuScreen(vm = vm, onOpenSettings = {})
-                    else -> CockpitScreen(vm = vm, onOpenSettings = {})
-                }
-            }
-        }
-        compose.waitForIdle()
-
-        // 1. NPU Screen Wheel v2 telemetry card
-        val npuList = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
-        compose.onNode(npuList).performScrollToNode(hasText("NPU Wheel v2 · Dual-Hub & Hiperçark"))
-        compose.waitForIdle()
-        compose.onNodeWithText("NPU Wheel v2 · Dual-Hub & Hiperçark").assertIsDisplayed()
-        compose.onNodeWithText(
-            "Dış Halka · Vites 3 · Paralel İşçi: 3 · FailureChord: ${wt.failureChordCount}",
-        ).assertIsDisplayed()
-        compose.onNodeWithText(
-            "L1 Kilit: 1 dosya (çakışma: 1) · Önek Hash: #${wt.activePrefixHash.take(8)} · Cache Tekrar: %100",
-        ).assertIsDisplayed()
-
-        // 2. Cockpit Screen Harness v5 + Wheel v2 summary line
-        compose.runOnIdle { stage.intValue = 1 }
-        compose.waitForIdle()
-        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("Harness v5 — Atomik Mesh Telemetrisi").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(
-            "Wheel v2: Dış Halka (Vites 3) · İşçi: 3 · FailureChord: ${wt.failureChordCount} · Önek Cache: %100 (#${wt.activePrefixHash.take(8)})",
-        ).performScrollTo().assertIsDisplayed()
     }
 }

@@ -2,57 +2,6 @@ package com.suarez.coder.ui
 
 
 
-/** Kokpit mutant seçici: 1..12 clamp'li değeri yazar ve canlı duruma yansıtır. */
-fun ChatViewModel.setMutationMaxMutants(count: Int) {
-    val clamped = count.coerceIn(1, 12)
-    settings.mutationMaxMutants = clamped
-    _mutationStatus.value = _mutationStatus.value.copy(maxMutants = clamped)
-    refreshSettings()
-}
-
-/**
- * VPS `mutation_kill_score` olayını canlı duruma çevirir.
- * Yalnızca killScorePercent / killed / survived / compileErrors / timeouts /
- * survived `file:line` konumları / kısa özet okunur; olay gövdesinin tamamı saklanmaz.
- */
-internal fun ChatViewModel.applyMutationEvent(
-    kind: String,
-    json: org.json.JSONObject,
-) {
-    val message = json.optString("message").trim()
-    val status = json.optString("status").trim()
-    val outcomes = json.optJSONArray("outcomes")
-    val survivedLocations =
-        if (outcomes != null && outcomes.length() > 0) {
-            (0 until outcomes.length()).mapNotNull { i ->
-                val o = outcomes.optJSONObject(i) ?: return@mapNotNull null
-                if (!o.optString("status").equals("SURVIVED", ignoreCase = true)) return@mapNotNull null
-                val path = o.optString("filePath").trim()
-                val line = o.optInt("lineNumber", 0)
-                if (path.isBlank() || line <= 0) null else "$path:$line"
-            }
-        } else {
-            _mutationStatus.value.survivedLocations
-        }
-    _mutationStatus.value =
-        _mutationStatus.value.copy(
-            enabled = true,
-            phase =
-                if (status.equals("UNAVAILABLE", ignoreCase = true)) {
-                    MutationPhase.UNAVAILABLE
-                } else {
-                    MutationPhase.DONE
-                },
-            killScorePercent = json.optInt("killScorePercent", _mutationStatus.value.killScorePercent),
-            killed = json.optInt("killed", _mutationStatus.value.killed),
-            survived = json.optInt("survived", _mutationStatus.value.survived),
-            compileErrors = json.optInt("compileErrors", _mutationStatus.value.compileErrors),
-            timeouts = json.optInt("timeouts", _mutationStatus.value.timeouts),
-            survivedLocations = survivedLocations,
-            summary = message.ifBlank { _mutationStatus.value.summary },
-        )
-}
-
 /**
  * VPS `swarm_plan` / `swarm_subtask` / `swarm_subtask_done` / `swarm_merge` /
  * `swarm_integrated` / `swarm_fallback` olayını canlı duruma çevirir.

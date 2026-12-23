@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,6 +26,7 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.Delivery
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.llm.WorkStep
+import com.suarez.coder.qa.CrashLoopRecorder
 import com.suarez.coder.tools.GitHub
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -149,6 +151,33 @@ class ChatStoryScreenTest {
     }
 
     private fun shows(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun anAnswerIsNoReportAndCountsNoSteps() {
+        open(ChatMessage.User("neler yapabilirsin?"), ChatMessage.Notice("Maliyet: 0,01 $"), ChatMessage.Assistant("Kod yazarım, sorularını cevaplarım."))
+        compose.onNodeWithText("Kod yazarım, sorularını cevaplarım.").assertIsDisplayed()
+        compose.onNodeWithText("Ayrıntılar", substring = true).assertIsDisplayed()
+        compose.onAllNodesWithText("adımda çözüldü", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("Etki Raporu", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun aCrashCanBeReadAndClosedWithoutStartingARepair() {
+        open()
+        vm.crashBanner = CrashLoopRecorder.Record(at = 1_798_030_000_000, screen = "Chat", repo = "o/r", version = "1540", trace = "java.lang.IllegalStateException: patladı")
+        settle()
+        compose.onNodeWithText("Sürüm 1540", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Ayrıntı").performClick()
+        settle()
+        compose.onNodeWithText("java.lang.IllegalStateException: patladı").assertIsDisplayed()
+        compose.onNodeWithText("Kopyala").performClick()
+        settle()
+        compose.onNodeWithContentDescription("Uyarıyı kapat").performClick()
+        settle()
+        compose.onAllNodesWithText(CrashLoopRecorder.BANNER).assertCountEquals(0)
+        assertEquals("closing it says nothing in the chat", emptyList<ChatMessage>(), vm.messages.toList())
+        assertEquals("and starts no job", emptyList<String>(), outside.asked.filter { it.startsWith("POST") })
+    }
 
     @Test
     fun aRunningJobShowsItsNewestStepsAndWhatItDoesNow() {

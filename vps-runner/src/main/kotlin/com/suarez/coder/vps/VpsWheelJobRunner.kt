@@ -1864,7 +1864,9 @@ class VpsWheelJobRunner(
                 // ---- Mutation Kill Score kapısı (Killer-2, opt-in): yalnızca mutationGateEnabled == true ----
                 // Varsayılan (false) iken bu blok hiç çalışmaz → teslimat akışı %100 değişmez.
                 // Kapı yalnızca raporlar; survived mutant push'u engellemez (Draft PR gövdesine yazılır).
-                if (spec.effectiveMutationGateEnabled()) {
+                // The core leaves it out, whatever an older app asks for: it held a delivery up for 11 to 14 minutes on the
+                // user's server, found nothing in any of them, and changes nothing about what is delivered.
+                if (!coreRuns && spec.effectiveMutationGateEnabled()) {
                     val mutationRunner =
                         VpsMutationGateRunner(
                             tools = tools,

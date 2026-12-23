@@ -56,6 +56,18 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertTrue(job.payloads("job_summary").single().toString().contains("\"tool\":\"edit_file\""))
     }
 
+    /** It tries the tests again on broken copies of the change and only reports; on the user's server that took 11 to 14 minutes. */
+    @Test
+    fun anOlderAppCannotHoldADeliveryUpWithTheMutationGate() {
+        reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "./gradlew test"))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        val job = run(spec().copy(mutationGateEnabled = true, mutationMaxMutants = 3))
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(emptyList<JSONObject>(), job.payloads("mutation_kill_score"))
+        assertTrue(pushed("src/main/kotlin/demo/Hello.kt")!!.contains("hello world"))
+        assertFalse(pullRequest!!.getString("body"), "Mutation" in pullRequest!!.getString("body"))
+    }
+
     /** Puts [files] on main; [withoutGradle] takes the Gradle project away. */
     private fun onMain(
         files: Map<String, String>,

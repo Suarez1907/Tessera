@@ -86,12 +86,12 @@ Klasik yuvarlak yeşil iOS/Material hap anahtar kullanılmaz. Tüm Bot / VPS / R
    - Üstte 2'li Segmented Control: **`Paralel Botlar`** / **`Evrim Adayları`**.
    - Koyu safir mozaik ızgaralı **Sabah Brifingi** kartı (`ProactiveBriefingCard`).
    - Pastel duotone ikonlu + `TesseraFacetSwitch`'li bot listesi ve `Selection vs Held-Out` + `allowAutoMerge=false` Evrim Diff/Onay kartları.
-3. **Kokpit & FinOps (`CockpitScreen` + `FinOpsSavingsCard` + `EvolutionVelocityCard`)**:
+3. **Kokpit & FinOps (`CockpitScreen` + `FinOpsSavingsCard`)**:
    - Üstte 2'li Segmented Control: **`Kredi Havuzu`** / **`Maliyet & CI`**.
-   - Dairesel KV-Cache İsabeti ve Aylık Bütçe halkaları + Canvas ile çizilen **7 Günlük Maliyet & Önbellek Alan Grafiği** + VPS/LSP Kokpit + API Bakiyeleri + Harness v5 + AGSL + Öz-Gelişim Hızı.
+   - Dairesel KV-Cache İsabeti ve Aylık Bütçe halkaları + Canvas ile çizilen **7 Günlük Maliyet & Önbellek Alan Grafiği** + VPS/LSP Kokpit + API Bakiyeleri + **Otomasyon** (paralel çalışma, otomatik birleştirme, gece bahçıvanı).
 4. **Cihaz-İçi NPU (`OnDeviceNpuScreen`)**:
-   - Koyu safir mozaik kart içinde çift yönlü dönen çekirdek yörünge animasyonu (`Canvas`), canlı `ms` + kosinüs göstergesi, `"Canlı Test (ms)"` ve Motor Teşhisi.
-   - 3 ONNX model karşılaştırma çubuğu (`all-MiniLM-L6-v2`, `multilingual-e5-small`, `EmbeddingGemma 2`) ve `TesseraFacetSwitch` + indirme/dosya seçimi kontrolleri.
+   - Koyu safir mozaik kart: canlı `ms` + benzerlik göstergesi, `"Canlı Test (ms)"`, Motor Teşhisi ve modelin seçili modda işe katılıp katılmadığını söyleyen tek cümle.
+   - 3 ONNX modelinden seçim (`all-MiniLM-L6-v2`, `multilingual-e5-small`, `EmbeddingGemma 2`) ve `TesseraFacetSwitch` + indirme/dosya seçimi kontrolleri. Ölçülmemiş hız ya da kalite yüzdesi gösterilmez.
 5. **Ayarlar & API (`SettingsScreen`)**:
    - Tema (`Spatial`, `OLED`, `Koyu`, `Sistem`) ve AGSL kalite kontrolü + pastel duotone ikonlu gruplanmış ayar listesi.
    - Rol Bazlı API & Model Yönlendirme ekranında her rol kilidi için role özel renkli `TesseraFacetSwitch`.

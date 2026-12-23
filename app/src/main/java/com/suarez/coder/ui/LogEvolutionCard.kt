@@ -84,15 +84,13 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.ui_olculen_evrim_logaritmik), style = MaterialTheme.typography.titleSmall, color = ink)
-        Text(stringResource(R.string.ui_her_gercek_gorev_tekrar_kosturulabilir_b) +
-            "senaryolar VPS'te push/PR olmadan ikişer kez yeniden oynatılır; aday ancak gürültüyü aşan bir farkla ve taze görevlerde " +
-            "kötüleşmeden kabul edilir. Eksenler, açık olanlar doyunca sırayla açılır.", style = MaterialTheme.typography.bodySmall, color = dim)
+        Text(stringResource(R.string.ui_her_gercek_gorev_tekrar_kosturulabilir_b), style = MaterialTheme.typography.bodySmall, color = dim)
         val v = view
         if (v == null) {
             Text(stringResource(R.string.ui_yukleniyor), style = MaterialTheme.typography.bodySmall, color = dim)
         } else {
             val accepted = v.points.count { it.accepted }
-            Text(stringResource(R.string.uif_senaryo_taze_tur_kabul_acik_eksenler, v.scenarios, v.fresh, v.points.size, accepted, v.openAxes.joinToString()),
+            Text(stringResource(R.string.uif_senaryo_taze_tur_kabul_acik_eksenler, v.scenarios, v.fresh, v.points.size, accepted),
                 style = MaterialTheme.typography.bodySmall, color = ink)
             if (v.cumulative.size >= 2) {
                 CurveChart(v.cumulative, v.fit, ink, dim, line)
@@ -104,7 +102,7 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
                 Text(stringResource(R.string.ui_ilk_egri_havuzda_tekrar_kosturulabilir_s),
                     style = MaterialTheme.typography.bodySmall, color = dim)
             }
-            if (vm.settings.logEvoCompounding) {
+            if (vm.settings.logEvoCompounding && v.points.isNotEmpty()) {
                 Text(stringResource(R.string.ui_bilesik_buyume), style = MaterialTheme.typography.labelMedium, color = dim)
                 val last = v.frozen.lastOrNull()
                 val fit = v.expFit

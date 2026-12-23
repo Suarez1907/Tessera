@@ -709,39 +709,6 @@ class ChatViewModel(
         refreshSettings()
     }
 
-    internal val _mutationStatus =
-        MutableStateFlow(
-            MutationUiStatus(
-                enabled = settings.mutationGateEnabled,
-                maxMutants = settings.mutationMaxMutants,
-            ),
-        )
-
-    /** Mutation Kill Score canlı durumu; `mutation_kill_score` SSE olayıyla güncellenir. */
-    val mutationStatus: StateFlow<MutationUiStatus> = _mutationStatus.asStateFlow()
-
-    /** Kokpit anahtarı: ayarı yazar ve canlı durumu anında yansıtır. Kapatınca faz IDLE'a döner. */
-    fun setMutationGateEnabled(enabled: Boolean) {
-        settings.mutationGateEnabled = enabled
-        _mutationStatus.value =
-            if (enabled) {
-                _mutationStatus.value.copy(enabled = true)
-            } else {
-                _mutationStatus.value.copy(
-                    enabled = false,
-                    phase = MutationPhase.IDLE,
-                    killScorePercent = 100,
-                    killed = 0,
-                    survived = 0,
-                    compileErrors = 0,
-                    timeouts = 0,
-                    survivedLocations = emptyList(),
-                    summary = "",
-                )
-            }
-        refreshSettings()
-    }
-
     // ---- Sequential chat prompt queue + safe auto-merge / queue-end release ----
 
     /** Thread-safe observable queue of prompts waiting for the active job to finish cleanly. */
@@ -771,10 +738,6 @@ class ChatViewModel(
         ) : ChatDirectCommand
     }
 
-    var harnessTelemetry by mutableStateOf<com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary?>(null)
-        internal set
-    var evolutionVelocity by mutableStateOf(EvolutionVelocitySnapshot())
-        internal set
     var wheelTelemetry by mutableStateOf(
         com.suarez.coder.wheel
             .WheelTelemetrySnapshot(),
@@ -909,17 +872,6 @@ class ChatViewModel(
         agent.npuImpact.endRun(kvCachePercent = kvCachePercent)
         npuImpact = agent.npuImpact.liveSnapshot()
     }
-
-    /**
-     * Session Benchmark & Savings Ledger: VPS `benchmark_summary` olaylarının yerel JSON defteri
-     * (app files dir, son 50 koşu). Kokpit "Benchmark & A/B" bölümü bu listeyi okur.
-     */
-    val benchmarkStore =
-        com.suarez.coder.data.SessionBenchmarkStore(
-            File(app.filesDir, "benchmarks/session-benchmarks.json"),
-        )
-    var benchmarkRuns by mutableStateOf<List<com.suarez.coder.benchmark.SessionBenchmarkRecord>>(emptyList())
-        internal set
 
     // ---- Pinned Live LLM Council ("Konsey"): KonseyController ----
     val konsey by lazy { KonseyController(app, viewModelScope, settings, konseyHost()) }
