@@ -36,6 +36,15 @@ class PullRequestTextTest {
     }
 
     @Test
+    fun theMarkThatLetsCiSkipItsHeavyJobsIsNotInherited() {
+        val mark = CiParityLedger.LOCAL_VERIFIED_MARKER
+        for (before in listOf(text("First", "One.").replace("allowAutoMerge", "$mark\n\nallowAutoMerge"), "Edited by hand.\n$mark")) {
+            assertFalse(mark in PullRequestText.withEarlierWork(text("Second", "Two."), before))
+            assertTrue(mark in PullRequestText.withEarlierWork(text("Second", "Two.") + mark, before))
+        }
+    }
+
+    @Test
     fun theOldestStepsGoWhenThereIsNoRoom() {
         var all = text("Step 0", "x".repeat(4_000))
         for (i in 1..9) all = PullRequestText.withEarlierWork(text("Step $i", "x".repeat(4_000)), all)

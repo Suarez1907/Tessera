@@ -18,8 +18,8 @@ internal object PullRequestText {
         before: String,
     ): String {
         if (before.isBlank()) return newest
-        // Text that was edited in the browser comes back with other line endings.
-        val text = before.replace("\r\n", "\n")
+        // Text that was edited in the browser comes back with other line endings. The mark speaks for the newest commit alone.
+        val text = before.replace("\r\n", "\n").replace(CiParityLedger.LOCAL_VERIFIED_MARKER, "")
         val folded = text.substringAfter(FOLD, "").substringBeforeLast(END)
         val last = if (FOLD in text) text.substringBefore(FOLD) + text.substringAfterLast(END, "") else text
         val steps = ArrayDeque(folded.split("\n\n$STEP").mapIndexed { i, step -> if (i == 0) step else STEP + step }.filter { it.isNotBlank() })

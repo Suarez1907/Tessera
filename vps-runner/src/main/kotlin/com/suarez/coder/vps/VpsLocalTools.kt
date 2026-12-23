@@ -2567,7 +2567,7 @@ class VpsLocalTools(
                 appendLine(PullRequestText.DIFF_STAT)
                 appendLine((if (addsToPr) statOfBranch(baseBranch) else diffStat).take(4_000))
                 appendLine()
-                appendLine("## Gradle")
+                appendLine(if (hasGradleWrapper()) "## Gradle" else "## Tests")
                 appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(gradleOutputCapChars))
                 appendLine()
                 appendLine(

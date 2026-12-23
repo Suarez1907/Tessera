@@ -1914,7 +1914,7 @@ class VpsWheelJobRunner(
                             githubToken = spec.githubToken,
                             addsToPr = chat?.continuesPullRequest == true,
                             proofSummary = proof.prSummary(),
-                            gradleSummary = gradleSummary,
+                            gradleSummary = testsForPullRequest(),
                             gradleOutputCapChars = thresholds.gradleOutputCapChars,
                             selfReview = selfReview,
                             adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
@@ -3822,7 +3822,7 @@ class VpsWheelJobRunner(
                 )
                 handoffLedger.recordVerifiedFact("Yerel Gradle doğrulaması yok (gradlew bulunmuyor); doğrulama CI'da")
                 verified = true
-                gradleSummary = "SKIPPED — repoda gradlew yok; yerel derleme/test çalıştırılmadı, doğrulama CI'da."
+                gradleSummary = "SKIPPED — repoda gradlew yok; koşucu ayrıca derleme/test çalıştırmadı, doğrulama CI'da."
                 return TurnResult.NEXT
             }
             // X1: the change touches no Gradle module (bench scripts, docs): the module suite is not run at all.
@@ -5814,15 +5814,18 @@ class VpsWheelJobRunner(
             finalChecks = session.work.let { it.passedNow + listOfNotNull(it.lastCheck?.takeIf { last -> !last.passed && last.editSeq == it.editSeq }) }
         }
 
+        private fun listedChecks(): List<CheckRun> =
+            finalChecks.distinctBy { it.command }.takeLast(MAX_LISTED_CHECKS).map { it.copy(command = tools.redactSensitiveText(it.command, sensitiveValues).take(200)) }
+
         private fun checksJson(): JSONArray =
-            JSONArray(
-                finalChecks.distinctBy { it.command }.takeLast(MAX_LISTED_CHECKS).map {
-                    JSONObject()
-                        .put("command", tools.redactSensitiveText(it.command, sensitiveValues).take(200))
-                        .put("kind", it.kind.name.lowercase())
-                        .put("passed", it.passed)
-                },
-            )
+            JSONArray(listedChecks().map { JSONObject().put("command", it.command).put("kind", it.kind.name.lowercase()).put("passed", it.passed) })
+
+        /** Where the runner has no check of its own for a repository, the reader learns what the worker ran. */
+        private fun testsForPullRequest(): String {
+            val checks = listedChecks()
+            if (!gradleSummary.startsWith("SKIPPED") || checks.isEmpty()) return gradleSummary
+            return checks.joinToString("\n", prefix = "$gradleSummary\nİşçinin teslim edilen dosyalarla çalıştırdıkları:\n") { "- `${it.command.replace('`', '\'')}`: ${if (it.passed) "geçti" else "geçmedi"}" }
+        }
 
         private fun changedFilesJson(): JSONArray =
             JSONArray(tools.lastChange.take(MAX_LISTED_FILES).map { JSONObject().put("path", it.path).put("added", it.added).put("removed", it.removed) })
@@ -9496,7 +9499,6 @@ class VpsWheelJobRunner(
         /** The worker waits for the architect, so an answer that takes longer than this comes too late. */
         private const val CORE_ARCHITECT_LIMIT_MS = 240_000L
 
-
         /** After this many cut thoughts in a row the model may think as long as it wants, so the cap can never hold up a job. */
         private const val MAX_CUT_THOUGHTS = 2
 
@@ -9513,6 +9515,7 @@ class VpsWheelJobRunner(
 
         private fun isProviderOutage(e: Exception): Boolean =
             e is StreamIdleTimeoutException || (e is IOException && (isTransientLlmIoException(e) || OUTAGE_STATUS.containsMatchIn(e.message.orEmpty())))
+
         private const val MAX_CORE_HINT_FILES = 8
 
         /** A swarm branch does a part of the job, so it gets half the turns of a whole one. */

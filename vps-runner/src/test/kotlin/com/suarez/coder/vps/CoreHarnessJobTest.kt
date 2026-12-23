@@ -57,6 +57,25 @@ class CoreHarnessJobTest : CoreJobTestBase() {
     }
 
     @Test
+    fun aPullRequestWithoutGradleNamesTheTestsThatTheWorkerRan() {
+        val clone = tmp.newFolder("python")
+        git(clone, "clone", "-q", origin.path, ".")
+        File(clone, "test_hello.py").writeText("import unittest\n\n\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertIn('hello world', open('hello.py').read())\n")
+        File(clone, "hello.py").writeText("def hello():\n    return 'hello'\n")
+        git(clone, "rm", "-q", "-r", "gradlew", "src", "settings.gradle.kts", "build.gradle.kts")
+        git(clone, "add", "-A")
+        git(clone, "-c", "user.name=s", "-c", "user.email=s@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "python")
+        git(clone, "push", "-q", "origin", "main")
+
+        reply(call("edit_file", "path" to "hello.py", "old_string" to "'hello'", "new_string" to "'hello world'"), call("run_shell", "command" to "python3 -m unittest -q"))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        val job = run(spec())
+        assertEquals(job.trace(), "completed", job.status)
+        val body = pullRequest!!.getString("body")
+        assertTrue(body, "## Tests\nSKIPPED" in body && "- `python3 -m unittest -q`: geçti\n" in body)
+    }
+
+    @Test
     fun aBedrockModelThatWasCutOffInItsThoughtHasToCallATool() {
         fun converse(
             stop: String,
