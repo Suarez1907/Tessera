@@ -138,8 +138,17 @@ internal class CoreToolbox(
         val command = args.optString("command")
         commandBlock(command)?.let { return "BLOCKED: $it" }
         val timeout = args.opt("timeout_sec")?.toString()?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
-        return record(command, shell.run(command, timeout), session).text
+        return record(command, shell.run(command, timeout, mayGoOn = true), session).text
     }
+
+    /** What the commands that went on did since the last reply. They may have changed files. */
+    fun commandNews(session: CoreSession): List<String> = shell.long.news().also { if (it.isNotEmpty()) sync(session) }
+
+    /** What the model should see to before it finishes. */
+    fun openCommands(): List<String> = shell.long.open()
+
+    /** True when there was one to end. */
+    fun endCommands(): Boolean = shell.long.endAll()
 
     /** A build or test of the whole worktree counts there as it does here. */
     private fun runOnColab(
@@ -624,10 +633,10 @@ internal class CoreToolbox(
                     tool(
                         "run_shell",
                         "Run a bash command. It starts in the worktree root, so it needs no cd. For a build or test the exit code is the one of the build, also behind a pipe, " +
-                            "and compile errors and failing tests are listed for you. Scripts of your own should end in seconds: try some hundred samples, not every combination.",
+                            "and compile errors and failing tests are listed for you. Any other command that takes over a minute goes on while you do other work. Scripts of your own should end in seconds: try some hundred samples, not every combination.",
                         listOf("command"),
                         "command" to text("The command"),
-                        "timeout_sec" to number("Default ${CoreShell.DEFAULT_TIMEOUT_SEC}, for builds and tests ${CoreShell.CHECK_TIMEOUT_SEC}; max ${CoreShell.MAX_TIMEOUT_SEC}"),
+                        "timeout_sec" to number("When to end it. Builds and tests: default ${CoreShell.CHECK_TIMEOUT_SEC}, max ${CoreShell.MAX_TIMEOUT_SEC}. Others: default ${CoreShell.LONG_TIMEOUT_SEC}, max ${CoreShell.MAX_LONG_TIMEOUT_SEC}"),
                     ),
                 )
             }

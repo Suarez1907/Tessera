@@ -15,6 +15,7 @@ internal class CoreShell(
     private val worktreeRoot: File,
     private val tools: VpsLocalTools,
     private val hangWatch: TestHangWatch = TestHangWatch(worktreeRoot),
+    patienceMs: Long = LongCommands.PATIENCE_MS,
 ) {
     /** Result of one command. [check] is set when the command built or tested something, and not when it could not even start. */
     data class Run(
@@ -33,10 +34,16 @@ internal class CoreShell(
 
     private var checkNumber = 0
 
+    /** Those that build nothing and took too long to wait for. */
+    val long = LongCommands(tools::runRawShell, tools::redactSensitiveText, patienceMs)
+
+    /** With [mayGoOn] a command that takes long and builds nothing goes on behind the answer. */
     fun run(
         rawCommand: String,
         timeoutSec: Int?,
+        mayGoOn: Boolean = false,
     ): Run {
+        if (mayGoOn) long.control(rawCommand.trim(), timeoutSec) { run(it, timeoutSec, mayGoOn = true) }?.let { return it }
         val asked = BuildCommands.withoutNoDaemon(BuildCommands.withoutSudo(rawCommand.trim()))
         val command = if (rerunsSingleTasks) BuildCommands.withNarrowRerun(asked) else asked
         if (command.isEmpty()) return Run(2, "ERROR: command must not be empty.")
@@ -46,6 +53,7 @@ internal class CoreShell(
         }
 
         val kind = BuildCommands.kindOfLine(command)
+        if (kind == null && mayGoOn) return long.run(command, (timeoutSec ?: LONG_TIMEOUT_SEC).coerceIn(5, MAX_LONG_TIMEOUT_SEC))
         val limit = (timeoutSec ?: if (kind != null) CHECK_TIMEOUT_SEC else DEFAULT_TIMEOUT_SEC).coerceIn(5, MAX_TIMEOUT_SEC)
         if (kind == null) return runPlain(command, limit)
         val run = runCheck(command, limit, kind)
@@ -214,6 +222,10 @@ internal class CoreShell(
          */
         const val DEFAULT_TIMEOUT_SEC = 120
         const val CHECK_TIMEOUT_SEC = 600
+
+        /** Nobody waits for them, so they may take their time. */
+        const val LONG_TIMEOUT_SEC = 900
+        const val MAX_LONG_TIMEOUT_SEC = 1_800
         const val MAX_TIMEOUT_SEC = 900
         private const val TIMED_OUT = 124
         private const val NOT_EXECUTABLE = 126

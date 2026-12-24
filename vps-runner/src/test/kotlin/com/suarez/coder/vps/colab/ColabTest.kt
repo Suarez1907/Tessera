@@ -161,6 +161,40 @@ class ColabTest {
     }
 
     @Test
+    fun aConnectionThatFailsIsTriedAgainAndStartsNothingTwice() {
+        fake.signedIn()
+        val tool = toolOf(colab())
+        write("a.txt", "a")
+        val execs = { fake.calls.count { it.startsWith("exec ") } }
+        // The command ran, but nobody heard of it.
+        fake.set("lostAnswers" to 1)
+        val once = tool.call("command" to "echo ran >> log; cat log a.txt", "send" to "a.txt").text
+        assertTrue(once, once.startsWith("exit=0 after 0 s on cpu ") && once.endsWith("\nran\na"))
+        assertEquals(2, execs())
+        // The last try is the patient one.
+        fake.set("connectSec" to 60)
+        assertTrue(tool.call("command" to "cat log").text.endsWith("\nran"))
+        assertEquals(5, execs())
+    }
+
+    @Test
+    fun aMachineThatStaysSilentIsNoReasonToBeginAnew() {
+        fake.signedIn()
+        val tool = toolOf(colab())
+        fake.set("lostAnswers" to 3)
+        val silent = tool.call("command" to "echo ran >> log; cat log").text
+        assertEquals("The connection to the machine fails right now (RuntimeError: Connection was lost.). What runs there goes on. Call run_on_colab without a command to wait for it.", silent)
+        val found = tool.call().text
+        assertTrue(found, found.startsWith("exit=0 after 0 s ") && found.endsWith("\nran"))
+
+        fake.set("connectSec" to 600)
+        assertTrue(tool.call("command" to "echo again").text.startsWith("The connection to the machine fails right now "))
+        fake.set("connectSec" to 0)
+        assertEquals("ERROR: the command never got to the machine. Run it again.", tool.call().text)
+        assertTrue(tool.call("command" to "echo again").text.endsWith("\nagain"))
+    }
+
+    @Test
     fun aLongLogIsKeptWhole() {
         fake.signedIn()
         val text = toolOf(colab()).call("command" to "printf 'a\\rb\\rc\\n'; seq 1 20000").text

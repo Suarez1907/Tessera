@@ -201,6 +201,15 @@ class VpsLocalTools(
             timeoutSec: Int,
             environment: Map<String, String>,
         ): CommandResult = run(command, workdir, timeoutSec)
+
+        /** [onOutput] gets the output as it comes, from another thread. */
+        fun run(
+            command: String,
+            workdir: File,
+            timeoutSec: Int,
+            environment: Map<String, String>,
+            onOutput: ((String) -> Unit)?,
+        ): CommandResult = run(command, workdir, timeoutSec, environment)
     }
 
     /** Godot repositories: runs the repo's headless CI checks; `run_gradle` uses it when there is no Gradle wrapper. */
@@ -1391,12 +1400,14 @@ class VpsLocalTools(
     internal fun runRawShell(
         command: String,
         timeoutSec: Int = 300,
+        /** Gets the output as it comes, before anything in it is hidden. */
+        onOutput: ((String) -> Unit)? = null,
     ): CommandResult {
-        val timeout = timeoutSec.coerceIn(5, 900)
+        val timeout = timeoutSec.coerceIn(5, 1_800)
         // Two Gradle builds at once would compile everything twice.
         if (GRADLE_CALL.containsMatchIn(command)) gradlePrewarm?.awaitFinished()
         prepareFor(command)
-        val raw = shellRunner.run(command, root, timeout, commandEnvironment())
+        val raw = shellRunner.run(command, root, timeout, commandEnvironment(), onOutput)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         return CommandResult(raw.exitCode, redacted + networkNote(raw.output))
     }
@@ -5299,6 +5310,7 @@ class VpsLocalTools(
             timeoutLabel: String,
             maxOutputChars: Int,
             keepTail: Boolean = false,
+            onOutput: ((String) -> Unit)? = null,
         ): CommandResult {
             val pb =
                 ProcessBuilder(args)
@@ -5325,6 +5337,7 @@ class VpsLocalTools(
                                 val n = r.read(tmp)
                                 if (n < 0) break
                                 synchronized(buf) { buf.append(tmp, n) }
+                                onOutput?.invoke(String(tmp, 0, n))
                             }
                         }
                     }
@@ -5405,6 +5418,14 @@ class VpsLocalTools(
                     workdir: File,
                     timeoutSec: Int,
                     environment: Map<String, String>,
+                ): CommandResult = run(command, workdir, timeoutSec, environment, null)
+
+                override fun run(
+                    command: String,
+                    workdir: File,
+                    timeoutSec: Int,
+                    environment: Map<String, String>,
+                    onOutput: ((String) -> Unit)?,
                 ): CommandResult {
                     val timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L
                     val sandboxedCommand =
@@ -5429,6 +5450,7 @@ class VpsLocalTools(
                         timeoutLabel = "${timeoutSec}s",
                         maxOutputChars = OUTPUT_CAP * 4,
                         keepTail = true,
+                        onOutput = onOutput,
                     )
                 }
             }

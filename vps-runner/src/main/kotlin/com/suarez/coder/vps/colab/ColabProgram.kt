@@ -63,13 +63,16 @@ internal class ColabProgram(
 
     /**
      * Runs `colab` with [args]. Ends it when the thread is interrupted or when [timeoutSec] are over. With [last] it is
-     * over when that text was printed twice: closing its connection sometimes takes the program ten seconds more.
+     * over when that text was printed twice: closing its connection sometimes takes the program ten seconds more. It is
+     * over too when the program has failed, because an open connection then keeps it from ending at all.
+     * [connectSec] is how long it waits for a connection to a machine.
      */
     fun run(
         vararg args: String,
         timeoutSec: Long = DEFAULT_SEC,
         last: String? = null,
-    ): Answer = execute(call() + args, timeoutSec, last)
+        connectSec: Int = CONNECT_SEC,
+    ): Answer = execute(call() + args, timeoutSec, last, mapOf("REQUEST_TIMEOUT" to connectSec.toString()))
 
     /** Starts `colab` with [args] for someone who talks to it. */
     fun start(vararg args: String): Process {
@@ -130,28 +133,37 @@ internal class ColabProgram(
         command: List<String>,
         timeoutSec: Long,
         last: String? = null,
+        more: Map<String, String> = emptyMap(),
     ): Answer {
         prepareHome()
         val out = File.createTempFile("colab", ".out", transferDir())
         val err = File.createTempFile("colab", ".err", transferDir())
         try {
-            val process = builder(command).redirectOutput(out).redirectError(err).start()
+            val process = builder(command).apply { environment() += more }.redirectOutput(out).redirectError(err).start()
             process.outputStream.close()
             var isAnswered = false
+            var hasFailed = false
             val isOver =
                 try {
                     val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec)
-                    while (last != null && !isAnswered && process.isAlive && System.nanoTime() < until) {
+                    while (last != null && !isAnswered && !hasFailed && process.isAlive && System.nanoTime() < until) {
                         process.waitFor(LOOK_MS, TimeUnit.MILLISECONDS)
+                        hasFailed = STACK_TRACE in err.readText()
                         isAnswered = out.readText().split(last).size > 2
                     }
-                    if (isAnswered) process.waitFor(CLOSING_MS, TimeUnit.MILLISECONDS) else process.waitFor(until - System.nanoTime(), TimeUnit.NANOSECONDS)
+                    if (isAnswered || hasFailed) process.waitFor(CLOSING_MS, TimeUnit.MILLISECONDS) else process.waitFor(until - System.nanoTime(), TimeUnit.NANOSECONDS)
                 } catch (e: InterruptedException) {
                     end(process)
                     throw e
                 }
             if (!isOver) end(process)
-            val exitCode = if (isOver) process.exitValue() else if (isAnswered) 0 else TIMED_OUT
+            val exitCode =
+                when {
+                    isOver -> process.exitValue()
+                    isAnswered -> 0
+                    hasFailed -> 1
+                    else -> TIMED_OUT
+                }
             return Answer(exitCode, out.readText(), err.readText() + if (exitCode == TIMED_OUT) "\n$MARK No answer within $timeoutSec s." else "")
         } finally {
             out.delete()
@@ -163,9 +175,11 @@ internal class ColabProgram(
         private val PACKAGES = listOf("google-colab-cli==0.8.1", "keyrings.alt==5.0.2")
         private val PASSED_ON = listOf("PATH", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
         private const val MARK = "[colab]"
+        private const val STACK_TRACE = "Traceback (most recent call last):"
         private const val SIGN_IN_WORDS = "To authorize colab-cli"
         private const val MAX_PROBLEM_CHARS = 500
         private const val DEFAULT_SEC = 120L
+        private const val CONNECT_SEC = 10
         private const val INSTALL_SEC = 300L
         private const val LOOK_MS = 100L
 

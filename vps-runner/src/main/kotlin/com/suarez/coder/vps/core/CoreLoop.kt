@@ -32,7 +32,14 @@ internal class CoreLoop(
     /** True when the job is one message of a running chat, which may need an answer instead of work. */
     private val talk: Boolean = false,
 ) {
-    suspend fun run(session: CoreSession): CoreOutcome {
+    suspend fun run(session: CoreSession): CoreOutcome =
+        try {
+            work(session)
+        } finally {
+            toolbox.endCommands()
+        }
+
+    private suspend fun work(session: CoreSession): CoreOutcome {
         toolbox.sync(session)
         session.passes++
         session.finishRejections = 0
@@ -140,6 +147,7 @@ internal class CoreLoop(
         text: String,
     ): CoreOutcome {
         session.lastSummary = text
+        toolbox.endCommands()
         return outcome(session, CoreStop.ANSWERED)
     }
 
@@ -238,7 +246,7 @@ internal class CoreLoop(
         }
         session.turnResults = seen
         if (!accepted) {
-            val notes = layers.map { layer -> guarded(session, layer, "") { layer.afterTurn(session) } }.filter { it.isNotBlank() }
+            val notes = toolbox.commandNews(session) + layers.map { layer -> guarded(session, layer, "") { layer.afterTurn(session) } }.filter { it.isNotBlank() }
             if (notes.isNotEmpty()) {
                 val last = results.last()
                 last.put("content", last.optString("content") + notes.joinToString("") { "\n\n[harness] $it" })
@@ -273,23 +281,34 @@ internal class CoreLoop(
         summary: String,
     ): String? {
         if (session.finishRejections >= MAX_FINISH_REJECTIONS || host.isTakenBack()) return null
+        val running = toolbox.openCommands()
+        if (running.isNotEmpty()) return rejected(session, "commands", running)
+        if (toolbox.endCommands()) toolbox.sync(session)
         for (layer in layers) {
             val gaps = guarded(session, layer, emptyList()) { layer.onFinish(session, summary) }
             if (gaps.isEmpty()) continue
-            session.finishRejections++
-            host.emit(
-                "contract_check",
-                JSONObject()
-                    .put("turn", session.turns)
-                    .put("layer", layer.id)
-                    .put("nudge", session.finishRejections)
-                    .put("maxNudges", MAX_FINISH_REJECTIONS)
-                    .put("gapCount", gaps.size)
-                    .put("message", gaps.joinToString(" · ").take(300)),
-            )
-            return gaps.joinToString("\n", prefix = "FINISH REJECTED. Do this first, then call finish again:\n") { "- $it" }
+            return rejected(session, layer.id, gaps)
         }
         return null
+    }
+
+    private fun rejected(
+        session: CoreSession,
+        by: String,
+        gaps: List<String>,
+    ): String {
+        session.finishRejections++
+        host.emit(
+            "contract_check",
+            JSONObject()
+                .put("turn", session.turns)
+                .put("layer", by)
+                .put("nudge", session.finishRejections)
+                .put("maxNudges", MAX_FINISH_REJECTIONS)
+                .put("gapCount", gaps.size)
+                .put("message", gaps.joinToString(" · ").take(300)),
+        )
+        return gaps.joinToString("\n", prefix = "FINISH REJECTED. Do this first, then call finish again:\n") { "- $it" }
     }
 
     private fun limitReached(session: CoreSession): CoreStop? =
@@ -311,6 +330,7 @@ internal class CoreLoop(
                     "${usd(spent(session))} / ${if (limits.maxBudgetUsd > 0.0) usd(limits.maxBudgetUsd) else "sınırsız"} USD)",
             ),
         )
+        if (toolbox.endCommands()) toolbox.sync(session)
         layers.forEach { layer -> guarded(session, layer, Unit) { layer.onForcedStop(session, stop) } }
         return outcome(session, stop)
     }

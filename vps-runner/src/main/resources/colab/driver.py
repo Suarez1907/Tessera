@@ -1,5 +1,6 @@
 # Runs on the machine, in the notebook kernel. ASK is set in front of this text. What a command does is kept in files, so
-# it goes on when the connection or the kernel is lost, and the next call finds it again.
+# it goes on when the connection or the kernel is lost, and the next call finds it again. The same call may come twice,
+# when its answer got lost. The second one starts nothing.
 import base64, glob, json, os, shutil, signal, subprocess, tarfile, time
 
 
@@ -20,7 +21,7 @@ def _tessera(ask):
         except OSError:
             return ""
 
-    if ask.get("unpack"):
+    if ask.get("unpack") and os.path.exists(ask["unpack"]):
         with tarfile.open(ask["unpack"]) as tar:
             tar.extractall(work, filter="data")
         os.remove(ask["unpack"])
@@ -30,7 +31,7 @@ def _tessera(ask):
             os.remove(target)
 
     number = ask["run"]
-    if ask.get("command"):
+    if ask.get("command") and not os.path.exists(of(number, "sh")):
         with open(of(number, "sh"), "w") as f:
             f.write(ask["command"] + "\n")
         env = dict(os.environ, PYTHONUNBUFFERED="1", DEBIAN_FRONTEND="noninteractive", TERM="dumb")
@@ -49,7 +50,8 @@ def _tessera(ask):
         except (OSError, ValueError):
             pass
 
-    until = time.monotonic() + ask.get("wait", 0)
+    known = os.path.exists(of(number, "sh"))
+    until = time.monotonic() + (ask.get("wait", 0) if known else 0)
     pause = 0.05
     while not os.path.exists(of(number, "exit")) and time.monotonic() < until:
         time.sleep(pause)
@@ -65,7 +67,9 @@ def _tessera(ask):
             f.seek(max(len(head), size - ask["tail"]))
             tail = f.read()
     answer = {
+        "unknown": not known,
         "done": done,
+        "took": (os.path.getmtime(of(number, "exit")) if done else time.time()) - os.path.getmtime(of(number, "sh")) if known else 0,
         "exit": int(text(of(number, "exit")).strip() or 1) if done else None,
         "size": size,
         "head": base64.b64encode(head).decode(),
