@@ -227,7 +227,8 @@ class PageViewTest {
                 done, still = Response("https://a.example/list", lambda: b'{"page": 1}'), Response("https://a.example/live", never)
                 calls = []
                 look.keep([still, done], {done.request}, calls, "out")
-                print([(c["url"][-4:], c.get("shape"), c.get("open")) for c in calls])
+                # The end below is sudden, so what is still in the buffer would be lost.
+                print([(c["url"][-4:], c.get("shape"), c.get("open")) for c in calls], flush=True)
                 look.end_when_late({"title": "Half"}, "late.json", 0.2)
                 never()
                 """,
