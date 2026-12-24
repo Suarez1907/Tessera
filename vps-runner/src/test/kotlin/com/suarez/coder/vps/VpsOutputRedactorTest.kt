@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,6 +48,17 @@ class VpsOutputRedactorTest {
         )) {
             assertEquals(text, VpsOutputRedactor.text(text))
         }
+    }
+
+    @Test
+    fun onlyTheEventItselfNamesThePathsItMayShow() {
+        val said = "/opt/app/chats/, /opt/app/chats. ve /opt/app/chats2"
+        assertEquals("/opt/app/chats/, /opt/app/chats. ve [path]", VpsOutputRedactor.text(said, shown = setOf("/opt/app/chats")))
+        val named = JSONArray().put("/opt/app/chats")
+        val event = JSONObject().put("answer", said).put(VpsOutputRedactor.PROJECT_PATHS, named)
+        assertEquals("/opt/app/chats/, /opt/app/chats. ve [path]", VpsOutputRedactor.json(event, emptyList()).getString("answer"))
+        val inside = JSONObject().put("args", event)
+        assertEquals("[path]/, [path] ve [path]", VpsOutputRedactor.json(inside, emptyList()).getJSONObject("args").getString("answer"))
     }
 
     @Test

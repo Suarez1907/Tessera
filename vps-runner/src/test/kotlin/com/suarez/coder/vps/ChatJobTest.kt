@@ -69,6 +69,21 @@ class ChatJobTest : ChatJobTestBase() {
     }
 
     @Test
+    fun anAnswerNamesThePathsThatStandInTheCode() {
+        val copy = File(workspaces, "copy")
+        git(workspaces, "clone", "-q", origin.path, copy.path)
+        File(copy, "src/main/kotlin/demo/Store.kt").writeText("package demo\n\nval chats = java.io.File(\"/opt/demo/data\", \"chat-sessions\")\n")
+        git(copy, "add", "-A")
+        git(copy, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "store")
+        git(copy, "push", "-q", "origin", "HEAD:main")
+        reply(text = "Sohbetler `/opt/demo/data/chat-sessions/` içinde. Ben ${workspaces.path}/x içinde çalışıyorum.")
+
+        val job = say("Sohbetler hangi klasörde?")
+
+        assertEquals("Sohbetler `/opt/demo/data/chat-sessions/` içinde. Ben [path] içinde çalışıyorum.", job.end().getString("answer"))
+    }
+
+    @Test
     fun aQuestionThatUsesUpItsBudgetIsStillAnsweredAndNothingIsBuilt() {
         budget = 0.000_001
         reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"), text = "Bakıyorum.")

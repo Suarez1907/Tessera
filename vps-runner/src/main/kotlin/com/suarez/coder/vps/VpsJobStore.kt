@@ -69,6 +69,8 @@ class VpsJobStore(
         val errorsCount: Int = 0,
         val lastError: String = "",
         val toolLatency: String = "",
+        /** See [VpsOutputRedactor.PROJECT_PATHS]. */
+        val projectPaths: List<String> = emptyList(),
     ) {
         /** KV-cache isabet yüzdesi: açıkça verildiyse o, yoksa cached/input'tan hesaplanır. */
         val effectiveCacheHitPct: Int
@@ -124,6 +126,7 @@ class VpsJobStore(
                 .put("errorsCount", errorsCount)
                 .put("toolLatency", toolLatencyJson())
                 .put("lastError", lastError)
+                .apply { if (projectPaths.isNotEmpty()) put(VpsOutputRedactor.PROJECT_PATHS, JSONArray(projectPaths)) }
 
         companion object {
             /** Tolerant parse: eksik/bozuk alan → default; `jobId` boşsa null. */
@@ -168,6 +171,7 @@ class VpsJobStore(
                     errorsCount = o.optInt("errorsCount", 0),
                     lastError = o.optString("lastError"),
                     toolLatency = o.optJSONObject("toolLatency")?.toString().orEmpty(),
+                    projectPaths = VpsOutputRedactor.pathsOf(o).toList(),
                 )
             }
         }

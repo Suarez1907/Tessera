@@ -1322,6 +1322,7 @@ class VpsWheelJobRunner(
                     githubToken = spec.githubToken,
                     targetBranch = spec.newBranch,
                 )
+                ctx.showPathsOf(ProjectPaths(workdir, gitOf(tools)))
                 baseCommitSha =
                     tools.runCommand(listOf("git", "rev-parse", "--verify", "refs/heads/${spec.baseBranch}^{commit}"))
                         .takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
