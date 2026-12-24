@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import sys
+import threading
 from urllib.parse import urlparse
 
 MAX_TEXT = 40_000
@@ -20,8 +21,12 @@ MAX_SHAPE = 420
 MAX_PATHS = 4_000
 STEP_MS = 10_000
 
+# Seconds for a look, and for each step in it. A page that takes longer than that keeps the browser waiting for ever.
+LIMIT = 75
+STEP_LIMIT = 17
 
-def main(job):
+
+def main(job, report):
     from playwright.sync_api import sync_playwright
 
     known = {}
@@ -42,7 +47,7 @@ def main(job):
             known[host] = is_public(host)
         return known[host]
 
-    report = {"consoleErrors": [], "pageErrors": [], "httpFailures": [], "blocked": [], "calls": [], "done": [], "stepError": ""}
+    report.update({"url": target, "consoleErrors": [], "pageErrors": [], "httpFailures": [], "blocked": [], "calls": [], "done": [], "stepError": ""})
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, executable_path=os.environ.get("TESSERA_CHROMIUM") or None)
         try:
@@ -52,6 +57,7 @@ def main(job):
             page.on("console", lambda m: report["consoleErrors"].append(m.text[:300]) if m.type == "error" else None)
             page.on("pageerror", lambda e: report["pageErrors"].append(str(e)[:300]))
             answers = []
+            complete = set()
 
             def on_response(response):
                 if response.status >= 400:
@@ -68,6 +74,7 @@ def main(job):
                     route.abort()
 
             page.on("response", on_response)
+            page.on("requestfinished", complete.add)
             page.route("**/*", on_route)
             page.goto(target, wait_until="load" if target_is_here else "domcontentloaded", timeout=30_000)
             settle(page, job["wait_ms"], target_is_here)
@@ -84,12 +91,11 @@ def main(job):
             report["text"] = page.evaluate("() => document.body ? document.body.innerText : ''")[:MAX_TEXT]
             report.update(page.evaluate(OVERFLOW))
             page.screenshot(path=job["shot"], full_page=False)
-            keep(answers, report["calls"], job["bodies"])
+            keep(answers, complete, report["calls"], job["bodies"])
             if not target_is_here:
                 report["inside"] = inside(page, job["bodies"])
         finally:
             browser.close()
-    return report
 
 
 OVERFLOW = """() => {
@@ -171,13 +177,18 @@ def do(page, step):
         raise ValueError("unknown step; use click, type, select, hover, press, scroll, wait or back")
 
 
-def keep(answers, calls, folder):
+def keep(answers, complete, calls, folder):
     # Pages also report to counters and advertisers. What carries data comes first, so it is not lost among them.
     for response in sorted(answers, key=lambda a: "json" not in a.headers.get("content-type", ""))[:MAX_CALLS]:
         request = response.request
         call = {"method": request.method, "url": response.url[:600], "status": response.status, "type": response.headers.get("content-type", "").split(";")[0]}
         if request.post_data:
             call["sent"] = request.post_data[:600]
+        if request not in complete:
+            # A stream that the page keeps open. Its body would be waited for until the page closes it.
+            call["open"] = True
+            calls.append(call)
+            continue
         try:
             body = response.body()
             call["bytes"] = len(body)
@@ -274,14 +285,39 @@ def is_plain(value):
     return not isinstance(value, (dict, list))
 
 
+def write(report, path):
+    text = json.dumps(report)
+    with open(path + ".part", "w") as f:
+        f.write(text)
+    os.replace(path + ".part", path)
+
+
+def end_when_late(report, path, seconds):
+    """What was seen until then is still worth having. The browser ends with this process."""
+
+    def late():
+        report["late"] = seconds
+        try:
+            write(report, path)
+        finally:
+            os._exit(0)
+
+    timer = threading.Timer(seconds, late)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 if __name__ == "__main__":
     with open(sys.argv[1]) as f:
         asked = json.load(f)
+    found = {}
+    timer = end_when_late(found, asked["report"], asked.get("limit", LIMIT + STEP_LIMIT * len(asked["steps"])))
     try:
-        found = main(asked)
+        main(asked, found)
     except ImportError as e:
         found = {"error": "PLAYWRIGHT_ABSENT: " + str(e)[:200]}
     except Exception as e:
         found = {"error": str(e).split("\nCall log")[0][:600]}
-    with open(asked["report"], "w") as f:
-        json.dump(found, f)
+    timer.cancel()
+    write(found, asked["report"])

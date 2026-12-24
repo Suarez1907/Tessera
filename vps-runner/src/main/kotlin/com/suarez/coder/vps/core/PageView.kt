@@ -154,6 +154,8 @@ internal class PageView(
             val failed = found.optString("stepError")
             if (done.isNotEmpty()) append("\nDone: ${done.joinToString("; ")}")
             if (failed.isNotEmpty()) append("\nThis step did not work, so nothing after it was done: $failed")
+            val late = found.optInt("late")
+            if (late > 0) append("\nThe page still kept the browser waiting after $late s, so this is only what was there until then.")
             val errors = found.optJSONArray("consoleErrors").texts() + found.optJSONArray("pageErrors").texts()
             val failures = found.optJSONArray("httpFailures").objects().map { "${it.optInt("status")} ${it.optString("url")}" }
             val wide = if (found.optBoolean("overflowX")) found.optJSONArray("offenders").texts() else emptyList()
@@ -161,7 +163,7 @@ internal class PageView(
             list("Failed requests:", failures.distinct())
             list("Sticks out at the side:", wide)
             list("Not loaded, because it is not public or this job has no internet:", found.optJSONArray("blocked").texts().distinct())
-            if (failed.isEmpty() && errors.isEmpty() && failures.isEmpty() && wide.isEmpty()) append("\nNothing went wrong.")
+            if (late == 0 && failed.isEmpty() && errors.isEmpty() && failures.isEmpty() && wide.isEmpty()) append("\nNothing went wrong.")
             append(dataIn(found, bodies))
             val (data, others) = callsOf(found)
             if (others.isNotEmpty()) append("\n${others.size} more requests brought no data${if (data.isEmpty()) ": " + others.take(MAX_EMPTY).joinToString("; ") { "${it.optString("method")} ${it.optString("url").take(MAX_EMPTY_CHARS)} ${it.optInt("status")}" } else ""}.")
@@ -176,7 +178,7 @@ internal class PageView(
 
     /** The requests of a page that brought data, and the others. */
     private fun callsOf(found: JSONObject): Pair<List<JSONObject>, List<JSONObject>> =
-        found.optJSONArray("calls").objects().partition { it.has("shape") || (it.optInt("bytes") >= MIN_DATA_BYTES && !PARTS.containsMatchIn(it.optString("type"))) }
+        found.optJSONArray("calls").objects().partition { it.has("shape") || it.optString("type") == EVENTS || (it.optInt("bytes") >= MIN_DATA_BYTES && !PARTS.containsMatchIn(it.optString("type"))) }
 
     private fun dataIn(
         found: JSONObject,
@@ -187,7 +189,7 @@ internal class PageView(
                 "Data that the page loaded; the answers are in $bodies/:",
                 callsOf(found).first.map { call ->
                     val sent = call.optString("sent").let { if (it.isEmpty()) "" else " · sent $it" }
-                    "${call.optString("method")} ${call.optString("url")} ${call.optInt("status")} ${call.optString("type")} ${call.optInt("bytes")} bytes${contentOf(call)}$sent"
+                    "${call.optString("method")} ${call.optString("url")} ${call.optInt("status")} ${call.optString("type")} ${if (call.optBoolean("open")) "a stream that stays open" else "${call.optInt("bytes")} bytes${contentOf(call)}"}$sent"
                 },
             )
             list("Data that came inside the page itself, also in $bodies/:", found.optJSONArray("inside").objects().map { "${it.optString("name")} ${it.optInt("bytes")} bytes${contentOf(it)}" })
@@ -247,6 +249,9 @@ internal class PageView(
 
         /** For what a page still does after it has loaded. */
         const val WAIT_MS = 1_200
+
+        /** The type of a stream that a server writes news into. */
+        private const val EVENTS = "text/event-stream"
         val SCRIPT: String by lazy { PageView::class.java.getResource("/browser/look.py")!!.readText() }
     }
 }
