@@ -178,7 +178,7 @@ internal class PageView(
 
     /** The requests of a page that brought data, and the others. */
     private fun callsOf(found: JSONObject): Pair<List<JSONObject>, List<JSONObject>> =
-        found.optJSONArray("calls").objects().partition { it.has("shape") || it.optString("type") == EVENTS || (it.optInt("bytes") >= MIN_DATA_BYTES && !PARTS.containsMatchIn(it.optString("type"))) }
+        found.optJSONArray("calls").objects().partition { it.has("shape") || (it.optBoolean("open") && it.optString("type") in LIVE) || (it.optInt("bytes") >= MIN_DATA_BYTES && !PARTS.containsMatchIn(it.optString("type"))) }
 
     private fun dataIn(
         found: JSONObject,
@@ -189,7 +189,7 @@ internal class PageView(
                 "Data that the page loaded; the answers are in $bodies/:",
                 callsOf(found).first.map { call ->
                     val sent = call.optString("sent").let { if (it.isEmpty()) "" else " · sent $it" }
-                    "${call.optString("method")} ${call.optString("url")} ${call.optInt("status")} ${call.optString("type")} ${if (call.optBoolean("open")) "a stream that stays open" else "${call.optInt("bytes")} bytes${contentOf(call)}"}$sent"
+                    "${call.optString("method")} ${call.optString("url")} ${call.optInt("status")} ${call.optString("type")} ${if (call.optBoolean("open")) "still open when the look ended" else "${call.optInt("bytes")} bytes${contentOf(call)}"}$sent"
                 },
             )
             list("Data that came inside the page itself, also in $bodies/:", found.optJSONArray("inside").objects().map { "${it.optString("name")} ${it.optInt("bytes")} bytes${contentOf(it)}" })
@@ -250,8 +250,8 @@ internal class PageView(
         /** For what a page still does after it has loaded. */
         const val WAIT_MS = 1_200
 
-        /** The type of a stream that a server writes news into. */
-        private const val EVENTS = "text/event-stream"
+        /** What a request that stays open may bring data as. */
+        private val LIVE = setOf("text/event-stream", "application/json")
         val SCRIPT: String by lazy { PageView::class.java.getResource("/browser/look.py")!!.readText() }
     }
 }

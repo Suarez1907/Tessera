@@ -74,7 +74,8 @@ def main(job, report):
                     route.abort()
 
             page.on("response", on_response)
-            page.on("requestfinished", complete.add)
+            # Older versions of Playwright take only a function written in Python here, not `complete.add`.
+            page.on("requestfinished", lambda r: complete.add(r))
             page.route("**/*", on_route)
             page.goto(target, wait_until="load" if target_is_here else "domcontentloaded", timeout=30_000)
             settle(page, job["wait_ms"], target_is_here)
@@ -185,7 +186,7 @@ def keep(answers, complete, calls, folder):
         if request.post_data:
             call["sent"] = request.post_data[:600]
         if request not in complete:
-            # A stream that the page keeps open. Its body would be waited for until the page closes it.
+            # The page keeps it open. Asking for its body would wait until the page closes it.
             call["open"] = True
             calls.append(call)
             continue

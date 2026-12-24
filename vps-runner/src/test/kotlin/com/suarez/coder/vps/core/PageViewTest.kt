@@ -237,7 +237,7 @@ class PageViewTest {
 
         found = """{"title":"Live","late":75,"calls":[{"method":"GET","url":"https://a.example/news","status":200,"type":"text/event-stream","open":true}]}"""
         val report = PageView(root, tools(), outside = true).open("https://a.example/", 390).report
-        assertTrue(report, "kept the browser waiting after 75 s" in report && "GET https://a.example/news 200 text/event-stream a stream that stays open" in report && "Nothing went wrong" !in report)
+        assertTrue(report, "kept the browser waiting after 75 s" in report && "GET https://a.example/news 200 text/event-stream still open when the look ended" in report && "Nothing went wrong" !in report)
     }
 
     @Test(timeout = 90_000)
