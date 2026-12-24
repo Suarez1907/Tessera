@@ -111,7 +111,11 @@ class LoopLayerTest {
             val inChat = LoopLayer(host, talk = true)
             session.turnResults = listOf(CoreToolResult(CoreToolCall("c", "read_file", JSONObject()), CoreLoop.SAME_AGAIN))
             val note = (1..4).map { inChat.afterTurn(session) }.last()
-            assertTrue(note, "answer it now" in note)
+            assertTrue(note, "answer it now" in note && "another example" !in note)
+            assertEquals(1, session.standstills)
+            session.work.siteLooks = 1
+            val ofASite = LoopLayer(host, talk = true).let { layer -> (1..4).map { layer.afterTurn(session) }.last() }
+            assertTrue(ofASite, "open another example" in ofASite && "answer it now" in ofASite)
         }
 
     @Test

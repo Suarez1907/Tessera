@@ -10,7 +10,8 @@ import org.json.JSONObject
  * After a few idle turns in a row the model is told so. When it goes on all the same, or makes the same calls over and over, these turns are cut from the end of
  * the conversation and one message lists them instead. Small models copy what they see themselves doing, so a page of
  * near-equal calls invites the next one; the list stays, because a model that cannot see what it tried tries it again.
- * Only the end is cut, so the cached beginning keeps its bytes. Nothing is forbidden, and the job is not ended.
+ * Only the end is cut, so the cached beginning keeps its bytes. Nothing is forbidden. [CoreSession.standstills] counts
+ * these notes, and [CoreLoop] asks for the answer when a chat that changed nothing collects several.
  */
 internal class LoopLayer(
     private val host: CoreHost,
@@ -77,6 +78,7 @@ internal class LoopLayer(
             )
         if (idle.size != NOTE_AFTER) return ""
         session.advisedAtTurn = session.turns
+        session.standstills++
         return "Your last $NOTE_AFTER replies changed no file and showed almost nothing you had not already seen. ${nextStep(session)}"
     }
 
@@ -115,7 +117,9 @@ internal class LoopLayer(
                 "The edit does not apply because old_string is not in the file as you wrote it. Read the lines you want to change once more and copy two or three of them exactly."
             session.work.green -> "The change is tested. If nothing in the task is still open, call finish."
             session.work.editSeq > 0 -> "Go on with the change: make the next edit, or run the test that covers it."
-            talk -> "If the user asked a question, answer it now from what you have read. If they asked for a change, name the files and functions you will change, and make the first edit in your next reply."
+            talk ->
+                (if (session.work.siteLooks > 0) "What is empty in the example you opened stays empty however you read it: open another example, or say that it is not there. " else "") +
+                    "If the user asked a question, answer it now from what you have read. If they asked for a change, name the files and functions you will change, and make the first edit in your next reply."
             else -> "You know enough to start: name the files and functions you will change, and make the first edit in your next reply. An edit that turns out wrong is quickly put right."
         }
 
