@@ -228,6 +228,9 @@ internal class CoreSession private constructor(
     /** The turn in which a layer last told the model to change its ways, so that two layers do not do so at once. */
     var advisedAtTurn = 0
 
+    /** How often [LoopLayer] told the model that it learns nothing new. */
+    var standstills = 0
+
     /** How often [CoreLoop.run] started on this conversation: once for the work, once more each time a gate sent it back. */
     var passes = 0
 

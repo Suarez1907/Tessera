@@ -400,6 +400,40 @@ class CoreLoopTest {
         assertEquals(CoreStop.ANSWERED to "So far: it is in A.kt.", stepped.stop to stepped.summary)
     }
 
+    /** One job of a user looked for a field that was empty in its example for 120 replies and ended without a word. */
+    @Test
+    fun aChatThatGoesInCirclesEndsWithWhatItFound() {
+        class Standstill : CoreLayer {
+            override val id = "standstill"
+            override val cost = LayerCost.FREE
+
+            override suspend fun afterTurn(session: CoreSession): String {
+                session.standstills++
+                return ""
+            }
+        }
+        val look = reply(call("run_shell", "command" to "true"))
+
+        fun ask(
+            vararg replies: () -> CoreReply,
+            talk: Boolean = true,
+        ): Pair<ScriptedHost, CoreOutcome> = ScriptedHost(*replies).let { host -> host to runBlocking { loop(host, layers = listOf(Standstill()), talk = talk).run(CoreSession("sys", "where?")) } }
+        val (host, out) = ask(look, look, look, reply(text = "stats is null for this match."))
+        assertEquals(CoreStop.ANSWERED to "stats is null for this match.", out.stop to out.summary)
+        assertTrue(host.requests.last().last(), "learned nothing new, so this is your last reply" in host.requests.last().last())
+        assertTrue(host.events.any { it.first == "status" && "aynı yerde dönüyor" in it.second.getString("message") })
+
+        // A model that wants to look on may do so, and is asked again after as many notes.
+        val (stubborn, late) = ask(look, look, look, look, look, look, look, reply(text = "Not there."))
+        assertEquals(CoreStop.ANSWERED to "Not there.", late.stop to late.summary)
+        assertEquals(listOf(4, 8), stubborn.requests.mapIndexedNotNull { i, request -> (i + 1).takeIf { "learned nothing new" in request.last() } })
+
+        val finish = reply(call("finish", "summary" to "done"))
+        val edit = reply(call("write_file", "path" to "a.txt", "content" to "x\n"))
+        assertFalse("work that has changed something goes on", ask(edit, look, look, look, look, finish).first.requests.any { "learned nothing new" in it.last() })
+        assertFalse("a job that is no talk goes on", ask(look, look, look, look, finish, talk = false).first.requests.any { "learned nothing new" in it.last() })
+    }
+
     /** The same long result again costs its tokens in every later reply and shows a model that goes in circles its own circle. */
     @Test
     fun aResultThatStandsInTheConversationIsNotWrittenAgain() {

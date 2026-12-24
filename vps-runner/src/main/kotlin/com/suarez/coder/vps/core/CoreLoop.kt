@@ -44,6 +44,7 @@ internal class CoreLoop(
         session.passes++
         session.finishRejections = 0
         val editsBefore = session.work.editSeq
+        var standstillsBefore = session.standstills
         var emptyReplies = 0
         var textOnlyReplies = 0
         var announced: Announced? = null
@@ -52,10 +53,17 @@ internal class CoreLoop(
             host.userMessages().forEach {
                 session.hear(it)
                 announced = null
+                standstillsBefore = session.standstills
             }
+
+            fun changedNothing() = session.work.editSeq == editsBefore && toolbox.changedPaths().isEmpty()
             limitReached(session)?.let { limit ->
-                val asked = talk && session.work.editSeq == editsBefore && toolbox.changedPaths().isEmpty()
-                return (if (asked) lastWord(session) else null) ?: forcedStop(session, limit)
+                return (if (talk && changedNothing()) lastWord(session) else null) ?: forcedStop(session, limit)
+            }
+            if (talk && session.standstills - standstillsBefore >= MAX_STANDSTILLS && changedNothing()) {
+                host.emit("status", JSONObject().put("message", "Arama aynı yerde dönüyor (adım ${session.turns}); işçiden bulduklarını yazması istendi"))
+                lastWord(session, STANDSTILL_WORD)?.let { return it }
+                standstillsBefore = session.standstills
             }
             compactor.compactIfNeeded(session, host::emit)
             layers.forEach { layer -> guarded(session, layer, Unit) { layer.beforeCall(session) } }
@@ -509,6 +517,16 @@ internal class CoreLoop(
         const val LAST_WORD =
             "[harness] The budget of this message (its money or its number of steps) is used up, so this is your last reply and no tool runs any more. Answer the user now, in their language and as text: what you found, " +
                 "with files and lines, and what you could not look up. If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
+
+        /**
+         * After this many notes of [LoopLayer] a chat that changed nothing ends with what was found. In the recorded jobs, those that got to
+         * their end had one such note at most, and those that went in circles had five to eight and no end.
+         */
+        const val MAX_STANDSTILLS = 3
+        const val STANDSTILL_WORD =
+            "[harness] You have looked at the same things again and again and learned nothing new, so this is your last reply to this message and no tool runs any more. Answer the user now, in their language and as text: what you found, " +
+                "with files or addresses, what is not there, and what you would try next, such as another example when a field was empty in the one you opened. " +
+                "If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
 
         const val PARTING_WORD =
             "[harness] The budget of this message (its money or its number of steps) is used up, so this is your last reply and no tool runs any more. Your change is not delivered yet. It is kept in this chat, and the user can write again to go on " +

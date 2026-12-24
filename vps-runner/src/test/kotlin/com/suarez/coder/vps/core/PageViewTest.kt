@@ -196,25 +196,102 @@ class PageViewTest {
         assertEquals("image/png", PictureFile.typeOf(view.shot!!))
     }
 
+    private fun python(
+        code: String,
+        python: String = "python3",
+    ): String {
+        File(root, "look.py").writeText(PageView::class.java.getResource("/browser/look.py")!!.readText())
+        File(root, "try.py").writeText(code.trimIndent())
+        return ProcessBuilder(python, "try.py").directory(root).redirectErrorStream(true).start().inputStream.bufferedReader().readText()
+    }
+
+    /** The start page of a real site kept a request open, and the look waited for its end until the job was stopped. */
+    @Test(timeout = 60_000)
+    fun aRequestThatStaysOpenIsNotWaitedFor() {
+        val out =
+            python(
+                """
+                import look, time
+
+                class Request:
+                    method, post_data = "GET", None
+
+                class Response:
+                    status, headers = 200, {"content-type": "application/json"}
+                    def __init__(self, url, body):
+                        self.url, self.request, self.body = url, Request(), body
+
+                def never():
+                    time.sleep(100)
+
+                done, still = Response("https://a.example/list", lambda: b'{"page": 1}'), Response("https://a.example/live", never)
+                calls = []
+                look.keep([still, done], {done.request}, calls, "out")
+                # The end below is sudden, so what is still in the buffer would be lost.
+                print([(c["url"][-4:], c.get("shape"), c.get("open")) for c in calls], flush=True)
+                look.end_when_late({"title": "Half"}, "late.json", 0.2)
+                never()
+                """,
+            )
+        assertEquals("[('list', '{page}', None), ('live', None, True)]\n", out)
+        assertEquals("""{"late":0.2,"title":"Half"}""", JSONObject(File(root, "late.json").readText()).let { """{"late":${it["late"]},"title":"${it["title"]}"}""" })
+
+        found = """{"title":"Live","late":75,"calls":[{"method":"GET","url":"https://a.example/news","status":200,"type":"text/event-stream","open":true}]}"""
+        val report = PageView(root, tools(), outside = true).open("https://a.example/", 390).report
+        assertTrue(report, "kept the browser waiting after 75 s" in report && "GET https://a.example/news 200 text/event-stream still open when the look ended" in report && "Nothing went wrong" !in report)
+    }
+
+    @Test(timeout = 90_000)
+    fun aRealBrowserLeavesAPageThatNeverComesToRest() {
+        val python = System.getenv("TESSERA_TEST_PYTHON").orEmpty()
+        assumeTrue(python.isNotEmpty())
+        val out =
+            python(
+                """
+                import http.server, json, look, threading, time
+
+                class Site(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        kind = "application/json" if self.path != "/" else "text/html"
+                        self.send_response(200); self.send_header("content-type", kind); self.end_headers()
+                        if self.path == "/":
+                            self.wfile.write(b"<title>Live</title>news<script>fetch('/list');fetch('/live')</script>")
+                        elif self.path == "/list":
+                            self.wfile.write(b'{"page": 1}')
+                        else:
+                            self.wfile.write(b'{"part": 1'); self.wfile.flush(); time.sleep(60)
+                    def log_message(self, *args): pass
+
+                site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site); site.daemon_threads = True
+                threading.Thread(target=site.serve_forever, daemon=True).start()
+                # As if it stood on the internet: only there the script looks at what a page loads.
+                look.is_loopback, look.is_public = (lambda host: False), (lambda host: True)
+                report = {}
+                look.main({"target": "http://127.0.0.1:%d/" % site.server_port, "width": 390, "wait_ms": 200, "steps": [], "outside": True, "shot": "s.png", "bodies": "out"}, report)
+                print(report["title"], report["text"], [(c["url"].rsplit("/", 1)[1], c.get("shape"), c.get("open")) for c in report["calls"]])
+                """,
+                python,
+            )
+        assertEquals("Live news [('list', '{page}', None), ('live', None, True)]\n", out)
+    }
+
     /** What the script makes of data, without a browser. */
     @Test
     fun dataIsDescribedByItsFields() {
-        val script = File(root, "look.py").apply { writeText(PageView::class.java.getResource("/browser/look.py")!!.readText()) }
-        File(root, "try.py").writeText(
-            """
+        val out =
+            python(
+                """
             import json, look
             data = {"matches": [{"id": 7, "home": {"name": "A"}, "odds": [1.5, 2], "note": None}, {"id": 8, "note": "x", "home": {"name": "B"}, "live": True}], "byId": {str(n): {"t": n, "u": n} for n in range(5)}, "page": 1, "total": 2}
             print(look.outline(data))
             print(look.described(json.dumps(data).encode(), "out", "01.json")["paths"])
             print(look.described(b"<html>", "out", "02.json"), look.described(b"[1]", "out", "03.json"))
-            """.trimIndent(),
-        )
-        val out = ProcessBuilder("python3", "try.py").directory(root).redirectErrorStream(true).start().inputStream.bufferedReader().readText()
+            """,
+            )
         assertEquals("{matches: [2 × {id, home: {…}, odds: [2 × 1.5], note}], byId: {5 ids: {t, u}}, page, total}\n01.fields.txt\n{} {'shape': '[1 × 1]'}\n", out)
         assertEquals(
             listOf("matches[].id = 7", "matches[].home.name = \"A\"", "matches[].odds[] = 1.5", "matches[].note = \"x\"", "matches[].live = true", "byId.<id>.t = 0", "byId.<id>.u = 0", "page = 1", "total = 2"),
             File(root, "out/01.fields.txt").readLines(),
         )
-        assertTrue(script.isFile)
     }
 }
