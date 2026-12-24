@@ -27,7 +27,7 @@ data class WorkStep(
         get() =
             when (tool) {
                 "read_file" -> if (picture == null) Kind.READ else Kind.LOOK
-                "rg_search", "find_code" -> Kind.SEARCH
+                "rg_search" -> Kind.SEARCH
                 "edit_file", "write_file" -> Kind.EDIT
                 "run_shell", COLAB -> Kind.COMMAND
                 WEB_SEARCH, "web_fetch" -> Kind.WEB

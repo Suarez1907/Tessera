@@ -70,12 +70,11 @@ internal class PlaceSearch(
     fun describe(
         words: String,
         found: Found = find(words),
-        header: String = HEADER,
     ): String {
         if (found.files.isEmpty()) return ""
         val query = Bm25(words)
         return buildString {
-            append(header)
+            append(HEADER)
             for (path in found.files.take(FILES_SHOWN)) {
                 append("\n- ").append(path)
                 for (line in fittingLines(path, query)) append("\n  ").append(line)
@@ -207,13 +206,9 @@ internal class PlaceSearch(
 
     companion object {
         const val FILES_SHOWN = 6
-
-        /** The tool of the worker. */
-        const val NAME = "find_code"
-        const val FOUND = "The files that fit best, the likeliest first, with their closest declarations:"
         private const val HEADER =
             "[harness] The task names no place in the code, so its words were looked up in the files and in past changes. These files fit best. " +
-                "Start with the ones that look right and do not search for them again; when none does, search on your own."
+                "They show where to look and are no answer: read the code before you say or change anything about it. Start with the ones that look right and do not search for them again; when none does, search on your own."
         private const val MAX_FILES = 20_000
         private const val MAX_FILE_BYTES = 2_000_000L
         private const val MAX_COMMITS = 3_000

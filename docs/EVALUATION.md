@@ -33,6 +33,17 @@ Kural: yeni bir ölçüm gerekiyorsa önce bu tabloda bir satırın sorusuna uyu
 
 Satırlar Python denemesinden. Uygulamadaki Kotlin kodu, daha zayıf bir toplu çeviriyle 13 ve 24 buldu; aynı çeviriyle deneme 27 bulmuştu. Yöntem bu 42 istekle seçildiği için yeni isteklerde sonuç biraz daha düşük olabilir.
 
+**Ne kazandırıyor?** Aynı sunucu kodu ve Ergo ile "bu istek için hangi dosyalar değişmeli?" sorusu: 12 istek, üç tur, aynı anda aramalı ve aramasız (24 Aralık 2026). Yalnızca yer bulmayı ölçer; bitmiş kodla baştan sona işler ölçülmedi.
+
+| Tur | Arama | Süre | Maliyet | Doğru |
+|---|---|---|---|---|
+| Dizin hazırken (2. ve 3. tur, 24 çift) | açık | 36,7 sn | 0,065 $ | 23 |
+| | kapalı | 50,2 sn | 0,109 $ | 21 |
+| Dizin okunurken (1. tur, 11 çift) | açık | 41,8 sn | 0,080 $ | 10 |
+| | kapalı | 42,9 sn | 0,089 $ | 10 |
+
+Arama, 35 çiftin 27'sinde daha hızlı, 29'unda daha ucuzdu. Aynı aramayı işçinin çağırdığı bir araç olarak da denedik (3. tur: 46,8 sn, 0,094 $, 12 sorudan 10'u; o turda baştan arama 38,6 sn, 0,064 $, 12'si, aramasız 49,7 sn, 0,105 $, 10'u). Bu yüzden arama işin başında yapılıyor.
+
 **Eski sohbeti başka sözlerle bulma** (`ChatRecall`, telefon). Aramaları elle, isteğin kelimelerinden kaçınarak yazdık.
 
 | Yöntem | İlk 1 | İlk 5 |

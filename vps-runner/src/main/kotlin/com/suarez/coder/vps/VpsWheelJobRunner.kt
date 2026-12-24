@@ -921,19 +921,15 @@ class VpsWheelJobRunner(
             return RequestWords.read(resp.text)
         }
 
-        private fun placeSearch(): PlaceSearch {
-            val git = { args: List<String> -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }
-            val tree = TreeState(workdir, git = git)
-            return PlaceSearch(workdir, tree::files, git, meaning?.takeUnless { spec.evalOnly }?.of(workdir, tree::contents))
-        }
-
         /** Where in the code [task] belongs, when it does not say so itself; blank when nothing fits. */
         private suspend fun placesOfTheTask(): String {
             val words = requestWords?.await().orEmpty()
             requestWords = null
             if (words.isEmpty()) return ""
             val startedAt = watchdogClock()
-            val search = placeSearch()
+            val git = { args: List<String> -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }
+            val tree = TreeState(workdir, git = git)
+            val search = PlaceSearch(workdir, tree::files, git, meaning?.takeUnless { spec.evalOnly }?.of(workdir, tree::contents))
             val found = runCatching { search.find(words) }.getOrNull() ?: return ""
             val text = search.describe(words, found)
             if (text.isEmpty()) return ""
@@ -5674,7 +5670,6 @@ class VpsWheelJobRunner(
                     pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
                     abilities = offer,
                     colab = colabTool,
-                    places = if (coreSwitches(worker).isOn("find", LayerCost.FREE, defaultOn = false)) placeSearch() else null,
                     wishes = spec.instructions,
                 )
             return CoreHarness(workdir, tools, setup, host)
