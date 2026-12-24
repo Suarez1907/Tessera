@@ -27,6 +27,12 @@ object BedrockConverseClient {
     /** Models served through Converse, exact match on the trimmed, lowercased id. */
     val CONVERSE_MODELS: List<String> = listOf(ERGO_MODEL, ERGO_GLOBAL_MODEL, NOVA_2_LITE_MODEL)
 
+    /**
+     * Stands after the results of tools, where Ergo takes no cachePoint. It used to be a dot, which Ergo now and then took
+     * for a message of the user ("Nokta mesajınızı … bir işaret olarak alıyorum").
+     */
+    internal const val AFTER_RESULTS = "[harness] End of the tool results."
+
     /** Models that reject the `temperature` field. It is never sent to them. */
     private val NO_TEMPERATURE_MODELS: Set<String> = setOf(ERGO_MODEL, ERGO_GLOBAL_MODEL)
 
@@ -137,8 +143,8 @@ object BedrockConverseClient {
         }
         // Rolling KV-cache point (S1b): Ergo answers HTTP 400 to a cachePoint on an assistant message or right
         // after a toolResult block. To keep the prefix byte-identical across turns while sliding the cachePoint
-        // forward on every turn, every toolResult-ending user group gets a deterministic 1-token trailing text
-        // block (".") and the rolling cachePoint is placed at the end of the newest user group.
+        // forward on every turn, every toolResult-ending user group gets the same short trailing text
+        // block and the rolling cachePoint is placed at the end of the newest user group.
         val newestGroup = groups.indexOfLast { g -> g.origIndexes.any { it == newestIdx } }
         val rollingCacheGroup =
             when {
@@ -151,7 +157,7 @@ object BedrockConverseClient {
         groups.forEachIndexed { gi, g ->
             val content = JSONArray(g.blocks)
             if (g.role == "user" && g.blocks.lastOrNull()?.has("text") != true) {
-                content.put(JSONObject().put("text", "."))
+                content.put(JSONObject().put("text", AFTER_RESULTS))
             }
             if (gi == rollingCacheGroup) content.put(cachePoint())
             converseMessages.put(JSONObject().put("role", g.role).put("content", content))

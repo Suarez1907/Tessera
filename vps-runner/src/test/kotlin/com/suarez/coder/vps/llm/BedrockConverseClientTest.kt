@@ -105,14 +105,14 @@ class BedrockConverseClientTest {
             if (has) cachePoints++
         }
         // Ergo rejects a cachePoint right after toolResult; every toolResult user group gets a deterministic
-        // trailing "." text block and the rolling cachePoint sits at the end of the newest user group after text.
+        // trailing text block and the rolling cachePoint sits at the end of the newest user group after text.
         assertEquals(1, cachePoints)
         val newest = contentOf(body, 4)
-        assertEquals(".", newest.getJSONObject(newest.length() - 2).getString("text"))
+        assertEquals(BedrockConverseClient.AFTER_RESULTS, newest.getJSONObject(newest.length() - 2).getString("text"))
         assertEquals("default", newest.getJSONObject(newest.length() - 1).getJSONObject("cachePoint").getString("type"))
-        // Prior toolResult group also carries "." so prefix tokens remain byte-identical across turns.
+        // Prior toolResult group also carries it, so prefix tokens remain byte-identical across turns.
         val prevTool = contentOf(body, 2)
-        assertEquals(".", prevTool.getJSONObject(prevTool.length() - 1).getString("text"))
+        assertEquals(BedrockConverseClient.AFTER_RESULTS, prevTool.getJSONObject(prevTool.length() - 1).getString("text"))
         assertFalse(prevTool.toString().contains("cachePoint"))
     }
 
