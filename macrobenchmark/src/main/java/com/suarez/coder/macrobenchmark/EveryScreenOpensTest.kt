@@ -62,13 +62,16 @@ class EveryScreenOpensTest {
         check(within(WAIT_MS) { !isListOpen() }) { "a tap on it does nothing" }
         // What the page asks the server for comes a moment later, and is drawn then.
         Thread.sleep(SETTLE_MS)
-        check(device.hasObject(row)) { "its title is not there" }
-        // The first press may only close the keyboard.
+
+        // While one screen gives way to the other, neither may be reported for a while.
+        fun isPageOpen() = device.hasObject(row) && !isListOpen()
+        check(within(WAIT_MS) { isPageOpen() }) { "its title is not there" }
+        // The first press may only close the keyboard. A press too many would leave the settings.
         repeat(MAX_BACKS) {
-            if (!isListOpen()) device.pressBack()
+            if (isPageOpen()) device.pressBack()
             within(SETTLE_MS) { isListOpen() }
         }
-        check(isListOpen()) { "there is no way back" }
+        check(within(WAIT_MS) { isListOpen() }) { "there is no way back" }
     }
 
     private fun scrollTo(
