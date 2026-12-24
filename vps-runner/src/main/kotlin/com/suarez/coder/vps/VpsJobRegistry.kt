@@ -47,6 +47,9 @@ class VpsJobRegistry(
         /** `promptPreview` en fazla bu kadar karakter; redaksiyondan SONRA kırpılır. */
         const val MAX_PROMPT_PREVIEW_CHARS = 160
         const val MAX_IN_MEMORY_EVENTS = 2_000
+
+        /** The events with what the model says to the user. */
+        private val REPLIES = setOf("assistant", "completed", "done")
         const val MAX_IN_MEMORY_EVENT_CHARS = 2 * 1024 * 1024
     }
 
@@ -95,8 +98,12 @@ class VpsJobRegistry(
         internal var pauseStartedNanos = 0L
         internal var scheduler: VpsJobScheduler? = null
 
+        /** Tells which paths of a server the project names. Null hides them all. */
+        @Volatile
+        internal var projectPaths: ProjectPaths? = null
+
         /** What the model is writing right now. */
-        val live = LiveReply(monitor, { VpsOutputRedactor.text(it, secrets()) })
+        val live = LiveReply(monitor, { VpsOutputRedactor.text(it, secrets(), projectPaths?.writtenIn(it).orEmpty()) })
 
         /** Messages the user sent while the job runs; the worker reads them at the start of its next turn. */
         val inbox = java.util.concurrent.ConcurrentLinkedQueue<UserMessage>()
@@ -125,8 +132,20 @@ class VpsJobRegistry(
             status = if (paused.get()) "paused" else "running"
         }
 
+        /** Lets [payload] show the paths that the project names, when it is something the model says to the user. It asks git, so not under [monitor]. */
+        internal fun showProjectPaths(
+            type: String,
+            payload: JSONObject,
+        ) {
+            if (type !in REPLIES) return
+            val said = listOf("answer", "message", "summary").joinToString("\n") { payload.optString(it) }
+            val shown = projectPaths?.namedIn(said).orEmpty()
+            if (shown.isNotEmpty()) payload.put(VpsOutputRedactor.PROJECT_PATHS, JSONArray(shown))
+        }
+
         /** Olayı günlüğe ekler ve bekleyen SSE istemcilerini uyandırır. Terminal sonrası olay kabul edilmez. */
         fun emit(type: String, payload: JSONObject = JSONObject(), isTerminal: Boolean = false): StoredEvent? {
+            if (!isTerminal) showProjectPaths(type, payload)
             synchronized(monitor) {
                 if (terminal) return null
                 var body = VpsOutputRedactor.json(payload, secrets())
@@ -296,7 +315,7 @@ class VpsJobRegistry(
                         .put("type", evt.type)
                         .put("status", record.status)
                         .put("ts", evt.tsMs)
-                        .put("message", VpsOutputRedactor.text(evt.message.ifBlank { evt.type }, serverSecrets))
+                        .put("message", VpsOutputRedactor.text(evt.message.ifBlank { evt.type }, serverSecrets, record.projectPaths.toSet()))
                         .apply { if (isTerm) put("terminal", true) }
                         .toString()
                 StoredEvent(id = evt.id, type = evt.type, data = data, terminal = isTerm)
@@ -360,6 +379,7 @@ class VpsJobRegistry(
                     errorsCount = payload?.optInt("failureChords", 0) ?: 0,
                     lastError = extractLastError(job.status, payload),
                     toolLatency = payload?.optJSONObject("toolLatency")?.toString().orEmpty(),
+                    projectPaths = payload?.let(VpsOutputRedactor::pathsOf).orEmpty().toList(),
                 ),
             )
         }.onFailure {
@@ -610,6 +630,7 @@ class VpsJobRegistry(
     /** Terminal olayı bir kez yazar; `completed` / `error` / `cancelled` akışı kapatır. */
     fun finish(job: Job, type: String, payload: JSONObject = JSONObject()) {
         var becameTerminal = false
+        if (!job.terminal) job.showProjectPaths(type, payload)
         synchronized(job.monitor) {
             if (job.terminal) return
             // What the user wrote too late for this job goes back to the client, which sends it as the next message.
@@ -752,6 +773,11 @@ class VpsJobContext(
         runCatching { registry.pictures?.keep(jobId, picture) }
             .onFailure { System.err.println("[vps-job-pictures] not kept: ${it.javaClass.simpleName}") }
             .getOrNull()
+
+    /** From now on what the model says may name the paths that the project names. */
+    internal fun showPathsOf(project: ProjectPaths) {
+        job.projectPaths = project
+    }
 
     internal val hasUserMessages: Boolean get() = job.inbox.isNotEmpty()
 
