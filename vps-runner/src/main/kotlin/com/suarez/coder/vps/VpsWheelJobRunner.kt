@@ -269,7 +269,7 @@ class VpsWheelJobRunner(
     /** The user's Google Colab. Null on a runner that cannot reach it. */
     private val colab: Colab? = null,
     /** What the files of the repositories are about. Null on a machine without the model for it. */
-    private val meaning: MeaningIndex? = null,
+    private val meaning: () -> MeaningIndex? = { null },
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -929,7 +929,7 @@ class VpsWheelJobRunner(
             val startedAt = watchdogClock()
             val git = { args: List<String> -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }
             val tree = TreeState(workdir, git = git)
-            val search = PlaceSearch(workdir, tree::files, git, meaning?.takeUnless { spec.evalOnly }?.of(workdir, tree::contents))
+            val search = PlaceSearch(workdir, tree::files, git, (if (spec.evalOnly) null else meaning())?.of(workdir, tree::contents))
             val found = runCatching { search.find(words) }.getOrNull() ?: return ""
             val text = search.describe(words, found)
             if (text.isEmpty()) return ""
