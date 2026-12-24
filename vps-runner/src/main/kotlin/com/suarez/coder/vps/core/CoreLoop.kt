@@ -152,9 +152,12 @@ internal class CoreLoop(
     }
 
     /** Who asked something gets an answer for the money, not only the news that it is used up. Null when the model gives none. */
-    private suspend fun lastWord(session: CoreSession): CoreOutcome? {
+    private suspend fun lastWord(
+        session: CoreSession,
+        nudge: String = LAST_WORD,
+    ): CoreOutcome? {
         val before = session.messages.size
-        session.addUserMessage(LAST_WORD)
+        session.addUserMessage(nudge)
         session.turns++
         val startedNs = System.nanoTime()
         // The tools stay, because some providers refuse a conversation with calls but without tools. None of them runs.
@@ -174,6 +177,9 @@ internal class CoreLoop(
         session.messages += JSONObject().put("role", "assistant").put("content", text)
         return answered(session, text)
     }
+
+    /** What the user reads when a chat's money ends in the middle of a change. Null when the model says nothing. */
+    suspend fun partingWord(session: CoreSession): String? = lastWord(session, PARTING_WORD)?.summary
 
     /** Shows the user what the model writes on its way. */
     private fun say(
@@ -501,6 +507,10 @@ internal class CoreLoop(
         const val LAST_WORD =
             "[harness] The budget of this message is used up, so this is your last reply and no tool runs any more. Answer the user now, in their language and as text: what you found, " +
                 "with files and lines, and what you could not look up. If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
+
+        const val PARTING_WORD =
+            "[harness] The budget of this message is used up, so this is your last reply and no tool runs any more. Your change is not delivered yet. It is kept in this chat, and the user can write again to go on " +
+                "from here. Tell them now, in their language and in a few short sentences: what is done, what is still open, and what you found out that matters for the rest."
 
         const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
         private const val IN_PARTS = "Write a long file in parts: create it with the first part, then add the rest with edit_file."

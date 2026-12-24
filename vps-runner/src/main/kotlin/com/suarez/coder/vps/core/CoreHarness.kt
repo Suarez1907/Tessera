@@ -119,6 +119,8 @@ internal class CoreHarness(
 
     suspend fun work(session: CoreSession): CoreOutcome = loop.run(session)
 
+    suspend fun partingWord(session: CoreSession): String? = loop.partingWord(session)
+
     /** The whole change of the job as a diff, new files included. The repository's own index stays as it is. */
     private fun diffOf(paths: List<String>): String {
         val tree = toolbox.tree.snapshot() ?: return ""
