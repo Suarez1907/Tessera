@@ -25,6 +25,9 @@ internal class LongCommands(
         private val output = StringBuilder()
         private val ended = CountDownLatch(1)
 
+        /** Open while something runs that the command did not put behind itself with `&`. */
+        private val front = CountDownLatch(1)
+
         /** Null while it runs. */
         @Volatile var result: VpsLocalTools.CommandResult? = null
             private set
@@ -41,7 +44,7 @@ internal class LongCommands(
             Thread({
                 val done =
                     try {
-                        runShell(command, timeoutSec, ::hear)
+                        runShell(if (BEHIND.containsMatchIn(command)) WATCH + command else command, timeoutSec, ::hear).let { it.copy(output = it.output.replace(FRONT_IS_OVER, "")) }
                     } catch (_: InterruptedException) {
                         VpsLocalTools.CommandResult(KILLED, redact(sofar()))
                     } catch (e: Exception) {
@@ -50,6 +53,7 @@ internal class LongCommands(
                 tookMs = elapsedMs()
                 result = done
                 ended.countDown()
+                front.countDown()
             }, "long-command").apply {
                 isDaemon = true
                 start()
@@ -60,10 +64,14 @@ internal class LongCommands(
         private fun hear(text: String) =
             synchronized(output) {
                 output.append(text)
+                if (front.count > 0 && FRONT_IS_OVER in output) front.countDown()
                 if (output.length > 2 * MAX_SOFAR) output.delete(0, output.length - MAX_SOFAR)
             }
 
-        private fun sofar(): String = synchronized(output) { output.toString() }
+        private fun sofar(): String = synchronized(output) { output.toString().replace(FRONT_IS_OVER, "") }
+
+        /** False when more than [ms] go by. */
+        fun awaitFront(ms: Long): Boolean = front.await(ms, TimeUnit.MILLISECONDS)
 
         fun awaitEnd(ms: Long): Boolean = ended.await(ms, TimeUnit.MILLISECONDS)
 
@@ -93,16 +101,13 @@ internal class LongCommands(
         command: String,
         timeoutSec: Int,
     ): CoreShell.Run {
-        val behind = BEHIND.matchEntire(command)
-        val running = Running(behind?.groupValues?.get(1) ?: command, timeoutSec)
+        val running = Running(command, timeoutSec)
         try {
-            running.awaitEnd(
-                when {
-                    known.values.count { it.result == null } >= MAX_RUNNING -> timeoutSec * 1_000L + KILL_MS
-                    behind != null -> minOf(START_MS, patienceMs)
-                    else -> patienceMs
-                },
-            )
+            if (known.values.count { it.result == null } >= MAX_RUNNING) {
+                running.awaitEnd(timeoutSec * 1_000L + KILL_MS)
+            } else if (running.awaitFront(patienceMs)) {
+                running.awaitEnd(START_MS)
+            }
         } catch (e: InterruptedException) {
             running.kill()
             throw e
@@ -164,7 +169,15 @@ internal class LongCommands(
         const val PATIENCE_MS = 30_000L
 
         /** Enough to see that a server did not start. */
-        private const val START_MS = 2_000L
+        private const val START_MS = 1_500L
+
+        /** Stands for a `&` that puts a command behind, and not for `&&`, `2>&1` or `&>`. */
+        private val BEHIND = Regex("""(?<![&|<>])&(?![&>])""")
+        private const val FRONT_IS_OVER = "\n<only what runs behind is left>\n"
+
+        /** The shell says when it is through, and lives as long as what it put behind. So that is known, heard and ended like any other command. */
+        private val WATCH =
+            """trap '__s=${'$'}?; printf "\n%s\n" "${FRONT_IS_OVER.trim()}"; for __j in ${'$'}(jobs -p); do wait "${'$'}__j"; __r=${'$'}?; [ "${'$'}__s" = 0 ] && [ "${'$'}__r" -lt 128 ] && __s=${'$'}__r; done; exit "${'$'}__s"' EXIT""" + "\n"
         private const val KILLED = 137
         private const val KILL_MS = 3_000L
         private const val WAIT_SEC = 300
@@ -172,7 +185,6 @@ internal class LongCommands(
         private const val MAX_SOFAR = 16_000
         private const val SHOWN_CHARS = 3_000
         private const val COMMAND_CHARS = 100
-        private val BEHIND = Regex("""(.*[^&\s])\s*&""", RegexOption.DOT_MATCHES_ALL)
         private val CONTROL = Regex("""(wait|kill)(?:\s+%(\d{1,6}))?\s*(?:(?:;|&&|\n)\s*(.+))?""", RegexOption.DOT_MATCHES_ALL)
     }
 }

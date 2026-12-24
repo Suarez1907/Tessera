@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import com.suarez.coder.vps.SharedTmp
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.harness.SurgicalCompileErrorCard
 import com.suarez.coder.vps.verify.JUnitFailureReader
@@ -33,6 +34,7 @@ internal class CoreShell(
     )
 
     private var checkNumber = 0
+    private val ownTmp = File(worktreeRoot.canonicalFile, TreeState.LOG_DIR).path
 
     /** Those that build nothing and took too long to wait for. */
     val long = LongCommands(tools::runRawShell, tools::redactSensitiveText, patienceMs)
@@ -49,6 +51,11 @@ internal class CoreShell(
         if (command.isEmpty()) return Run(2, "ERROR: command must not be empty.")
         VpsLocalTools.shellBlockReason(command)?.let { return Run(126, "exit=126\nBLOCKED: $it") }
         tools.pathBlockReason(command)?.let {
+            val moved = SharedTmp.moved(command, ownTmp)
+            if (moved != command && tools.pathBlockReason(moved) == null) {
+                val run = run(moved, timeoutSec, mayGoOn)
+                return run.copy(text = run.text + "\n[harness] /tmp is \$TMPDIR (${TreeState.LOG_DIR}) here.")
+            }
             return Run(126, "exit=126\nBLOCKED: $it\nEvery command starts in the worktree root. Use paths relative to it, without a cd.")
         }
 

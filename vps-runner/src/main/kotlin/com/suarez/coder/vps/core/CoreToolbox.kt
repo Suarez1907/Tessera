@@ -3,6 +3,7 @@ package com.suarez.coder.vps.core
 import com.suarez.coder.diff.UnifiedDiff
 import com.suarez.coder.prompt.InMemorySecretMasker
 import com.suarez.coder.vps.ToolArgsRepair
+import com.suarez.coder.vps.SharedTmp
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.WriteFileShrinkGuard
 import com.suarez.coder.vps.abilities.ServiceTools
@@ -517,7 +518,7 @@ internal class CoreToolbox(
     // ---- paths -----------------------------------------------------------------------------------------------------
 
     private fun inside(rawPath: String): File? {
-        val path = rawPath.trim().ifEmpty { "." }
+        val path = SharedTmp.movedPath(rawPath.trim().ifEmpty { "." }, TreeState.LOG_DIR)
         val target = (if (File(path).isAbsolute) File(path) else File(root, path)).canonicalFile
         return target.takeIf { it == root || it.path.startsWith(root.path + File.separator) }
     }

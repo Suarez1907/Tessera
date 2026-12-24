@@ -4419,6 +4419,7 @@ class VpsLocalTools(
          * Rejects filesystem operands which resolve outside the assigned job worktree.
          * Heredoc bodies and the search pattern / sed script / echo text of rg, grep, sed, awk and echo are data, not
          * operands, so `rg "/v2/jobs"` passes. Every other word, quoted or not, is still checked: `cat "/etc/passwd"` is blocked.
+         * Code for another interpreter has a rule of its own, see [ScriptPaths].
          */
         internal fun shellWorktreeBlockReason(
             command: String,
@@ -4430,7 +4431,10 @@ class VpsLocalTools(
             val others = alsoAllowed.map { it.canonicalFile }
             // A slash behind `*`, `?` or `]` goes on with a relative pattern such as `*/build/*`.
             val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/*?\]-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
-            for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
+            val isInside = { file: File -> file == root || file.path.startsWith(rootPrefix) || others.any(file::startsWith) }
+            val (shell, programs) = ScriptPaths.split(command)
+            programs.forEach { code -> ScriptPaths.blockReason(code, root, isInside)?.let { return it } }
+            for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(shell))) {
                 val words = tokens.map { it.text }
                 val leadingEnvCount = words.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size
                 val dataIndexes = searchPatternOperandIndexes(tokens, leadingEnvCount) + filePatternIndexes(words, leadingEnvCount)
@@ -4441,8 +4445,13 @@ class VpsLocalTools(
                         tokenIndex < leadingEnvCount ||
                         tokenIndex in dataIndexes ||
                         isCdToNowhere(words, leadingEnvCount, tokenIndex) ||
-                        WorktreeShellAllowlist.isDevNullRedirection(words, tokenIndex)
+                        WorktreeShellAllowlist.isDevNullRedirection(words, tokenIndex) ||
+                        WorktreeShellAllowlist.isStreamOption(words, tokenIndex)
                     ) {
+                        continue
+                    }
+                    if (ScriptPaths.isCode(words, leadingEnvCount, tokenIndex)) {
+                        ScriptPaths.blockReason(token, root, isInside)?.let { return it }
                         continue
                     }
                     val dockerHost = WorktreeShellAllowlist.dockerVolumeHost(words, tokenIndex)
@@ -4488,7 +4497,7 @@ class VpsLocalTools(
                         val candidate = match.value.trimEnd(',', ':', '.', ']', '}')
                         if (candidate == "/") return "Worktree dışındaki / yoluna erişim yasak"
                         val resolved = runCatching { File(candidate).canonicalFile }.getOrNull() ?: continue
-                        if (resolved != root && !resolved.path.startsWith(rootPrefix) && others.none { resolved.startsWith(it) }) {
+                        if (!isInside(resolved)) {
                             return "Worktree dışındaki yola erişim yasak: $candidate${sharedTmpHint(candidate)}"
                         }
                     }

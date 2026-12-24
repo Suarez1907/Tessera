@@ -4,6 +4,17 @@ import java.io.File
 
 /** Narrow shell-token exceptions; every docker host bind is still confined to the job worktree. */
 internal object WorktreeShellAllowlist {
+    /** Reading from them and writing to them touches no file. */
+    val STREAMS = setOf("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr")
+
+    /** `curl -o /dev/null`: the option names where the output goes. A bare word would let `rm /dev/null` pass. */
+    fun isStreamOption(
+        tokens: List<String>,
+        index: Int,
+    ): Boolean = tokens[index] in STREAMS && index > 0 && tokens[index - 1] in OUTPUT_OPTIONS
+
+    private val OUTPUT_OPTIONS = setOf("-o", "-O", "--output", "--output-document")
+
     fun isDevNullRedirection(
         tokens: List<String>,
         index: Int,

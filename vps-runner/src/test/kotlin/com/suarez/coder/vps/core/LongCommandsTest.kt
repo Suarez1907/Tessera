@@ -83,11 +83,32 @@ class LongCommandsTest {
         val patient = CoreShell(repo.root, repo.tools)
         val startedAt = System.nanoTime()
         val run = patient.run("echo up; $untilGo &", null, mayGoOn = true)
-        assertTrue(run.text, run.text.startsWith("still running after 2 s as %1. ") && run.text.endsWith("\nup"))
+        assertTrue(run.text, run.text.startsWith("still running after 1 s as %1. ") && run.text.endsWith("\nup"))
         assertTrue((System.nanoTime() - startedAt) / 1_000_000 < 10_000)
         assertTrue(patient.long.endAll())
         assertTrue("one that cannot start is seen at once", patient.run("no-such-server --port 1 &", null, mayGoOn = true).text.startsWith("exit=127 "))
         assertTrue("two commands in a row are none", patient.run("true &&", null, mayGoOn = true).text.startsWith("exit=2 "))
+    }
+
+    /** How models write it. The log goes to the shared folder, which is closed to jobs. */
+    @Test
+    fun whatACommandLeavesRunningIsKnownAndEnds() {
+        val patient = CoreShell(repo.root, repo.tools)
+        val run = patient.run("nohup bash -c 'echo \$\$ > pid; $untilGo; echo made > made.txt' > /tmp/run.log 2>&1 &\necho \"started\"; sleep 0.2; cat a.txt", null, mayGoOn = true)
+        assertTrue(run.text, run.text.startsWith("still running after ") && " as %1. " in run.text && "Output so far:\nstarted\none" in run.text)
+        assertTrue(run.text, run.text.endsWith("[harness] /tmp is \$TMPDIR (.tessera/tmp) here.") && "<only" !in run.text)
+        assertTrue(File(repo.root, ".tessera/tmp/run.log").isFile)
+        assertEquals("both names lead to it", patient.run("ls /tmp", null).text.substringAfter('\n').substringBefore("\n[harness]"), patient.run("ls .tessera/tmp", null).text.substringAfter('\n'))
+        assertTrue(isAlive("pid"))
+        assertTrue(patient.long.endAll())
+        assertFalse(isAlive("pid"))
+
+        repo.write("go", "")
+        val done = patient.run("(sleep 0.2; echo late) & echo early", null, mayGoOn = true)
+        assertTrue(done.text, done.text.startsWith("exit=0 ") && "early" in done.text && done.text.endsWith("late"))
+        val served = patient.run("sleep 60 & sleep 0.1; echo asked; kill \$!", null, mayGoOn = true)
+        assertTrue("a server that the command itself ends is no failure: ${served.text}", served.text.startsWith("exit=0 ") && served.text.endsWith("asked"))
+        assertTrue(patient.run("sleep 0.1 & false", null, mayGoOn = true).text.startsWith("exit=1 "))
     }
 
     @Test
