@@ -53,7 +53,7 @@ internal class CoreToolbox(
     )
 
     private val root = worktreeRoot.canonicalFile
-    private val sites = SiteLooks(hasBrowser = pages != null && web != null && !readOnly)
+    private val sites = SiteLooks(pages?.takeIf { web != null && !readOnly }?.let { it::dataOf })
     private val source = SourceSearch(VpsLocalTools.RIPGREP_AVAILABLE) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } }
 
     val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null, colab != null && !readOnly)

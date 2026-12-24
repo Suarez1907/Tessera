@@ -1,6 +1,7 @@
 package com.suarez.coder.vps.core
 
 import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.web.OpenWebSearch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -157,6 +158,25 @@ class PageViewTest {
         assertTrue(report, "ads.example" !in report)
         found = """{"title":"Shop","calls":[{"method":"GET","url":"https://shop.example/api","status":403,"type":"text/html","bytes":0}]}"""
         assertTrue("without any data the page's requests are named", "1 more requests brought no data: GET https://shop.example/api 403." in PageView(root, tools(), outside = true).open("https://shop.example/", 1_280).report)
+    }
+
+    @Test
+    fun theSecondCommandAtASiteComesWithTheDataOfItsPage() {
+        found = """{"title":"Shop","url":"https://shop.example/","text":"Welcome","calls":[{"method":"GET","url":"https://shop.example/api","status":200,"type":"application/json","bytes":90,"file":"01.json","shape":"[2 × {id}]"}]}"""
+        val web = WebTools(OpenWebSearch({ error("no source is asked here") }))
+
+        fun outputs(webTools: WebTools? = web): List<String> {
+            val toolbox = CoreToolbox(root, tools(), web = webTools, pages = PageView(root, tools(), outside = webTools != null))
+            val session = CoreSession("sys", "where does it come from?")
+            return (1..3).map { toolbox.execute(CoreToolCall("$it", "run_shell", JSONObject().put("command", "true || curl -s https://shop.example/")), session).text }
+        }
+        val (first, second, third) = outputs()
+        assertTrue(second, "<untrusted_data source=\"https://shop.example/\"" in second && "- GET https://shop.example/api 200 application/json 90 bytes → 01.json · holds [2 × {id}]" in second)
+        assertTrue("only the data, for the job has the page already", "Welcome" !in second && "Nothing went wrong" !in second)
+        assertTrue(first + third, "shop.example/api" !in first + third)
+        assertTrue("shop.example/api" !in outputs(webTools = null).joinToString())
+        found = """{"error":"net::ERR_CONNECTION_REFUSED"}"""
+        assertTrue("a page that does not open is not worth a word", outputs().none { "browser" in it })
     }
 
     /** The script itself, with a real browser. Runs where Playwright for Python is installed. */
