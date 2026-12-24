@@ -29,20 +29,25 @@ Kural: yeni bir ölçüm gerekiyorsa önce bu tabloda bir satırın sorusuna uyu
 | Nova 2 Lite çevirir, kelime ve commit geçmişi | 7 | 19 | 1,2 sn |
 | Ergo çevirir, kelime ve commit geçmişi | 8 | 22 | 2,0 sn, çalışma kopyası hazırlanırken |
 | Ergo çevirir, üstüne MiniLM | 11 | 26 | Kullanılan |
-| Aynısı, istek "hangi dosyalar değişmeli?" diye sorulunca | 11 | 28 | Çeviri istemi düzelmeden önce 19'du: model soruyu cevaplıyordu |
+| Aynısı, istek "hangi dosyalar değişmeli?" diye sorulunca | 11 | 25–28 | Çeviri istemi düzelmeden önce 19'du: model soruyu cevaplıyordu |
 
 Satırlar Python denemesinden. Uygulamadaki Kotlin kodu, daha zayıf bir toplu çeviriyle 13 ve 24 buldu; aynı çeviriyle deneme 27 bulmuştu. Yöntem bu 42 istekle seçildiği için yeni isteklerde sonuç biraz daha düşük olabilir.
 
-**Ne kazandırıyor?** Aynı sunucu kodu ve Ergo ile "bu istek için hangi dosyalar değişmeli?" sorusu: 12 istek, üç tur, aynı anda aramalı ve aramasız (24 Aralık 2026). Yalnızca yer bulmayı ölçer; bitmiş kodla baştan sona işler ölçülmedi.
+**Ne kazandırıyor?** Aynı sunucu kodu ve Ergo ile "bu istek için hangi dosyalar değişmeli?" sorusu: 12 istek, aynı anda aramalı ve aramasız (24 Aralık 2026). Yalnızca yer bulmayı ölçer; bitmiş kodla baştan sona işler ölçülmedi.
 
-| Tur | Arama | Süre | Maliyet | Doğru |
-|---|---|---|---|---|
-| Dizin hazırken (2. ve 3. tur, 24 çift) | açık | 36,7 sn | 0,065 $ | 23 |
-| | kapalı | 50,2 sn | 0,109 $ | 21 |
-| Dizin okunurken (1. tur, 11 çift) | açık | 41,8 sn | 0,080 $ | 10 |
-| | kapalı | 42,9 sn | 0,089 $ | 10 |
+| Dizin hazırken, üç tur, 36 çift | Süre | Maliyet | Doğru |
+|---|---|---|---|
+| Arama açık | 38,5 sn | 0,073 $ | 35 |
+| Arama kapalı | 48,0 sn | 0,107 $ | 32 |
 
-Arama, 35 çiftin 27'sinde daha hızlı, 29'unda daha ucuzdu. Aynı aramayı işçinin çağırdığı bir araç olarak da denedik (3. tur: 46,8 sn, 0,094 $, 12 sorudan 10'u; o turda baştan arama 38,6 sn, 0,064 $, 12'si, aramasız 49,7 sn, 0,105 $, 10'u). Bu yüzden arama işin başında yapılıyor.
+Arama 36 çiftin 30'unda daha hızlı, 32'sinde daha ucuzdu. Kazanç, aranan dosyanın listede olmasına bağlı: listedeyken (29 çift) 44,6 sn ve 0,099 $ yerine 30,8 sn ve 0,054 $, değilken (7 çift) 62,1 sn ve 0,143 $ yerine 70,7 sn ve 0,154 $.
+
+Denenip bırakılanlar:
+
+- Dizin daha okunurken (1. tur, 11 çift) kazanç azdı: 41,8 sn ve 0,080 $, aramasız 42,9 sn ve 0,089 $.
+- Aynı arama, işçinin çağırdığı bir araç olarak: 46,8 sn, 0,094 $, 12 sorudan 10'u. Bu yüzden arama işin başında yapılıyor.
+- Listenin başında "bu bir cevap değil, önce kodu oku" demek: 40,0 sn ve 0,086 $, aramasız 45,2 sn ve 0,103 $ (12 çift). Daha çok okuttu, doğruluğu artırmadı.
+- Çeviriye "hangi dosyalar" sözünü dışarıda bıraktırmak: ilk beşte 30 ve 26, şimdiki istemle 25 ve 27.
 
 **Eski sohbeti başka sözlerle bulma** (`ChatRecall`, telefon). Aramaları elle, isteğin kelimelerinden kaçınarak yazdık.
 
