@@ -53,6 +53,9 @@ internal class SiteLooks(
         /** The shell or a script still has to fill something in. */
         private val OPEN_PLACES = Regex("""[{}*$]""")
 
+        /** True for the address of a page of the internet, not of one this machine serves. */
+        fun isAPage(target: String): Boolean = ADDRESS.find(target) != null
+
         /** The site whose page or data [command] gets, without a leading www. */
         fun siteOf(command: String): String? = if (FETCHES.containsMatchIn(command)) ADDRESS.findAll(command).map(::hostIn).firstOrNull { !STORES.containsMatchIn(it) } else null
 

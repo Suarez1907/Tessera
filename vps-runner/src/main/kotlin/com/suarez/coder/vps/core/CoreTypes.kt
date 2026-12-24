@@ -160,7 +160,7 @@ internal interface CoreHost {
     /** Throws when the job was cancelled or stopped. */
     suspend fun checkpoint() {}
 
-    /** Called before a tool runs. [heavy] stands for one that changes files or builds; the host may hold it back until the machine has room. */
+    /** Called before a tool runs, unless that only looks at the internet. [heavy] stands for one that changes files or builds; the host may hold it back until the machine has room. */
     suspend fun beforeTool(heavy: Boolean) {}
 
     fun emit(

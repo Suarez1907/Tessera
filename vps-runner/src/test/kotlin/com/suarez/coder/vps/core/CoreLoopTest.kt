@@ -434,6 +434,38 @@ class CoreLoopTest {
         assertFalse("a job that is no talk goes on", ask(look, look, look, look, finish, talk = false).first.requests.any { "learned nothing new" in it.last() })
     }
 
+    /** A chat that opened a site compiled the project at the same time, and the page took twice as long. */
+    @Test
+    fun aLookAtTheInternetIsNoReasonToWarmUpTheProject() {
+        fun announced(vararg calls: Pair<String, Pair<String, String>>): List<Boolean> {
+            val before = mutableListOf<Boolean>()
+            val replies = calls.map { (name, arg) -> reply(call(name, arg)) } + reply(text = "Done.")
+            val scripted = ScriptedHost(*replies.toTypedArray())
+            val host =
+                object : CoreHost by scripted {
+                    override suspend fun beforeTool(heavy: Boolean) {
+                        before += heavy
+                    }
+                }
+            runBlocking { loop(host, talk = true).run(CoreSession("sys", "look")) }
+            return before
+        }
+        assertEquals(
+            emptyList<Boolean>(),
+            announced("web_search" to ("query" to "fotmob"), "web_fetch" to ("url" to "https://a.example/"), "view_page" to ("target" to "https://a.example/"), "run_shell" to ("command" to "true || curl -s https://a.example/")),
+        )
+        assertEquals(
+            listOf(false, false, false, true, true),
+            announced(
+                "read_file" to ("path" to "a.txt"),
+                "view_page" to ("target" to "http://localhost:5173/"),
+                "run_shell" to ("command" to "ls"),
+                "run_shell" to ("command" to "true || curl -s https://a.example/ | ./gradlew test"),
+                "write_file" to ("path" to "a.txt"),
+            ),
+        )
+    }
+
     /** The same long result again costs its tokens in every later reply and shows a model that goes in circles its own circle. */
     @Test
     fun aResultThatStandsInTheConversationIsNotWrittenAgain() {
