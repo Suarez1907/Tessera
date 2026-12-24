@@ -46,7 +46,8 @@ fun main() {
     val checkpointStore = com.suarez.coder.vps.checkpoint.JobCheckpointStore(java.io.File(dataDir, "job-checkpoints.json"))
     val abilities = com.suarez.coder.vps.abilities.Abilities(java.io.File(dataDir, "abilities"))
     val colab = com.suarez.coder.vps.colab.Colab(java.io.File(dataDir, "colab"))
-    val meaning = MeaningIndex.onThisMachine(java.io.File(dataDir, "meaning-index.bin"))
+    // Loading its model takes seconds, and nobody should wait for the server that long.
+    val meaning = lazy { MeaningIndex.onThisMachine(java.io.File(dataDir, "meaning-index.bin")) }
     // A stand-in for GitHub, so that a second runner can be tried out without touching real pull requests.
     val githubApiBase = System.getenv("TESSERA_GITHUB_API")?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: "https://api.github.com"
     val server = VpsHttpServer(
@@ -66,7 +67,7 @@ fun main() {
                 conversations = ConversationStore(java.io.File(dataDir, "conversations")),
                 abilities = abilities,
                 colab = colab,
-                meaning = meaning,
+                meaning = meaning::value,
             ),
         githubApiBase = githubApiBase,
         toolWorkspacesRoot = dataDir,
@@ -78,11 +79,12 @@ fun main() {
     )
     server.start()
     println("[vps-runner] Tessera Wheel v3 Kotlin/JVM sunucusu hazır: http://$host:${server.port} (auth=açık)")
+    Thread({ meaning.value }, "meaning-index-load").apply { isDaemon = true }.start()
     Runtime.getRuntime().addShutdownHook(Thread {
             server.stop()
             abilities.services.closeAll()
             colab.closeAll()
-            meaning?.close()
+            if (meaning.isInitialized()) meaning.value?.close()
         })
     // HttpServer iş parçacıkları süreci canlı tutar.
     Thread.currentThread().join()
