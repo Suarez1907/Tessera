@@ -208,7 +208,7 @@ internal class PlaceSearch(
         const val FILES_SHOWN = 6
         private const val HEADER =
             "[harness] The task names no place in the code, so its words were looked up in the files and in past changes. These files fit best. " +
-                "They show where to look and are no answer: read the code before you say or change anything about it. Start with the ones that look right and do not search for them again; when none does, search on your own."
+                "Start with the ones that look right and do not search for them again; when none does, search on your own."
         private const val MAX_FILES = 20_000
         private const val MAX_FILE_BYTES = 2_000_000L
         private const val MAX_COMMITS = 3_000
