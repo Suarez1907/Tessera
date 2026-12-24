@@ -5952,17 +5952,18 @@ class VpsWheelJobRunner(
                             break@delivery
                         }
                         val broke = "Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd)
-                        // Without a change there is nothing to build.
-                        if (outcome.stop == CoreStop.BUDGET && outcome.changedFiles.isEmpty() && heldPrUrl == null) throw StopException(broke)
-                        finalVerify(mailbox)
                         val broken = outcome.stop == CoreStop.BUDGET
+                        val ranOut = broken || outcome.stop == CoreStop.TURNS
+                        // Without a change there is nothing to build.
+                        if (ranOut && outcome.changedFiles.isEmpty() && heldPrUrl == null) throw StopException(if (broken) broke else whyNotDelivered(outcome))
+                        finalVerify(mailbox)
                         // Nobody said that this change is finished, and no build or test speaks for it. The chat keeps it, and the user hears how far it is.
-                        if (broken && chat != null && heldPrUrl == null && (!verified || gradleSummary.startsWith("SKIPPED"))) {
+                        if (ranOut && chat != null && heldPrUrl == null && (!verified || gradleSummary.startsWith("SKIPPED"))) {
                             verified = false
                             readMail()
                             val words = core.partingWord(session)
                             keep()
-                            answerInChat(outcome.copy(summary = listOfNotNull(words, unfinishedNote(spec.maxBudgetUsd)).joinToString("\n\n")))
+                            answerInChat(outcome.copy(summary = listOfNotNull(words, unfinishedNote(if (broken) "%.2f \$ bütçesi".format(Locale.US, spec.maxBudgetUsd) else "${outcome.turns} adımlık sınırı", broken)).joinToString("\n\n")))
                             return true
                         }
                         if (verified) break
@@ -5999,9 +6000,13 @@ class VpsWheelJobRunner(
             return true
         }
 
-        private fun unfinishedNote(budgetUsd: Double): String =
-            "Bu mesajın ${"%.2f".format(Locale.US, budgetUsd)} \$ bütçesi burada doldu. Değişiklik bu sohbette duruyor, henüz PR açılmadı. " +
-                "“Devam et” yazarsan yeni bütçeyle kaldığı yerden sürer. Sınırı Ayarlar → Talimatlar ve bütçe sayfasından değiştirebilirsin."
+        /** [limit] is what ran out, for example "0.50 $ bütçesi". */
+        private fun unfinishedNote(
+            limit: String,
+            isMoney: Boolean,
+        ): String =
+            "Bu mesajın $limit burada doldu. Değişiklik bu sohbette duruyor, henüz PR açılmadı. “Devam et” yazarsan yeni ${if (isMoney) "bütçeyle" else "adımlarla"} kaldığı yerden sürer." +
+                if (isMoney) " Sınırı Ayarlar → Talimatlar ve bütçe sayfasından değiştirebilirsin." else ""
 
         /** Why the core's work did not get as far as a delivery, for the user. */
         private var coreGaveUp: String? = null

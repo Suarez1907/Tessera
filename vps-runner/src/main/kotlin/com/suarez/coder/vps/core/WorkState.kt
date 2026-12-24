@@ -18,6 +18,9 @@ internal class WorkState {
     /** Grows with every change of the worktree. */
     var editSeq = 0
         private set
+
+    /** Grows with every look at something outside the repository: a search, a page, what a command got from a site. */
+    var siteLooks = 0
     val editedFiles: MutableSet<String> = linkedSetOf()
     private val runs = ArrayList<CheckRun>()
     private var treeFingerprint: String? = null

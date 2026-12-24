@@ -408,6 +408,23 @@ class CoreLayersTest {
         }
 
     @Test
+    fun oneWhoLooksAtSitesIsAskedToTellWhatTheyFound() =
+        runBlocking {
+            suspend fun note(
+                talk: Boolean,
+                looks: Int,
+            ): String {
+                val session = repo.session()
+                session.turns = 12
+                session.work.siteLooks = looks
+                return StartLayer(TaskContract.extract("Nereden çekebiliriz?"), repo.root, talk).afterTurn(session)
+            }
+            assertTrue(note(talk = true, looks = 6).startsWith("You have looked at things outside the repository for 12 replies, and the user has seen none of it."))
+            assertTrue("mostly the code was read", note(talk = true, looks = 5).startsWith("You have looked around for 12 replies"))
+            assertTrue("nobody waits for an answer", note(talk = false, looks = 12).startsWith("You have looked around for 12 replies"))
+        }
+
+    @Test
     fun startNamesWhatTheTaskSpellsOut() =
         runBlocking {
             val task = "Do it.\n```kotlin\n// core/src/main/kotlin/a/Price.kt\nfun discounted(price: Int): Int\n// core/src/main/kotlin/a/Tax.kt\nclass Tax\n```"
