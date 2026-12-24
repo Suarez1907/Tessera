@@ -74,6 +74,15 @@ internal class CoreToolbox(
 
     fun isEdit(call: CoreToolCall): Boolean = call.name == "edit_file" || call.name == "write_file"
 
+    /** True for a call that looks at the internet and at none of the project. */
+    fun isAboutASite(call: CoreToolCall): Boolean =
+        when (call.name) {
+            WebTools.SEARCH, WebTools.FETCH -> true
+            VIEW_PAGE -> SiteLooks.isAPage(call.args.optString("target"))
+            "run_shell" -> !isCheck(call) && sites.isAboutASite(call.args.optString("command"))
+            else -> false
+        }
+
     /** What [call] is about in one line, for people: a file, a pattern, a command. */
     fun targetOf(call: CoreToolCall): String {
         val path = call.args.optString("path").trim().let { if (it.startsWith(root.path)) it.removePrefix(root.path).removePrefix("/") else it }

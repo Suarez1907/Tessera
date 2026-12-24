@@ -237,7 +237,7 @@ internal class CoreLoop(
                     else -> {
                         val checks = session.work.checks.size
                         val swap = swapFor(session, call)
-                        host.beforeTool(toolbox.isEdit(call) || toolbox.isCheck(call))
+                        if (!toolbox.isAboutASite(call)) host.beforeTool(toolbox.isEdit(call) || toolbox.isCheck(call))
                         val told = if (swap == null) call else CoreToolCall(call.id, call.name, JSONObject(call.args.toString()).put("command", swap.command))
                         // A job that is stopped interrupts the thread, so a build does not run on without it.
                         outcome = runInterruptible(Dispatchers.IO) { toolbox.execute(told, session) }
