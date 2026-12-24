@@ -26,7 +26,7 @@ enum class ExecutionMode(
     HYBRID_PHONE_VPS(
         id = "hybrid",
         badgeLabel = "Hibrit",
-        description = "Telefon ilgili dosyaları önceden arar, iş sunucuda yürür. Sunucu yoksa telefonla sürer.",
+        description = "İş sunucuda yürür ve telefon kapansa da sürer. Sunucuya ulaşılamazsa telefon yapar.",
     ),
     VPS_PERSISTENT(
         id = "vps_persistent",

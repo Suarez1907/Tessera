@@ -18,7 +18,8 @@
     <string name="ui_gorev_basina_maliyet_turlar_boyunca_dusm">Görev başına maliyet (turlar boyunca, düşmesi beklenir)</string>
     <string name="ui_sohbetler">Sohbetler</string>
     <string name="ui_yeni_sohbet">Yeni sohbet</string>
-    <string name="ui_ara_baslik_repo_icerik">Ara: başlık, repo, içerik</string>
+    <string name="ui_ara_baslik_repo_icerik">Sohbetlerde ara, aklında kaldığı gibi yaz</string>
+    <string name="chats_about_the_same">Konusu benzeyenler</string>
     <string name="ui_bot_profili_bulunamadi">Bot profili bulunamadı.</string>
     <string name="ui_maliyet_panosu">Harcama</string>
     <string name="ui_harcama_onbellek_ve_repo_dagilimi">Harcama, önbellek ve repo dağılımı</string>

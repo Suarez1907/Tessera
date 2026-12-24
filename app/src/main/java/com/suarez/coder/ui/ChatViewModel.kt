@@ -145,6 +145,15 @@ class ChatViewModel(
     val vpsJobs by lazy { VpsJobsController(viewModelScope, { autopilotClientOrNull() }, { onDeviceGuards() }) }
     internal val sessionStore = SessionStore.of(app.filesDir)
 
+    internal val chatRecall =
+        com.suarez.coder.memory.ChatRecall(
+            file = File(app.filesDir, "chat-recall.txt"),
+            chats = { sessionStore.list().map { com.suarez.coder.memory.ChatRecall.Chat(it.id, it.updatedAt) } },
+            said = sessionStore::saidIn,
+            model = com.suarez.coder.memory.ChatRecall.modelOf(embeddingManager),
+        )
+    internal var chatReading: Job? = null
+
     /** Yalnızca kilit defteri: sıkıştırmanın başladığı/bittiği yer; sohbet geçmişine dokunmaz. */
     internal val compactionJournal = CompactionJournal(File(app.filesDir, "compaction_journal.jsonl"))
     private val botRateLimiter = FreeModelRateLimiter()
@@ -2203,12 +2212,14 @@ class ChatViewModel(
     ): Job? {
         val repo = agent.tools.normalizeRepo((explicitRepo ?: repoNow()).trim())
         if (repo.isBlank() || '/' !in repo) return null
+        // The server searches the whole code itself. The few files that fit on the phone never had the one that was needed.
+        if (agent.tools.vpsSelected()) return null
         val ref = (explicitRef ?: settings.contextRef.ifBlank { settings.defaultBranch }).trim().ifBlank { null }
         val emb = embeddingManager.state.value.unifiedModel
         if (emb.status != com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY || !emb.enabled) {
             return null
         }
-        if (autoNpuFileLoaderOverride == null && settings.githubToken.isBlank() && !agent.tools.vpsSelected()) {
+        if (autoNpuFileLoaderOverride == null && settings.githubToken.isBlank()) {
             return null
         }
         val active = autoNpuIndexJob
@@ -2261,24 +2272,6 @@ class ChatViewModel(
         if (selectedPaths.isEmpty()) return emptyList()
         currentCoroutineContext().ensureActive()
         val out = ArrayList<com.suarez.coder.context.HybridCodeRetriever.CodeFile>(selectedPaths.size)
-        val vpsFiles =
-            if (agent.tools.vpsSelected()) {
-                runCatchingCancellable { agent.tools.hotBackend().readRepoFiles(repo, ref.orEmpty(), selectedPaths) }.getOrNull()
-            } else {
-                null
-            }
-        if (vpsFiles != null) {
-            for (path in selectedPaths) {
-                currentCoroutineContext().ensureActive()
-                val content = vpsFiles[path] ?: continue
-                if (content.isNotBlank()) {
-                    out +=
-                        com.suarez.coder.context.HybridCodeRetriever
-                            .CodeFile(path, content)
-                }
-            }
-            if (out.isNotEmpty()) return out
-        }
         for (path in selectedPaths) {
             currentCoroutineContext().ensureActive()
             val content = runCatchingCancellable { agent.tools.github.readFileRaw(repo, path, ref) }.getOrNull() ?: continue
@@ -2471,10 +2464,6 @@ class ChatViewModel(
     companion object {
         internal var testPersistentRunnerFactoryOverride: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
 
-        /** Test kancası: NPU-Guided Hybrid Bridge ipucu üretimini deterministik olarak değiştirir. */
-        internal var testNpuSemanticHintsOverride: (
-            suspend (repo: String, prompt: String) -> com.suarez.coder.context.NpuSemanticBriefBuilder.NpuSemanticHints?
-        )? = null
         internal val VPS_STEP_REGEX = Regex("""(?:^|\b)(?:ad[ıi]m|step|tur)(?=\s|#)\s*#?\s*(\d+)\b""", RegexOption.IGNORE_CASE)
         const val AUTO_NPU_MAX_FILES = 40
         private const val SETTINGS_REFRESH_COALESCE_MS = 120L

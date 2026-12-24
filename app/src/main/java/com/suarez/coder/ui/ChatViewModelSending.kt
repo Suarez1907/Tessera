@@ -588,7 +588,7 @@ internal suspend fun ChatViewModel.runOnSelectedBackend(
 ) {
     when (runBackendFor(settings.executionMode, settings.npuGuidedVpsExecution, override)) {
         RunBackend.VPS_PERSISTENT -> runVpsPersistentOrFallback(sid, a, target, work, agentUi, override)
-        RunBackend.HYBRID_NPU_VPS -> runNpuGuidedHybridVpsOrFallback(sid, a, target, work, agentUi, override)
+        RunBackend.HYBRID_NPU_VPS -> runOnServerOrPhone(sid, a, target, work, agentUi, override)
         RunBackend.PHONE -> withCompactionLock(sid) { a.run(work, agentUi, override) }
     }
 }
@@ -854,15 +854,8 @@ private fun ChatViewModel.refreshInstalledToolsLater(client: PersistentVpsRunner
     viewModelScope.launch(Dispatchers.IO) { runCatching { client.refreshInstalledTools() } }
 }
 
-private const val NPU_PATIENCE_MS = 2_500L
-
-/**
- * NPU-Guided Hybrid Bridge: Hibrit modda VPS sağlıklı ve erişilebilirken telefondaki gerçek NPU
- * (EmbeddingGemma 2 + HybridCodeRetriever + SemanticWheelBus) ile `npu_semantic_hints` üretip
- * yürütmeyi bu ipuçlarıyla VPS'e devreder. VPS ulaşılamazsa mevcut telefon-içi Hibrit akışına
- * sessizce geri düşer (hiçbir mevcut Hibrit özelliği değişmez).
- */
-internal suspend fun ChatViewModel.runNpuGuidedHybridVpsOrFallback(
+/** Gives the task to the runner on the server. When that is out of reach, the agent on the phone does it as before. */
+internal suspend fun ChatViewModel.runOnServerOrPhone(
     sid: String,
     a: Agent,
     target: ChatSessionTarget,
@@ -873,13 +866,13 @@ internal suspend fun ChatViewModel.runNpuGuidedHybridVpsOrFallback(
     val chat = VpsChatRun(work)
     vpsChats[sid] = chat
     try {
-        runNpuGuidedHybridVps(sid, a, target, chat, agentUi, override)
+        runOnServer(sid, a, target, chat, agentUi, override)
     } finally {
         vpsChats.remove(sid, chat)
     }
 }
 
-private suspend fun ChatViewModel.runNpuGuidedHybridVps(
+private suspend fun ChatViewModel.runOnServer(
     sid: String,
     a: Agent,
     target: ChatSessionTarget,
@@ -910,113 +903,33 @@ private suspend fun ChatViewModel.runNpuGuidedHybridVps(
         withCompactionLock(sid) { a.run(work, agentUi, override) }
         return
     }
-    val npuMark = work.size
-    a.npuImpact.beginRun()
-    try {
-        val repo = runnerRepo(a, target)
-        // Asked at once. The hints only save the worker a search, so nobody waits for a model that is still loading.
-        val search = viewModelScope.async(Dispatchers.IO) { buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty()) }
-        val (baseBranch, hints) =
-            try {
-                resolveVpsBaseBranch(a, repo, target.branch) to withTimeoutOrNull(NPU_PATIENCE_MS) { search.await() }
-            } finally {
-                search.cancel()
-            }
-        val client = buildPersistentRunnerClient(targetUrl)
-        refreshInstalledToolsLater(client)
-        if (conversation == null || conversation.history.isEmpty()) noteDuplicateVpsJob(promptText, work)
-        val req =
-            buildVpsCreateJobRequest(
-                a = a,
-                repo = repo,
-                baseBranch = baseBranch,
-                prompt = prompt,
-                npuSemanticHints = hints?.toJson(),
-                conversation = conversation,
-            )
-        val created =
-            try {
-                withContext(Dispatchers.IO) { ChatConversation.start(client, req) }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                // VPS ulaşılamadı: sessizce telefon-içi Hibrit akışına geri düş.
-                vpsChats.remove(sid, chat)
-                withCompactionLock(sid) { a.run(work, agentUi, override) }
-                return
-            }
-        clearPendingVoiceTranscript()
-        vpsJobPrompts[sid] = prompt
-        val hintCount = hints?.topFiles?.size ?: 0
-        if (hintCount > 0) {
-            work += ChatMessage.Notice("NPU-guided VPS görev başlatıldı (${created.jobId}) · $hintCount dosya NPU ipucu")
-            agentUi.update()
+    val repo = runnerRepo(a, target)
+    val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
+    val client = buildPersistentRunnerClient(targetUrl)
+    refreshInstalledToolsLater(client)
+    if (conversation == null || conversation.history.isEmpty()) noteDuplicateVpsJob(promptText, work)
+    val req =
+        buildVpsCreateJobRequest(
+            a = a,
+            repo = repo,
+            baseBranch = baseBranch,
+            prompt = prompt,
+            conversation = conversation,
+        )
+    val created =
+        try {
+            withContext(Dispatchers.IO) { ChatConversation.start(client, req) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            // VPS ulaşılamadı: sessizce telefon-içi Hibrit akışına geri düş.
+            vpsChats.remove(sid, chat)
+            withCompactionLock(sid) { a.run(work, agentUi, override) }
+            return
         }
-        streamCreatedVpsJob(sid, a, target, chat, agentUi, repo, client, created)
-    } finally {
-        val seal =
-            a.npuImpact.endRun(
-                NpuImpactTelemetry.kvCachePercent(
-                    work.drop(npuMark).filterIsInstance<ChatMessage.UsageRecord>(),
-                ),
-            )
-        if (seal.freshlySealed) {
-            seal.run?.badgeLine?.let { line ->
-                work += ChatMessage.Notice(NpuImpactTelemetry.badgeNotice(line))
-                agentUi.update()
-            }
-        }
-    }
-}
-
-/** Telefon NPU'sundan VPS görevi için kompakt semantik ipucu paketi üretir; hazır değilse null. */
-internal suspend fun ChatViewModel.buildNpuSemanticHintsForVps(
-    a: Agent,
-    repo: String,
-    prompt: String,
-    imagePaths: List<String> = emptyList(),
-): com.suarez.coder.context.NpuSemanticBriefBuilder.NpuSemanticHints? {
-    ChatViewModel.testNpuSemanticHintsOverride?.let { return runCatching { it(repo, prompt) }.getOrNull() }
-    val images =
-        withContext(Dispatchers.IO) {
-            imagePaths.mapNotNull { path ->
-                runCatching {
-                    java.io
-                        .File(path)
-                        .takeIf { it.isFile }
-                        ?.readBytes()
-                }.getOrNull()
-            }
-        }
-    val visual =
-        if (images.isEmpty()) {
-            emptyList()
-        } else {
-            val matcher =
-                a.npuVisualCodeMatcher ?: com.suarez.coder.context.NpuVisualCodeMatcher(
-                    embeddingManager = embeddingManager,
-                    retrieverProvider = { a.hybridCodeRetriever },
-                )
-            try {
-                matcher.match(repo, images, prompt).matches
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        }
-    if (prompt.isBlank() && visual.isEmpty()) return null
-    return withContext(Dispatchers.IO) {
-        runCatching {
-            com.suarez.coder.context
-                .NpuSemanticBriefBuilder(
-                    retriever = a.hybridCodeRetriever,
-                    wheelBus = a.wheelBus,
-                    similarTasksHint = { a.similarFor?.invoke(repo, prompt) },
-                    impactTelemetry = a.npuImpact,
-                ).build(repoKey = repo, request = prompt, visualMatches = visual)
-        }.getOrNull()
-    }
+    clearPendingVoiceTranscript()
+    vpsJobPrompts[sid] = prompt
+    streamCreatedVpsJob(sid, a, target, chat, agentUi, repo, client, created)
 }
 
 /** Oluşturulmuş VPS görevinin oturum kaydını yazar ve SSE akışını sonuna kadar izler. */

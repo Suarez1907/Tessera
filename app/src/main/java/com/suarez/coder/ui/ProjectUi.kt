@@ -157,14 +157,17 @@ fun HistoryDrawer(
 ) {
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(0) }
-    var results by remember { mutableStateOf<List<SessionMeta>?>(null) }
+    var results by remember { mutableStateOf<FoundChats?>(null) }
     var confirmDelete by remember { mutableStateOf<SessionMeta?>(null) }
     LaunchedEffect(query, vm.sessions) {
         if (query.isBlank()) { results = null; return@LaunchedEffect }
         delay(250)
-        results = vm.searchSessions(query)
+        vm.searchSessions(query) { results = it }
     }
-    val list = results ?: vm.sessions
+    LaunchedEffect(Unit) { vm.readChatsForSearch() }
+    val list = results?.let { it.exact + it.near } ?: vm.sessions
+    // The place of each chat that is only about the same thing, the best first.
+    val nearness = remember(results) { results?.near.orEmpty().withIndex().associate { (n, chat) -> chat.id to n } }
     var threadFilter by remember { mutableStateOf(UnifiedThreadFilter.ALL) }
     var vpsJobDialogOpen by remember { mutableStateOf(false) }
     val sessionsById = remember(list) { list.associateBy { it.id } }
@@ -172,6 +175,10 @@ fun HistoryDrawer(
     val visibleThreads =
         remember(list, vm.vpsJobs.jobs, threadFilter, query) {
             filterUnifiedThreads(buildUnifiedThreads(list, vm.vpsJobs.jobs), threadFilter, query)
+        }
+    val (nearThreads, exactThreads) =
+        remember(visibleThreads, nearness) {
+            visibleThreads.partition { it.kind == UnifiedThreadKind.CHAT && it.id in nearness }.let { (near, exact) -> near.sortedBy { nearness[it.id] } to exact }
         }
     LaunchedEffect(tab, vm.settingsVersion) {
         if (tab == 0 && vm.isVpsConfiguredForAutopilot()) vm.vpsJobs.refresh()
@@ -186,6 +193,30 @@ fun HistoryDrawer(
     val fmt = remember { SimpleDateFormat("d MMM HH:mm", Locale("tr")) }
 
     val isDark = LocalIsDark.current
+    val threadRow: @Composable (UnifiedThread) -> Unit = { thread ->
+        when (thread.kind) {
+            UnifiedThreadKind.CHAT -> sessionsById[thread.id]?.let { s ->
+                DrawerSessionRow(
+                    session = s,
+                    badge = thread.badge,
+                    active = !vm.konseyOpen && s.id == vm.currentSessionId,
+                    isDark = isDark,
+                    fmt = fmt,
+                    onOpen = { onOpen(s.id) },
+                    onDelete = { confirmDelete = s },
+                )
+            }
+            UnifiedThreadKind.VPS_JOB -> DrawerVpsJobRow(
+                thread = thread,
+                isDark = isDark,
+                fmt = fmt,
+                onOpen = {
+                    vm.vpsJobs.openJob(thread.id)
+                    vpsJobDialogOpen = true
+                },
+            )
+        }
+    }
     ModalDrawerSheet(
         drawerContainerColor = if (isDark) MaterialTheme.colorScheme.background else Color.White,
     ) {
@@ -270,28 +301,18 @@ fun HistoryDrawer(
                     Text(if (query.isBlank()) "Henüz kayıtlı sohbet yok." else "Sonuç yok.", style = MaterialTheme.typography.bodySmall,
                         color = coder.muted, modifier = Modifier.padding(8.dp))
                 }
-                if (tab == 0) items(visibleThreads, key = { "${it.kind}-${it.id}" }) { thread ->
-                    when (thread.kind) {
-                        UnifiedThreadKind.CHAT -> sessionsById[thread.id]?.let { s ->
-                            DrawerSessionRow(
-                                session = s,
-                                badge = thread.badge,
-                                active = !vm.konseyOpen && s.id == vm.currentSessionId,
-                                isDark = isDark,
-                                fmt = fmt,
-                                onOpen = { onOpen(s.id) },
-                                onDelete = { confirmDelete = s },
+                if (tab == 0) {
+                    items(exactThreads, key = { "${it.kind}-${it.id}" }) { threadRow(it) }
+                    if (nearThreads.isNotEmpty()) {
+                        item(key = "near-chats") {
+                            Text(
+                                stringResource(R.string.chats_about_the_same),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = coder.muted,
+                                modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp),
                             )
                         }
-                        UnifiedThreadKind.VPS_JOB -> DrawerVpsJobRow(
-                            thread = thread,
-                            isDark = isDark,
-                            fmt = fmt,
-                            onOpen = {
-                                vm.vpsJobs.openJob(thread.id)
-                                vpsJobDialogOpen = true
-                            },
-                        )
+                        items(nearThreads, key = { "${it.kind}-${it.id}" }) { threadRow(it) }
                     }
                 }
                 if (tab == 1 && profiles.isEmpty()) item {

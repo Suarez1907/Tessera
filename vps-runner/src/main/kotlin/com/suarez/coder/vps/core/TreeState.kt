@@ -68,6 +68,14 @@ internal class TreeState(
     /** Every file of the worktree that git does not ignore, sorted. */
     fun files(): List<String> = listed("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard").filter { File(root, it).isFile }.distinct().sorted()
 
+    /** The name git gives to the content of each file it knows. Files with the same content have the same one. */
+    fun contents(): Map<String, String> =
+        listed("git", "ls-files", "-s", "-z").mapNotNull { entry ->
+            // `100644 <blob> 0<tab>path`
+            val tab = entry.indexOf('\t')
+            if (tab < 0) null else entry.substring(0, tab).split(' ').getOrNull(1)?.let { entry.substring(tab + 1) to it }
+        }.toMap()
+
     /** A value that changes whenever a file of the worktree changes. */
     fun fingerprint(): String {
         val paths = changedFiles()

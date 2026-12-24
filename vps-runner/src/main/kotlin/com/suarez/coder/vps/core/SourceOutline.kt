@@ -105,6 +105,16 @@ internal object SourceOutline {
         return out.toString()
     }
 
+    /** The indexes of the lines that declare something, [withProperties] those of values too. */
+    fun declarations(
+        path: String,
+        lines: List<String>,
+        withProperties: Boolean = false,
+    ): List<Int> {
+        val patterns = patternsFor(path).ifEmpty { return emptyList() }
+        return lines.indices.filter { declaredName(lines[it], patterns) != null || withProperties && PROPERTY.containsMatchIn(lines[it]) }
+    }
+
     /** Every declaration of [name] with its whole body, plus the comment and annotations right above it. */
     fun find(
         path: String,

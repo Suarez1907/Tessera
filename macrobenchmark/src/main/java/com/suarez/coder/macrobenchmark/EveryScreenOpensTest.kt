@@ -51,25 +51,39 @@ class EveryScreenOpensTest {
 
     private fun openPage(title: String) {
         val row = By.text(title)
-        repeat(MAX_SCROLLS) {
-            if (!device.hasObject(row)) {
-                device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 3, SWIPE_STEPS)
-                // A tap on a list that still moves only stops it.
-                Thread.sleep(SETTLE_MS)
-            }
-        }
+        // A slow emulator tells late what is on the screen, so the row may be there already, or was scrolled past.
+        device.wait(Until.hasObject(row), SETTLE_MS)
+        val low = device.displayHeight * 3 / 4
+        val high = device.displayHeight / 3
+        scrollTo(row, from = low, to = high)
+        scrollTo(row, from = high, to = low)
         find(row).click()
         // A busy emulator took longer than two seconds for a page that did open.
         check(within(WAIT_MS) { !isListOpen() }) { "a tap on it does nothing" }
         // What the page asks the server for comes a moment later, and is drawn then.
         Thread.sleep(SETTLE_MS)
-        check(device.hasObject(row)) { "its title is not there" }
-        // The first press may only close the keyboard.
+
+        // While one screen gives way to the other, neither may be reported for a while.
+        fun isPageOpen() = device.hasObject(row) && !isListOpen()
+        check(within(WAIT_MS) { isPageOpen() }) { "its title is not there" }
+        // The first press may only close the keyboard. A press too many would leave the settings.
         repeat(MAX_BACKS) {
-            if (!isListOpen()) device.pressBack()
+            if (isPageOpen()) device.pressBack()
             within(SETTLE_MS) { isListOpen() }
         }
-        check(isListOpen()) { "there is no way back" }
+        check(within(WAIT_MS) { isListOpen() }) { "there is no way back" }
+    }
+
+    private fun scrollTo(
+        row: BySelector,
+        from: Int,
+        to: Int,
+    ) = repeat(MAX_SCROLLS) {
+        if (!device.hasObject(row)) {
+            device.swipe(device.displayWidth / 2, from, device.displayWidth / 2, to, SWIPE_STEPS)
+            // A tap on a list that still moves only stops it.
+            Thread.sleep(SETTLE_MS)
+        }
     }
 
     /** The list of pages shows several of their names at once, a page only its own. */

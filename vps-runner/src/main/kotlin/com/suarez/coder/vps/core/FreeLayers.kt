@@ -296,6 +296,8 @@ internal class WrapUpLayer(
 internal class LandingLayer(
     private val limits: CoreLimits,
     private val readOnly: Boolean = false,
+    /** In a chat the money may go into a question, which ends with an answer and not with a build. */
+    private val talk: Boolean = false,
     private val spentUsd: (CoreSession) -> Double,
 ) : CoreLayer {
     override val id = "landing"
@@ -305,12 +307,15 @@ internal class LandingLayer(
     override suspend fun afterTurn(session: CoreSession): String {
         val money = if (limits.maxBudgetUsd > 0.0) spentUsd(session) / limits.maxBudgetUsd else 0.0
         val share = maxOf(money, session.turns.toDouble() / limits.maxTurns)
+        val mayBeAsked = talk && session.work.editSeq == 0
         return when {
             stage < 2 && share >= LAST_CALL -> {
                 stage = 2
                 "Almost all of this job's budget is used. " +
                     if (readOnly) {
                         "Call finish now with the answer from what you have read, and say what you could not look up."
+                    } else if (mayBeAsked) {
+                        "If the user asked a question, answer it now from what you have read, and say what you could not look up. If they asked for a change, make its most important part now, run one check and call finish."
                     } else {
                         "Make the code compile, run one check and call finish now; work that is not finished is judged as it is."
                     }
@@ -320,6 +325,8 @@ internal class LandingLayer(
                 "About ${(share * 100).toInt()}% of this job's budget is used. " +
                     if (readOnly) {
                         "Look up only what the answer still needs, then call finish with it."
+                    } else if (mayBeAsked) {
+                        "If the user asked a question, look up only what the answer still needs. If they asked for a change, start with it now."
                     } else {
                         "Close the open requirements first, run the check and call finish."
                     }
@@ -401,7 +408,7 @@ internal class BatchLayer(
 
     override suspend fun afterTurn(session: CoreSession): String {
         val only = session.turnResults.singleOrNull()
-        lookups = if (only?.call?.name in LOOKUPS) lookups + 1 else 0
+        lookups = if (only?.call?.name in CoreLoop.LOOKUPS) lookups + 1 else 0
         edits = if (only?.text?.startsWith("OK: edited") == true) edits + 1 else 0
         if (notes >= MAX_NOTES || session.advisedAtTurn == session.turns) return ""
         val note =
@@ -421,7 +428,6 @@ internal class BatchLayer(
         private const val MIN_LOOKUPS = 4
         private const val MIN_EDITS = 3
         private const val MAX_NOTES = 4
-        private val LOOKUPS = setOf("read_file", "rg_search")
     }
 }
 

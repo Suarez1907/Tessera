@@ -579,4 +579,33 @@ fun ChatViewModel.deleteSession(id: String) {
     }
 }
 
-suspend fun ChatViewModel.searchSessions(query: String): List<SessionMeta> = withContext(Dispatchers.IO) { sessionStore.search(query) }
+/** What a search in the chats found. */
+data class FoundChats(
+    /** With the very words of the search in them. */
+    val exact: List<SessionMeta>,
+    /** About the same thing in other words, the best first. */
+    val near: List<SessionMeta>,
+)
+
+/** Gives [show] what the words find, and again what the model on the phone finds, which may have to be loaded first. */
+suspend fun ChatViewModel.searchSessions(
+    query: String,
+    show: (FoundChats) -> Unit,
+) {
+    val exact = withContext(Dispatchers.IO) { sessionStore.search(query) }
+    val known = exact.mapTo(HashSet()) { it.id }
+    for (byWordsAlone in listOf(true, false)) {
+        show(
+            withContext(Dispatchers.IO) {
+                val all = sessionStore.list().associateBy { it.id }
+                FoundChats(exact, chatRecall.find(query, byWordsAlone).filter { it !in known }.mapNotNull { all[it] })
+            },
+        )
+    }
+}
+
+/** Lets the model on the phone read what is new in the chats, so that a search finds it. */
+internal fun ChatViewModel.readChatsForSearch() {
+    if (chatReading?.isActive == true) return
+    chatReading = viewModelScope.launch(Dispatchers.IO) { chatRecall.prepare() }
+}

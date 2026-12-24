@@ -91,9 +91,8 @@ class NpuWheelTelemetryUiTest {
 
     @Test
     fun theNpuScreenSaysWhetherItsModelTakesPartInTheWork() {
-        assertTrue(npuRoleLine(ExecutionMode.VPS_PERSISTENT, guidesServer = true).contains("işe katılmaz"))
-        assertTrue(npuRoleLine(ExecutionMode.HYBRID_PHONE_VPS, guidesServer = true).contains("ipucu"))
-        assertTrue(npuRoleLine(ExecutionMode.ZERO_VPS_ACTIONS, guidesServer = false).contains("Telefonda yürüyen"))
+        for (server in listOf(ExecutionMode.VPS_PERSISTENT, ExecutionMode.HYBRID_PHONE_VPS)) assertTrue(npuRoleLine(server).contains("sunucu kendi modeliyle arar"))
+        assertTrue(npuRoleLine(ExecutionMode.ZERO_VPS_ACTIONS).contains("ilgili dosyaları da o arar"))
     }
 
     @Test

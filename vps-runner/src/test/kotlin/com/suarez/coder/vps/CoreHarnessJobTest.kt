@@ -508,4 +508,29 @@ class CoreHarnessJobTest : CoreJobTestBase() {
 
     private fun layersOf(job: VpsJobRegistry.Job): List<String> =
         job.payloads("harness_mode").first().getJSONArray("layers").let { l -> (0 until l.length()).map { l.getString(it) } }
+
+    /** A request in Turkish shares no word with the code, so it is put into English first and then looked up. */
+    @Test
+    fun aRequestThatNamesNoPlaceComesWithTheFilesItIsAbout() {
+        words = "Say goodbye differently: bye, farewell"
+        reply(edit("\"bye\"", "\"goodbye\"", file = "Bye"), edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "Tamam."))
+        val job = run(spec(prompt = "Vedalaşma metni yanlış, onu düzelt"))
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(listOf("<message>\nVedalaşma metni yanlış, onu düzelt\n</message>"), wordQuestions.toList())
+        val places = job.payloads("places").single()
+        assertEquals("src/main/kotlin/demo/Bye.kt", places.getJSONArray("files").getString(0))
+        val first = requests.first().getJSONArray("messages").toString()
+        assertTrue(first, "- src/main/kotlin/demo/Bye.kt" in first.replace("\\/", "/"))
+    }
+
+    @Test
+    fun aRequestThatNamesItsPlaceIsNotLookedUp() {
+        reply(edit("\"hello\"", "\"hello world\""))
+        reply(call("finish", "summary" to "Done."))
+        val job = run(spec(prompt = "`hello()` yanlış, \"hello world\" dönmeli"))
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(emptyList<String>(), wordQuestions.toList())
+        assertEquals(0, job.payloads("places").size)
+    }
 }

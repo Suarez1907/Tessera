@@ -72,7 +72,9 @@ flowchart LR
 - **Overnight Repo Gardener & Red-Team Scanner (`/v2/gardener/*`):** Runs scheduled or on-demand static security & hygiene audits in isolated worktrees and surfaces a Morning Brief in the Cockpit (`allowAutoMerge = false`, Draft PRs only).
 - **CI Autopilot & Self-Healing:** Watches GitHub Actions runs, auto-rebases stale branches, and diagnoses CI failures against isolated worktrees.
 - **One Conversation:** Every message goes to the same chat, and the agent decides whether it needs an answer or a change. Follow-ups land in the same pull request, messages sent during a job reach it, and going back to an earlier message takes the code and the pull request back too.
-- **Multimodal & Voice Input:** Dictate prompts hands-free or attach UI screenshots (`NpuVisualCodeMatcher`) to map visual issues directly to source files.
+- **Knows Where to Start:** A request that names no file is put into the words of the code and looked up in the files, their meaning and the messages of past commits before the first turn, so the agent opens the right file instead of searching for it.
+- **Finds Old Chats by Meaning:** EmbeddingGemma 2 on the phone finds a chat again in other words than those that were written. Nothing leaves the phone.
+- **Multimodal & Voice Input:** Dictate prompts hands-free or attach UI screenshots.
 - **Web UI Verification:** Headless Playwright verification (`verify_web_ui`) restricted to loopback targets.
 
 ## Modules

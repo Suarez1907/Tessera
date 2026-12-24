@@ -5,7 +5,6 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.mcp.McpRegistry
 import com.suarez.coder.mcp.McpServerConfig
 import java.io.File
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -350,24 +349,5 @@ class VpsChatFlowTest : VpsChatTestBase() {
         assertEquals("listeler nerede?", runner.created.single().getJSONObject("conversation").getString("message"))
         assertEquals(listOf("U: listeler nerede?", "A: Listeler a.py'de."), said())
         assertEquals(emptyList<String>(), notices())
-    }
-
-    @Test
-    fun aMessageDoesNotWaitForAPhoneThatIsStillLoadingItsModel() {
-        var given: String? = "no answer yet"
-        ChatViewModel.testNpuSemanticHintsOverride = { _, _ ->
-            try {
-                awaitCancellation()
-            } finally {
-                given = null
-            }
-        }
-        runner.script += listOf(answered("Bir liste uygulaması."))
-        vm.send("Bu depo ne yapıyor?")
-        pump { !vm.running && said().size == 2 }
-
-        assertEquals(listOf("U: Bu depo ne yapıyor?", "A: Bir liste uygulaması."), said())
-        assertFalse(runner.created.single().has("npuSemanticHints") || runner.created.single().has("npu_semantic_hints"))
-        assertNull("nobody needs the search any more", given)
     }
 }
