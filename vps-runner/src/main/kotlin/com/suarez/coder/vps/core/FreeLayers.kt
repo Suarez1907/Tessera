@@ -357,6 +357,7 @@ internal class StartLayer(
     override val cost = LayerCost.FREE
     private var editSeq = 0
     private var changedAt = 0
+    private var siteLooks = 0
     private var noteAt = EARLY_NOTE
     private var notes = 0
 
@@ -364,6 +365,7 @@ internal class StartLayer(
         if (session.work.editSeq != editSeq) {
             editSeq = session.work.editSeq
             changedAt = session.turns
+            siteLooks = session.work.siteLooks
             noteAt = EARLY_NOTE
         }
         val reading = session.turns - changedAt
@@ -374,6 +376,10 @@ internal class StartLayer(
         noteAt = reading + NEXT_NOTE
         notes++
         session.advisedAtTurn = session.turns
+        if (talk && open.isEmpty() && (session.work.siteLooks - siteLooks) * 2 >= reading) {
+            return "You have looked at things outside the repository for $reading replies, and the user has seen none of it. If they asked where something is or whether it can be done, answer now: what you found and at which address, " +
+                "with an example, what you did not find, and what you would do next. If they asked you to build it, write the code for the part that works, test it, and look for the rest after that."
+        }
         val start =
             if (open.isEmpty()) {
                 (if (talk) "If the user asked a question, answer it now from what you have read. If they asked for a change: " else "") +

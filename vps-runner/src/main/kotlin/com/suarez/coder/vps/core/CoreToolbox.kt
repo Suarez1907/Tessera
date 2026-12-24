@@ -53,6 +53,7 @@ internal class CoreToolbox(
     )
 
     private val root = worktreeRoot.canonicalFile
+    private val sites = SiteLooks(hasBrowser = pages != null && web != null && !readOnly)
     private val source = SourceSearch(VpsLocalTools.RIPGREP_AVAILABLE) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } }
 
     val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null, colab != null && !readOnly)
@@ -112,9 +113,9 @@ internal class CoreToolbox(
                 "edit_file" -> editFile(call.args, session)
                 "write_file" -> writeFile(call.args, session)
                 "run_shell" -> ToolResult(runShell(call.args, session))
-                WebTools.SEARCH -> ToolResult(web?.search(call.args) ?: NO_WEB)
-                WebTools.FETCH -> ToolResult(web?.fetch(call.args) ?: NO_WEB)
-                VIEW_PAGE -> viewPage(call.args)
+                WebTools.SEARCH -> ToolResult(web?.search(call.args) ?: NO_WEB).also { session.work.siteLooks++ }
+                WebTools.FETCH -> ToolResult(web?.fetch(call.args) ?: NO_WEB).also { session.work.siteLooks++ }
+                VIEW_PAGE -> viewPage(call.args).also { if (sites.opened(call.args.optString("target"))) session.work.siteLooks++ }
                 ServiceTools.NAME -> services?.use(call.args) ?: ToolResult("ERROR: no service is connected.")
                 ColabTool.NAME -> ToolResult(runOnColab(call.args, session))
                 else -> ToolResult("ERROR: there is no tool '${call.name}'. Tools: ${toolNames()}.")
@@ -139,7 +140,8 @@ internal class CoreToolbox(
         val command = args.optString("command")
         commandBlock(command)?.let { return "BLOCKED: $it" }
         val timeout = args.opt("timeout_sec")?.toString()?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
-        return record(command, shell.run(command, timeout, mayGoOn = true), session).text
+        if (sites.isAboutASite(command)) session.work.siteLooks++
+        return record(command, shell.run(command, timeout, mayGoOn = true), session).text + sites.afterCommand(command)
     }
 
     /** What the commands that went on did since the last reply. They may have changed files. */

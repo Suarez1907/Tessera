@@ -132,16 +132,25 @@ internal class PageView(
             list("Sticks out at the side:", wide)
             list("Not loaded, because it is not public or this job has no internet:", found.optJSONArray("blocked").texts().distinct())
             if (failed.isEmpty() && errors.isEmpty() && failures.isEmpty() && wide.isEmpty()) append("\nNothing went wrong.")
-            val calls = found.optJSONArray("calls").objects()
+            val (data, others) = found.optJSONArray("calls").objects().partition { it.has("shape") || it.optInt("bytes") >= MIN_DATA_BYTES }
             list(
                 "Data that the page loaded; the answers are in $bodies/:",
-                calls.map { call ->
-                    val file = call.optString("file").let { if (it.isEmpty()) "" else " → $it" }
+                data.map { call ->
                     val sent = call.optString("sent").let { if (it.isEmpty()) "" else " · sent $it" }
-                    "${call.optString("method")} ${call.optString("url")} ${call.optInt("status")} ${call.optString("type")} ${call.optInt("bytes")} bytes$file$sent"
+                    "${call.optString("method")} ${call.optString("url")} ${call.optInt("status")} ${call.optString("type")} ${call.optInt("bytes")} bytes${contentOf(call)}$sent"
                 },
             )
+            list("Data that came inside the page itself, also in $bodies/:", found.optJSONArray("inside").objects().map { "${it.optString("name")} ${it.optInt("bytes")} bytes${contentOf(it)}" })
+            if (others.isNotEmpty()) append("\n${others.size} more requests brought no data${if (data.isEmpty()) ": " + others.take(MAX_EMPTY).joinToString("; ") { "${it.optString("method")} ${it.optString("url").take(MAX_EMPTY_CHARS)} ${it.optInt("status")}" } else ""}.")
         }
+
+    /** Where an answer is kept and what is in it, so that nobody has to feel their way through it field by field. */
+    private fun contentOf(data: JSONObject): String {
+        val file = data.optString("file").let { if (it.isEmpty()) "" else " → $it" }
+        val fields = data.optString("paths").let { if (it.isEmpty()) "" else ", every field with an example in $it" }
+        val shape = data.optString("shape").let { if (it.isEmpty()) "" else " · holds $it" }
+        return file + fields + shape
+    }
 
     private fun textOf(
         text: String,
@@ -177,6 +186,11 @@ internal class PageView(
         const val MAX_ERROR_CHARS = 600
         const val MAX_TEXT_CHARS = 8_000
         const val MAX_LINES = 40
+
+        /** A shorter answer that is no JSON is the receipt of a counter. */
+        const val MIN_DATA_BYTES = 200
+        const val MAX_EMPTY = 5
+        const val MAX_EMPTY_CHARS = 120
 
         /** For what a page still does after it has loaded. */
         const val WAIT_MS = 1_200

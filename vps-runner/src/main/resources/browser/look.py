@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 MAX_TEXT = 40_000
 MAX_CALLS = 40
 MAX_BODY = 3_000_000
+MAX_SHAPE = 420
+MAX_PATHS = 4_000
 STEP_MS = 10_000
 
 
@@ -83,6 +85,8 @@ def main(job):
             report.update(page.evaluate(OVERFLOW))
             page.screenshot(path=job["shot"], full_page=False)
             keep(answers, report["calls"], job["bodies"])
+            if not target_is_here:
+                report["inside"] = inside(page, job["bodies"])
         finally:
             browser.close()
     return report
@@ -168,7 +172,8 @@ def do(page, step):
 
 
 def keep(answers, calls, folder):
-    for response in answers[:MAX_CALLS]:
+    # Pages also report to counters and advertisers. What carries data comes first, so it is not lost among them.
+    for response in sorted(answers, key=lambda a: "json" not in a.headers.get("content-type", ""))[:MAX_CALLS]:
         request = response.request
         call = {"method": request.method, "url": response.url[:600], "status": response.status, "type": response.headers.get("content-type", "").split(";")[0]}
         if request.post_data:
@@ -182,10 +187,91 @@ def keep(answers, calls, folder):
                 with open(os.path.join(folder, name), "wb") as f:
                     f.write(body)
                 call["file"] = name
+                call.update(described(body, folder, name))
         except Exception:
             # Redirects and answers of a page that is gone have no body any more.
             pass
         calls.append(call)
+    calls[:] = [c for c in calls if "shape" in c] + [c for c in calls if "shape" not in c]
+
+
+# Many pages come with their data in them, so no request shows it.
+INSIDE = """() => {
+  const found = [];
+  for (const el of document.querySelectorAll('script[type*="json"]')) found.push([el.id || el.type, el.textContent]);
+  for (const name of ['__NUXT__', '__INITIAL_STATE__', '__PRELOADED_STATE__', '__APOLLO_STATE__', '__DATA__']) {
+    try { if (window[name]) found.push([name, JSON.stringify(window[name])]); } catch (e) { /* not plain data */ }
+  }
+  return found.filter(([, text]) => text && text.length >= 300).slice(0, 8);
+}"""
+
+
+def inside(page, folder):
+    parts = []
+    for name, text in page.evaluate(INSIDE):
+        body = text.encode()
+        if len(body) > MAX_BODY:
+            continue
+        file = "inside-%d.json" % (len(parts) + 1)
+        about = described(body, folder, file)
+        if about:
+            with open(os.path.join(folder, file), "wb") as f:
+                f.write(body)
+            parts.append({"name": name[:80], "bytes": len(body), "file": file, **about})
+    return parts
+
+
+def described(body, folder, name):
+    """What JSON holds: a short outline, and for more than that a file with every field and an example of it."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return {}
+    about = {"shape": outline(data)[:MAX_SHAPE]}
+    paths = {}
+    fields(data, "", paths)
+    if len(paths) > 8:
+        os.makedirs(folder, exist_ok=True)
+        about["paths"] = name.rsplit(".", 1)[0] + ".fields.txt"
+        with open(os.path.join(folder, about["paths"]), "w") as f:
+            f.writelines(f"{path} = {example}\n" for path, example in paths.items())
+    return about
+
+
+def outline(value, depth=0):
+    if isinstance(value, dict):
+        if depth >= 3 or not value:
+            return "{…}" if value else "{}"
+        keys = list(value)
+        if has_ids(value):
+            return "{%d ids: %s}" % (len(keys), outline(value[keys[0]], depth + 1))
+        shown = ", ".join(k if is_plain(value[k]) else k + ": " + outline(value[k], depth + 1) for k in keys[:16])
+        return "{" + shown + (", … %d more" % (len(keys) - 16) if len(keys) > 16 else "") + "}"
+    if isinstance(value, list):
+        return "[%d × %s]" % (len(value), outline(value[0], depth + 1)) if value else "[]"
+    return "text" if isinstance(value, str) else json.dumps(value)[:20]
+
+
+def fields(value, path, paths):
+    if len(paths) >= MAX_PATHS:
+        return
+    if isinstance(value, dict) and value:
+        ids = has_ids(value)
+        for key, part in value.items():
+            fields(part, (path + "." if path else "") + ("<id>" if ids else key), paths)
+    elif isinstance(value, list) and value:
+        for part in value[:50]:
+            fields(part, path + "[]", paths)
+    elif path not in paths or paths[path] == "null":
+        paths[path] = json.dumps(value, ensure_ascii=False)[:100]
+
+
+def has_ids(value):
+    return len(value) > 3 and all(re.fullmatch(r"[0-9][0-9_-]*", k) for k in value)
+
+
+def is_plain(value):
+    return not isinstance(value, (dict, list))
 
 
 if __name__ == "__main__":
