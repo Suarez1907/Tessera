@@ -40,6 +40,8 @@ internal class CoreToolbox(
     private val services: ServiceTools? = null,
     /** Null when the user has not signed in to Google Colab. */
     private val colab: ColabTool? = null,
+    /** Null when the job does not look for code by what it does. */
+    private val places: PlaceSearch? = null,
 ) {
     data class ToolResult(
         val text: String,
@@ -54,7 +56,7 @@ internal class CoreToolbox(
     private val root = worktreeRoot.canonicalFile
     private val source = SourceSearch(VpsLocalTools.RIPGREP_AVAILABLE) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } }
 
-    val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null, colab != null && !readOnly)
+    val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null, colab != null && !readOnly, places != null)
     val names: Set<String> = (0 until definitions.length()).mapTo(LinkedHashSet()) { definitions.getJSONObject(it).getJSONObject("function").getString("name") }
 
     /** The text of a `write_file` call that named no path. Writing a long file again would cost the model a whole reply. */
@@ -86,6 +88,7 @@ internal class CoreToolbox(
                 "rg_search" -> call.args.optString("pattern") + (path.ifEmpty { call.args.optString("glob") }.let { if (it.isEmpty() || it == ".") "" else " · $it" })
                 "run_shell" -> call.args.optString("command").trim()
                 WebTools.SEARCH -> call.args.optString("query").trim()
+                PlaceSearch.NAME -> call.args.optString("about").trim()
                 WebTools.FETCH -> call.args.optString("url").trim()
                 ServiceTools.NAME -> call.args.optString("tool").trim()
                 ColabTool.NAME -> listOf(call.args.optString("machine").trim(), call.args.optString("command").trim()).filter { it.isNotEmpty() }.joinToString(" · ")
@@ -108,6 +111,7 @@ internal class CoreToolbox(
             when (call.name) {
                 "read_file" -> pictureAt(call.args) ?: ToolResult(readFile(call.args))
                 "rg_search" -> ToolResult(search(call.args))
+                PlaceSearch.NAME -> ToolResult(findCode(call.args))
                 "edit_file" -> editFile(call.args, session)
                 "write_file" -> writeFile(call.args, session)
                 "run_shell" -> ToolResult(runShell(call.args, session))
@@ -282,6 +286,12 @@ internal class CoreToolbox(
     }
 
     // ---- search ----------------------------------------------------------------------------------------------------
+
+    private fun findCode(args: JSONObject): String {
+        val about = args.optString("about").trim()
+        if (about.isEmpty()) return "ERROR: about must not be empty."
+        return places?.describe(about, header = PlaceSearch.FOUND)?.ifEmpty { null } ?: "NOTHING fits \"$about\". Try other words, or search with rg_search."
+    }
 
     private fun search(args: JSONObject): String {
         val pattern = args.optString("pattern")
@@ -564,6 +574,7 @@ internal class CoreToolbox(
             pages: Boolean = false,
             services: Boolean = false,
             colab: Boolean = false,
+            places: Boolean = false,
         ): JSONArray {
             val out = JSONArray()
             out.put(
@@ -589,6 +600,17 @@ internal class CoreToolbox(
                     "context_lines" to number("Lines to show around each match"),
                 ),
             )
+            if (places) {
+                out.put(
+                    tool(
+                        PlaceSearch.NAME,
+                        "Find the files where something is done, by what it does: searches all code by words and by meaning, and the past commits. Start with it when the task gives you no name from the code; " +
+                            "for a name or text that you know, use rg_search.",
+                        listOf("about"),
+                        "about" to text("What the code does, in one English sentence with the words that its names and comments may use, then other words for the same things"),
+                    ),
+                )
+            }
             if (!readOnly) {
                 val replacement =
                     arrayOf(

@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.core
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -84,6 +85,25 @@ class PlaceSearchTest {
         assertTrue(found.usedMeaning)
         val broken = search(PlaceSearch.Meaning { _, _ -> error("no model") }).find("save the queue")
         assertEquals("a model that fails takes nothing away", "src/main/kotlin/JobStore.kt", broken.files.first())
+    }
+
+    @Test
+    fun theWorkerCanAskForCodeByWhatItDoes() {
+        val toolbox = CoreToolbox(repo.root, repo.tools, places = search())
+        assertEquals(setOf("find_code"), toolbox.names - repo.toolbox.names)
+
+        fun ask(
+            name: String,
+            vararg args: Pair<String, String>,
+        ): CoreToolCall = ToolCallNormalizer.normalize(CoreToolCall("1", name, JSONObject(args.toMap())))
+        val call = ask("codebase_search", "query" to "keeps the queue of jobs, tasks")
+        val text = toolbox.execute(call, repo.session()).text
+        assertTrue(text, text.lines()[1] == "- src/main/kotlin/JobStore.kt")
+        assertTrue(text, "3|fun saveQueue()" in text)
+        assertEquals("keeps the queue of jobs, tasks", toolbox.targetOf(call))
+        assertTrue(toolbox.execute(ask("find_code", "about" to "zebra"), repo.session()).text.startsWith("NOTHING fits"))
+        assertTrue(CorePrompt.system(readOnly = false, sections = emptyList(), findsCode = true).contains("find_code"))
+        assertFalse(CorePrompt.system(readOnly = false, sections = emptyList()).contains("find_code"))
     }
 
     @Test

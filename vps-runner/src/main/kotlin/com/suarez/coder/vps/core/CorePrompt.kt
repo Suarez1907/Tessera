@@ -3,12 +3,13 @@ package com.suarez.coder.vps.core
 /** Builds the fixed system message. It holds nothing that changes between two jobs on the same repository and task. */
 internal object CorePrompt {
     private const val MODEL = "{model}"
+    private const val SEARCH = "{search}"
 
     private const val STEPS =
         """How to work
 1. Read the task and note every requirement it spells out: behaviour, files, names, signatures, exact strings and numbers, tests. Exact values matter, because other code and tests depend on them. A topic it only names, such as a word in the title that does not say what should change, is no requirement: do not search the code for work that could fit it. Leave it alone and name it in your finish summary. Only when the whole task is that open, decide yourself what serves it best and say so in the summary.
 2. Work in slices. Start with the one the task's tests or examples check; a task with several parts gets a round of reading, changing and testing for each. Read only what the slice at hand needs: what you read early for a later part costs money in every reply until then.
-3. Find the code with rg_search, then read it with read_file: symbol for one function or class, a range for a part. Before an edit, read what you will change, the code that calls it and one similar piece of the project.
+3. Find the code with $SEARCH, then read it with read_file: symbol for one function or class, a range for a part. Before an edit, read what you will change, the code that calls it and one similar piece of the project.
 4. Change it with edit_file. Follow the style of the code around it and leave everything else alone.
 5. Run the narrowest test that covers the change with run_shell. When it fails, read the whole error, fix the cause and run it again. An existing test that expects what the task changes gets the new expectation along with the code; do not touch a test for any other reason. Tests you write are part of the change, so put them where they belong and leave them in; write no throwaway tests.
 6. When the test of the last slice passes, go through your list of requirements once and call finish. It runs the tests of every module your change can affect and sends you back with what fails, so it replaces whole suites and a last look at the diff.
@@ -42,7 +43,7 @@ Do not commit, push or create branches: once you finish, your change is checked 
     private const val READ =
         """You are a senior software engineer. You answer a question about the code in a git worktree with your tools; nobody answers questions back.
 
-Find the code with rg_search and read it with read_file: symbol for one function or class, a range for a part. Put all calls that do not need each other's results into one reply. Check every claim in the code before you make it, and name files and lines.
+Find the code with $SEARCH and read it with read_file: symbol for one function or class, a range for a part. Put all calls that do not need each other's results into one reply. Check every claim in the code before you make it, and name files and lines.
 
 When you are done, call finish with the full answer. Text without a tool call does nothing."""
 
@@ -52,8 +53,10 @@ When you are done, call finish with the full answer. Text without a tool call do
         sections: List<String>,
         talk: Boolean = false,
         model: String = "",
+        findsCode: Boolean = false,
     ): String {
         val rules = if (readOnly) READ else if (talk) TALK.replace(MODEL, model.ifBlank { "not known to you" }) else WORK
-        return (listOf(rules) + sections).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+        val search = if (findsCode) "rg_search, or with ${PlaceSearch.NAME} when you know no name to search for" else "rg_search"
+        return (listOf(rules.replace(SEARCH, search)) + sections).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
     }
 }

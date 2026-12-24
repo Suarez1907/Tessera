@@ -15,6 +15,7 @@ internal object ToolCallNormalizer {
             "run_shell" to listOf("bash", "shell", "sh", "execute", "exec", "run_command", "execute_command", "terminal", "run_gradle"),
             "read_file" to listOf("cat", "view", "view_file", "view_image", "open_file", "read", "read_image", "list_dir", "list_files", "ls"),
             "rg_search" to listOf("grep", "rg", "search", "ripgrep", "grep_search", "search_files", "search_code"),
+            PlaceSearch.NAME to listOf("semantic_search", "codebase_search", "find_files"),
             "edit_file" to listOf("str_replace", "str_replace_editor", "replace", "edit", "patch_file", "search_replace", "replace_in_file"),
             "write_file" to listOf("create_file", "write", "create", "write_to_file"),
             "finish" to listOf("done", "complete", "submit", "attempt_completion"),
@@ -39,6 +40,7 @@ internal object ToolCallNormalizer {
             "summary" to listOf("result", "message", "answer"),
             "edits" to listOf("changes", "replacements"),
             "query" to listOf("q", "search_term", "search", "keywords"),
+            "about" to listOf("query", "description", "words", "question", "search"),
             "url" to listOf("uri", "link", "address"),
             "target" to listOf("url", "path", "file", "address"),
             "steps" to listOf("actions"),
@@ -52,6 +54,7 @@ internal object ToolCallNormalizer {
         mapOf(
             "read_file" to setOf("path", "start_line", "end_line", "symbol"),
             "rg_search" to setOf("pattern", "path", "glob", "context_lines"),
+            PlaceSearch.NAME to setOf("about"),
             "edit_file" to setOf("path", "old_string", "new_string", "replace_all", "edits"),
             "write_file" to setOf("path", "content", "overwrite"),
             "run_shell" to setOf("command", "timeout_sec"),

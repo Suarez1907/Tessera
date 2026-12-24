@@ -16,7 +16,7 @@ internal class CoreHarness(
     private val tools: VpsLocalTools,
     private val setup: Setup,
     private val host: CoreHost,
-    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages, services = setup.abilities?.services, colab = setup.colab),
+    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages, services = setup.abilities?.services, colab = setup.colab, places = setup.places),
 ) {
     data class Setup(
         val task: String,
@@ -49,6 +49,8 @@ internal class CoreHarness(
         val abilities: Abilities.Offer? = null,
         /** Null when the user has not signed in to Google Colab. */
         val colab: ColabTool? = null,
+        /** See [CoreToolbox]. */
+        val places: PlaceSearch? = null,
         /** What the user wants of every job. */
         val wishes: String = "",
     )
@@ -83,7 +85,7 @@ internal class CoreHarness(
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
         val sections = setup.sections + (if (setup.wishes.isBlank()) "" else "$WISHES\n${setup.wishes}") + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.abilities?.notes.orEmpty() + setup.lessons
-        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk, setup.model), setup.task, withNotes(context), setup.pictures)
+        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk, setup.model, findsCode = setup.places != null), setup.task, withNotes(context), setup.pictures)
     }
 
     /** Goes on with the [earlier] messages of the chat. They stay as they are, the system message too, so the provider still has them in its cache. */

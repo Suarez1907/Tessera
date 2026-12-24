@@ -421,7 +421,7 @@ internal class BatchLayer(
         private const val MIN_LOOKUPS = 4
         private const val MIN_EDITS = 3
         private const val MAX_NOTES = 4
-        private val LOOKUPS = setOf("read_file", "rg_search")
+        private val LOOKUPS = setOf("read_file", "rg_search", PlaceSearch.NAME)
     }
 }
 
