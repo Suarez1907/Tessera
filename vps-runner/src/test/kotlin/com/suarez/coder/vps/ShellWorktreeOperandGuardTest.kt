@@ -114,6 +114,57 @@ class ShellWorktreeOperandGuardTest {
         }
     }
 
+    /** All of these stopped a recorded job. */
+    @Test
+    fun codeForAnotherInterpreterIsNoListOfPaths() {
+        for (code in listOf(
+            "print(sum(p) / len(p), total /count)",
+            "print('/'.join(parts), path.split(\"/\"))",
+            "rows = re.findall('<tr>(.*?)</tr>', page); link = '</a>'",
+            "url = 'https://example.org/home/x'; r = f\"{base}/etc\"",
+            "open('veri/ozet.md', 'w').write('1/2')",
+            "names = [n.replace('.', '/', 1) for n in names]; print('find it: ' + str(a / b))",
+            "print('ls gives', total / count, 'rows')",
+        )) {
+            assertNull(code, check("python3 - <<'PY'\n$code\nPY\n"))
+            assertNull(code, check("cd app && python3 - <<PY | tail -3\n$code\nPY\necho ok"))
+        }
+        assertNull(check("""python3 -c "import re; print(re.sub('</a>', '', 'x'), 6 / 3)""""))
+        assertNull(check("""node -e 'console.log(6 / 3, "/".length)'"""))
+        assertNotNull(check("curl -s -o /etc/x https://example.org; rm -f /dev/null"))
+        assertNull(check("curl -s -o /dev/null -w '%{http_code}' https://example.org; python3 x.py > /dev/null 2>&1"))
+    }
+
+    @Test
+    fun codeForAnotherInterpreterStillStaysInTheWorktree() {
+        for (code in listOf(
+            "open('/etc/passwd').read()",
+            "os.listdir('/')",
+            "for x in os.walk(\"/\"): pass",
+            "glob.glob('/*/passwd')",
+            "open('../other/a.txt')",
+            "Path('src/../../b')",
+            "os.path.expanduser('~/.ssh')",
+            "subprocess.run('cat /etc/passwd', shell=True)",
+            "os.makedirs('/no-such-folder/x')",
+            "open('/no-such-folder.txt', 'w')",
+            "Path('/tmp/x').write_text('a')",
+            "os.system('rm -rf /')",
+            "subprocess.run(['rm', '-rf', '/'])",
+            "subprocess.run('ls / | head', shell=True)",
+            "require('child_process').execSync('du -sh /*')",
+            "shutil.copy('a.txt', '/etc/cron.d/a')",
+            "os.chdir('..')",
+        )) {
+            assertNotNull(code, check("python3 - <<'PY'\n$code\nPY\n"))
+        }
+        assertNotNull(check("timeout 5 python3 -c \"print(open('/etc/passwd').read())\""))
+        assertNotNull("the command after the code", check("python3 - <<'PY'\nprint(1 / 2)\nPY\ncat /etc/passwd"))
+        assertNotNull("the shell fills this in", check("python3 - <<PY\nprint('$(cat /etc/passwd)')\nPY\n"))
+        assertNotNull("this is code for the shell", check("bash -c \"python3 x.py; ls /etc\""))
+        assertNull("inside is inside", check("python3 - <<'PY'\nPath('src/../b')\nPY\n"))
+    }
+
     @Test
     fun aCdToAFolderThatDoesNotExistIsHarmless() {
         assertNull(check("cd /no-such-folder/repo 2>/dev/null || pwd; ls"))

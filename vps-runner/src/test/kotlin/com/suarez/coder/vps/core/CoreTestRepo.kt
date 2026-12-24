@@ -7,9 +7,10 @@ import java.io.File
 /** A small real git repository with a `gradlew` that behaves as a test tells it to. */
 internal class CoreTestRepo(
     val root: File,
+    patienceMs: Long = LongCommands.PATIENCE_MS,
 ) {
     val tools = VpsLocalTools(root = root)
-    val toolbox = CoreToolbox(root, tools)
+    val toolbox = CoreToolbox(root, tools, shell = CoreShell(root, tools, patienceMs = patienceMs))
 
     init {
         git("init", "-q")

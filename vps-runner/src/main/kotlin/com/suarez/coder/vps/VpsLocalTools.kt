@@ -201,6 +201,15 @@ class VpsLocalTools(
             timeoutSec: Int,
             environment: Map<String, String>,
         ): CommandResult = run(command, workdir, timeoutSec)
+
+        /** [onOutput] gets the output as it comes, from another thread. */
+        fun run(
+            command: String,
+            workdir: File,
+            timeoutSec: Int,
+            environment: Map<String, String>,
+            onOutput: ((String) -> Unit)?,
+        ): CommandResult = run(command, workdir, timeoutSec, environment)
     }
 
     /** Godot repositories: runs the repo's headless CI checks; `run_gradle` uses it when there is no Gradle wrapper. */
@@ -1391,12 +1400,14 @@ class VpsLocalTools(
     internal fun runRawShell(
         command: String,
         timeoutSec: Int = 300,
+        /** Gets the output as it comes, before anything in it is hidden. */
+        onOutput: ((String) -> Unit)? = null,
     ): CommandResult {
-        val timeout = timeoutSec.coerceIn(5, 900)
+        val timeout = timeoutSec.coerceIn(5, 1_800)
         // Two Gradle builds at once would compile everything twice.
         if (GRADLE_CALL.containsMatchIn(command)) gradlePrewarm?.awaitFinished()
         prepareFor(command)
-        val raw = shellRunner.run(command, root, timeout, commandEnvironment())
+        val raw = shellRunner.run(command, root, timeout, commandEnvironment(), onOutput)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         return CommandResult(raw.exitCode, redacted + networkNote(raw.output))
     }
@@ -4408,6 +4419,7 @@ class VpsLocalTools(
          * Rejects filesystem operands which resolve outside the assigned job worktree.
          * Heredoc bodies and the search pattern / sed script / echo text of rg, grep, sed, awk and echo are data, not
          * operands, so `rg "/v2/jobs"` passes. Every other word, quoted or not, is still checked: `cat "/etc/passwd"` is blocked.
+         * Code for another interpreter has a rule of its own, see [ScriptPaths].
          */
         internal fun shellWorktreeBlockReason(
             command: String,
@@ -4419,7 +4431,10 @@ class VpsLocalTools(
             val others = alsoAllowed.map { it.canonicalFile }
             // A slash behind `*`, `?` or `]` goes on with a relative pattern such as `*/build/*`.
             val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/*?\]-])/(?:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)""")
-            for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(command))) {
+            val isInside = { file: File -> file == root || file.path.startsWith(rootPrefix) || others.any(file::startsWith) }
+            val (shell, programs) = ScriptPaths.split(command)
+            programs.forEach { code -> ScriptPaths.blockReason(code, root, isInside)?.let { return it } }
+            for (tokens in splitShellCommandSegmentsDetailed(stripHeredocBodies(shell))) {
                 val words = tokens.map { it.text }
                 val leadingEnvCount = words.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size
                 val dataIndexes = searchPatternOperandIndexes(tokens, leadingEnvCount) + filePatternIndexes(words, leadingEnvCount)
@@ -4430,8 +4445,13 @@ class VpsLocalTools(
                         tokenIndex < leadingEnvCount ||
                         tokenIndex in dataIndexes ||
                         isCdToNowhere(words, leadingEnvCount, tokenIndex) ||
-                        WorktreeShellAllowlist.isDevNullRedirection(words, tokenIndex)
+                        WorktreeShellAllowlist.isDevNullRedirection(words, tokenIndex) ||
+                        WorktreeShellAllowlist.isStreamOption(words, tokenIndex)
                     ) {
+                        continue
+                    }
+                    if (ScriptPaths.isCode(words, leadingEnvCount, tokenIndex)) {
+                        ScriptPaths.blockReason(token, root, isInside)?.let { return it }
                         continue
                     }
                     val dockerHost = WorktreeShellAllowlist.dockerVolumeHost(words, tokenIndex)
@@ -4477,7 +4497,7 @@ class VpsLocalTools(
                         val candidate = match.value.trimEnd(',', ':', '.', ']', '}')
                         if (candidate == "/") return "Worktree dışındaki / yoluna erişim yasak"
                         val resolved = runCatching { File(candidate).canonicalFile }.getOrNull() ?: continue
-                        if (resolved != root && !resolved.path.startsWith(rootPrefix) && others.none { resolved.startsWith(it) }) {
+                        if (!isInside(resolved)) {
                             return "Worktree dışındaki yola erişim yasak: $candidate${sharedTmpHint(candidate)}"
                         }
                     }
@@ -5299,6 +5319,7 @@ class VpsLocalTools(
             timeoutLabel: String,
             maxOutputChars: Int,
             keepTail: Boolean = false,
+            onOutput: ((String) -> Unit)? = null,
         ): CommandResult {
             val pb =
                 ProcessBuilder(args)
@@ -5325,6 +5346,7 @@ class VpsLocalTools(
                                 val n = r.read(tmp)
                                 if (n < 0) break
                                 synchronized(buf) { buf.append(tmp, n) }
+                                onOutput?.invoke(String(tmp, 0, n))
                             }
                         }
                     }
@@ -5405,6 +5427,14 @@ class VpsLocalTools(
                     workdir: File,
                     timeoutSec: Int,
                     environment: Map<String, String>,
+                ): CommandResult = run(command, workdir, timeoutSec, environment, null)
+
+                override fun run(
+                    command: String,
+                    workdir: File,
+                    timeoutSec: Int,
+                    environment: Map<String, String>,
+                    onOutput: ((String) -> Unit)?,
                 ): CommandResult {
                     val timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L
                     val sandboxedCommand =
@@ -5429,6 +5459,7 @@ class VpsLocalTools(
                         timeoutLabel = "${timeoutSec}s",
                         maxOutputChars = OUTPUT_CAP * 4,
                         keepTail = true,
+                        onOutput = onOutput,
                     )
                 }
             }

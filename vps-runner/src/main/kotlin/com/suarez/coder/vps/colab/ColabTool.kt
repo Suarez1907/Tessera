@@ -46,10 +46,9 @@ class ColabTool internal constructor(
     private var spentBefore = 0.0
     private var usedBefore = 0.0
 
-    /** Command, wanted files and start of what runs, for the calls that only wait on. */
+    /** Command and wanted files of what runs, for the calls that only wait on. */
     private var command = ""
     private var wanted: List<String> = emptyList()
-    private var startedMs = 0L
     private var isWholeTree = false
 
     private val spent: Double get() = spentBefore + (lease?.let { it.units - usedBefore } ?: 0.0)
@@ -63,6 +62,8 @@ class ColabTool internal constructor(
                 args.optBoolean("stop") -> follow(minutes = 0.0, stop = true)
                 else -> follow(minutes)
             }
+        } catch (e: Colab.Silent) {
+            Result("The connection to the machine fails right now (${e.message}). What runs there goes on. Call run_on_colab without a command to wait for it.")
         } catch (e: Colab.Refused) {
             Result("ERROR: ${e.message}")
         } catch (e: IOException) {
@@ -104,7 +105,6 @@ class ColabTool internal constructor(
         if (sending.gone.isNotEmpty()) ask.put("remove", JSONArray(sending.gone))
         // The build tells whether it passed, not the `tail` behind it.
         ask.put("command", if (BuildCommands.kindOfLine(asked) == null) asked else "set -o pipefail\n$asked")
-        startedMs = System.currentTimeMillis()
         lease.runs++
         lease.isRunning = true
         val until = endOf(minutes)
@@ -134,17 +134,23 @@ class ColabTool internal constructor(
         isStopped: Boolean = false,
     ): Result {
         var answer = first
-        while (!answer.optBoolean("done") && !isStopped && System.currentTimeMillis() < until && spent < colab.jobLimit) {
+        while (!answer.optBoolean("done") && !answer.optBoolean("unknown") && !isStopped && System.currentTimeMillis() < until && spent < colab.jobLimit) {
             answer = poll(lease, JSONObject().put("run", lease.runs), until)
+        }
+        if (answer.optBoolean("unknown")) {
+            lease.isRunning = false
+            return Result("ERROR: the command never got to the machine. Run it again.")
         }
         val isDone = answer.optBoolean("done")
         val log = logOf(answer)
+        // As the machine measured it: the time until the answer was here says little about the command.
+        val took = "${answer.optLong("took")} s"
         if (!isDone && !isStopped) {
             if (spent >= colab.jobLimit) {
                 colab.giveBack(lease)
                 return Result("${LIMIT_NOTE.format(Locale.ROOT, colab.jobLimit)} The command did not end before that, and the machine is given back.\n$log")
             }
-            return Result("still running after ${tookSec()} s on ${lease.machine.id} (${cost()}). Call run_on_colab without a command to wait on, or with stop=true to end it.\n$log")
+            return Result("still running after $took on ${lease.machine.id} (${cost()}). Call run_on_colab without a command to wait on, or with stop=true to end it.\n$log")
         }
         lease.isRunning = false
         val exitCode = if (isDone) answer.optInt("exit", 1) else STOPPED
@@ -154,7 +160,7 @@ class ColabTool internal constructor(
                 if (wanted.isEmpty() || !isDone) null else fetch(lease, answer),
                 if (withheld.isEmpty()) null else "[harness] Not sent, because such files hold keys: ${withheld.joinToString(", ")}",
             )
-        val text = (listOf("exit=$exitCode after ${tookSec()} s on ${lease.machine.id} (${cost()})" + if (isStopped) " stopped" else "", log) + notes).filter { it.isNotEmpty() }.joinToString("\n")
+        val text = (listOf("exit=$exitCode after $took on ${lease.machine.id} (${cost()})" + if (isStopped) " stopped" else "", log) + notes).filter { it.isNotEmpty() }.joinToString("\n")
         val isCheck = isDone && isWholeTree && BuildCommands.kindOfLine(command) != null && exitCode !in COULD_NOT_RUN
         return Result(text, if (isCheck) exitCode == 0 else null)
     }
@@ -287,8 +293,6 @@ class ColabTool internal constructor(
         return "Nothing runs${if (lease == null) ", and there is no machine" else " on the ${lease.machine.id} machine"}. $left. $limit, this one used %.2f.".format(Locale.ROOT, spent)
     }
 
-    private fun tookSec(): Long = (System.currentTimeMillis() - startedMs) / 1_000
-
     private fun cost(): String {
         val balance = colab.usage(Long.MAX_VALUE)?.balance
         return "%.2f units so far".format(Locale.ROOT, spent) + if (balance == null) "" else ", %.0f left".format(Locale.ROOT, balance)
@@ -302,7 +306,7 @@ class ColabTool internal constructor(
         internal const val MAX_MINUTES = 30.0
         private const val POLL_SEC = 25
         private const val ACCOUNT_AGE_MS = 60_000L
-        private const val DRIVE_SEC = 180L
+        private const val DRIVE_SEC = 90L
         private const val HEAD_BYTES = 4_000
         private const val TAIL_BYTES = 24_000
         private const val MAX_LOG = 20_000_000L

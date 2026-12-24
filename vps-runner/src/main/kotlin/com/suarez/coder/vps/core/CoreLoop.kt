@@ -32,7 +32,14 @@ internal class CoreLoop(
     /** True when the job is one message of a running chat, which may need an answer instead of work. */
     private val talk: Boolean = false,
 ) {
-    suspend fun run(session: CoreSession): CoreOutcome {
+    suspend fun run(session: CoreSession): CoreOutcome =
+        try {
+            work(session)
+        } finally {
+            toolbox.endCommands()
+        }
+
+    private suspend fun work(session: CoreSession): CoreOutcome {
         toolbox.sync(session)
         session.passes++
         session.finishRejections = 0
@@ -140,13 +147,17 @@ internal class CoreLoop(
         text: String,
     ): CoreOutcome {
         session.lastSummary = text
+        toolbox.endCommands()
         return outcome(session, CoreStop.ANSWERED)
     }
 
     /** Who asked something gets an answer for the money, not only the news that it is used up. Null when the model gives none. */
-    private suspend fun lastWord(session: CoreSession): CoreOutcome? {
+    private suspend fun lastWord(
+        session: CoreSession,
+        nudge: String = LAST_WORD,
+    ): CoreOutcome? {
         val before = session.messages.size
-        session.addUserMessage(LAST_WORD)
+        session.addUserMessage(nudge)
         session.turns++
         val startedNs = System.nanoTime()
         // The tools stay, because some providers refuse a conversation with calls but without tools. None of them runs.
@@ -166,6 +177,9 @@ internal class CoreLoop(
         session.messages += JSONObject().put("role", "assistant").put("content", text)
         return answered(session, text)
     }
+
+    /** What the user reads when a chat's money ends in the middle of a change. Null when the model says nothing. */
+    suspend fun partingWord(session: CoreSession): String? = lastWord(session, PARTING_WORD)?.summary
 
     /** Shows the user what the model writes on its way. */
     private fun say(
@@ -238,7 +252,7 @@ internal class CoreLoop(
         }
         session.turnResults = seen
         if (!accepted) {
-            val notes = layers.map { layer -> guarded(session, layer, "") { layer.afterTurn(session) } }.filter { it.isNotBlank() }
+            val notes = toolbox.commandNews(session) + layers.map { layer -> guarded(session, layer, "") { layer.afterTurn(session) } }.filter { it.isNotBlank() }
             if (notes.isNotEmpty()) {
                 val last = results.last()
                 last.put("content", last.optString("content") + notes.joinToString("") { "\n\n[harness] $it" })
@@ -273,23 +287,34 @@ internal class CoreLoop(
         summary: String,
     ): String? {
         if (session.finishRejections >= MAX_FINISH_REJECTIONS || host.isTakenBack()) return null
+        val running = toolbox.openCommands()
+        if (running.isNotEmpty()) return rejected(session, "commands", running)
+        if (toolbox.endCommands()) toolbox.sync(session)
         for (layer in layers) {
             val gaps = guarded(session, layer, emptyList()) { layer.onFinish(session, summary) }
             if (gaps.isEmpty()) continue
-            session.finishRejections++
-            host.emit(
-                "contract_check",
-                JSONObject()
-                    .put("turn", session.turns)
-                    .put("layer", layer.id)
-                    .put("nudge", session.finishRejections)
-                    .put("maxNudges", MAX_FINISH_REJECTIONS)
-                    .put("gapCount", gaps.size)
-                    .put("message", gaps.joinToString(" · ").take(300)),
-            )
-            return gaps.joinToString("\n", prefix = "FINISH REJECTED. Do this first, then call finish again:\n") { "- $it" }
+            return rejected(session, layer.id, gaps)
         }
         return null
+    }
+
+    private fun rejected(
+        session: CoreSession,
+        by: String,
+        gaps: List<String>,
+    ): String {
+        session.finishRejections++
+        host.emit(
+            "contract_check",
+            JSONObject()
+                .put("turn", session.turns)
+                .put("layer", by)
+                .put("nudge", session.finishRejections)
+                .put("maxNudges", MAX_FINISH_REJECTIONS)
+                .put("gapCount", gaps.size)
+                .put("message", gaps.joinToString(" · ").take(300)),
+        )
+        return gaps.joinToString("\n", prefix = "FINISH REJECTED. Do this first, then call finish again:\n") { "- $it" }
     }
 
     private fun limitReached(session: CoreSession): CoreStop? =
@@ -311,6 +336,7 @@ internal class CoreLoop(
                     "${usd(spent(session))} / ${if (limits.maxBudgetUsd > 0.0) usd(limits.maxBudgetUsd) else "sınırsız"} USD)",
             ),
         )
+        if (toolbox.endCommands()) toolbox.sync(session)
         layers.forEach { layer -> guarded(session, layer, Unit) { layer.onForcedStop(session, stop) } }
         return outcome(session, stop)
     }
@@ -481,6 +507,10 @@ internal class CoreLoop(
         const val LAST_WORD =
             "[harness] The budget of this message is used up, so this is your last reply and no tool runs any more. Answer the user now, in their language and as text: what you found, " +
                 "with files and lines, and what you could not look up. If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
+
+        const val PARTING_WORD =
+            "[harness] The budget of this message is used up, so this is your last reply and no tool runs any more. Your change is not delivered yet. It is kept in this chat, and the user can write again to go on " +
+                "from here. Tell them now, in their language and in a few short sentences: what is done, what is still open, and what you found out that matters for the rest."
 
         const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
         private const val IN_PARTS = "Write a long file in parts: create it with the first part, then add the rest with edit_file."

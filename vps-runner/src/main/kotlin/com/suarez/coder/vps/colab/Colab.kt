@@ -47,6 +47,11 @@ class Colab internal constructor(
         message: String,
     ) : IOException(message)
 
+    /** The machine did not answer, and nobody knows what it does. A command that runs there goes on. */
+    internal class Silent(
+        message: String,
+    ) : IOException(message)
+
     /** A machine that [owner], a chat or a job, has right now. */
     internal inner class Lease(
         val name: String,
@@ -296,7 +301,10 @@ class Colab internal constructor(
 
     internal fun rateOf(machine: ColabMachine): Double = synchronized(lock) { kept.optJSONObject("rates")?.optDouble(machine.id)?.takeIf { it > 0 } ?: machine.usualRate }
 
-    /** Runs the driver on the machine with [ask] and returns its answer. */
+    /**
+     * Runs the driver on the machine with [ask] and returns its answer. One connection in ten or so takes half a minute
+     * instead of a second or two, and another try is nearly always faster. The driver does nothing twice.
+     */
     internal fun drive(
         lease: Lease,
         ask: JSONObject,
@@ -307,10 +315,16 @@ class Colab internal constructor(
         val script = File.createTempFile("ask", ".py", program.transferDir())
         try {
             script.writeText("import base64, json\nASK = json.loads(base64.b64decode(\"$encoded\"))\n$DRIVER")
-            val answer = call(lease, "exec", "-s", lease.name, "-f", script.path, "--timeout", "0", timeoutSec = timeoutSec, last = mark)
-            val parts = answer.out.split(mark)
-            if (parts.size < 3) throw Refused("the machine did not answer: ${answer.problem}")
-            return JSONObject(String(Base64.getDecoder().decode(parts[parts.size - 2])))
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec)
+            var problem = ""
+            for (patience in CONNECT_SEC) {
+                val answer = call(lease, "exec", "-s", lease.name, "-f", script.path, "--timeout", "0", timeoutSec = timeoutSec, last = mark, connectSec = patience)
+                val parts = answer.out.split(mark)
+                if (parts.size > 2) return JSONObject(String(Base64.getDecoder().decode(parts[parts.size - 2])))
+                problem = answer.problem
+                if (System.nanoTime() > until) break
+            }
+            throw Silent(problem)
         } finally {
             script.delete()
         }
@@ -321,7 +335,7 @@ class Colab internal constructor(
         local: File,
         remote: String,
     ) {
-        val answer = call(lease, "upload", "-s", lease.name, local.path, remote.removePrefix("/"), timeoutSec = TRANSFER_SEC)
+        val answer = transfer(lease, "upload", "-s", lease.name, local.path, remote.removePrefix("/"))
         if (!answer.isGood) throw Refused("the files did not get there: ${answer.problem}")
     }
 
@@ -330,17 +344,23 @@ class Colab internal constructor(
         remote: String,
         local: File,
     ) {
-        val answer = call(lease, "download", "-s", lease.name, remote.removePrefix("/"), local.path, timeoutSec = TRANSFER_SEC)
+        val answer = transfer(lease, "download", "-s", lease.name, remote.removePrefix("/"), local.path)
         if (!answer.isGood || !local.isFile) throw Refused("the files did not come back: ${answer.problem}")
     }
+
+    private fun transfer(
+        lease: Lease,
+        vararg args: String,
+    ): ColabProgram.Answer = call(lease, *args, timeoutSec = TRANSFER_SEC).let { if (it.isGood) it else call(lease, *args, timeoutSec = TRANSFER_SEC) }
 
     private fun call(
         lease: Lease,
         vararg args: String,
         timeoutSec: Long,
         last: String? = null,
+        connectSec: Int = CONNECT_SEC.first(),
     ): ColabProgram.Answer {
-        val answer = program.run(*args, timeoutSec = timeoutSec, last = last)
+        val answer = program.run(*args, timeoutSec = timeoutSec, last = last, connectSec = connectSec)
         lease.lastUseMs = nowMs()
         if (!answer.isGood && LOST.containsMatchIn(answer.problem)) {
             giveBack(lease)
@@ -442,6 +462,9 @@ class Colab internal constructor(
         private const val CLOSE_MS = 20_000L
         private const val NEW_SEC = 240L
         private const val TRANSFER_SEC = 600L
+
+        /** How long each try waits for its connection. */
+        private val CONNECT_SEC = listOf(10, 10, 60)
         private const val MAX_CODE = 1_000
         private val ADDRESS = Regex("""https://accounts\.google\.com/\S+""")
         private val EMAIL = Regex("""Email: *(\S+@\S+)""")

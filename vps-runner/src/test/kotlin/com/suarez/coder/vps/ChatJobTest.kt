@@ -107,6 +107,27 @@ class ChatJobTest : ChatJobTestBase() {
     }
 
     @Test
+    fun aChangeThatUsesUpItsBudgetIsKeptAndTheUserHearsHowFarItIs() {
+        budget = 0.000_001
+        reply(edit("\"hello\"", "\"hello wrld\""))
+        reply(text = "hello() değişti ama testi henüz geçmiyor.")
+        val cut = say("hello() \"hello world\" döndürsün")
+
+        assertEquals(cut.trace(), "completed", cut.status)
+        val answer = cut.end().getString("answer")
+        assertTrue(answer, answer.startsWith("hello() değişti ama testi henüz geçmiyor.\n\nBu mesajın 0.00 \$ bütçesi burada doldu.") && "“Devam et” yazarsan" in answer)
+        assertTrue(lastSeen().last(), "It is kept in this chat" in lastSeen().last())
+        assertEquals("nothing half-done leaves the server", listOf("main"), remoteBranches())
+
+        budget = 1.0
+        reply(edit("\"hello wrld\"", "\"hello world\""))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        val job = say("devam et")
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(on("feat/chat-2", "Hello").orEmpty().contains("\"hello world\""))
+    }
+
+    @Test
     fun talkTurnsIntoWorkAndAFollowUpGoesOnInTheSameConversationAndPullRequest() {
         reply(text = "Selam!")
         say("selam")

@@ -3812,24 +3812,7 @@ class VpsWheelJobRunner(
             changedPaths: List<String>,
         ): TurnResult {
             val python3 = runCatching { tools.runShell("python3 -c 'import pytest'").exitCode == 0 }.getOrDefault(false)
-            val pytest = VpsLocalTools.pythonVerifyCommand(changedPaths, python3)
-            if (pytest == null) {
-                val note = "Gradle modülü değişmedi; Gradle doğrulaması atlandı"
-                ctx.emit(
-                    "verify",
-                    JSONObject()
-                        .put("task", "")
-                        .put("round", turn)
-                        .put("skipped", true)
-                        .put("message", note),
-                )
-                val skippedSummary = "SKIPPED — değişiklik hiçbir Gradle modülüne dokunmuyor; Gradle çalıştırılmadı."
-                if (securityGateBlocksNonGradle(workerMessages, skippedSummary)) return TurnResult.NEXT
-                handoffLedger.recordVerifiedFact(note)
-                verified = true
-                gradleSummary = skippedSummary
-                return TurnResult.NEXT
-            }
+            val pytest = VpsLocalTools.pythonVerifyCommand(changedPaths, python3) ?: return nothingToVerify(workerMessages, "Gradle modülü değişmedi; Gradle doğrulaması atlandı")
             ctx.emit(
                 "verify",
                 JSONObject()
@@ -3839,6 +3822,7 @@ class VpsWheelJobRunner(
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
             val result = tools.runShell(pytest)
+            if (result.exitCode == NO_PYTHON_TESTS) return nothingToVerify(workerMessages, "Değişen klasörlerde Python testi yok; yerel doğrulama atlandı")
             val tail = result.output.lines().takeLast(40).joinToString("\n").take(1_500)
             ctx.emit(
                 "gradle",
@@ -3865,6 +3849,26 @@ class VpsWheelJobRunner(
             handoffLedger.recordVerifiedFact("pytest geçti · $pytest · exit=0")
             handoffLedger.clearOpenFailures("gradle")
             bus.markVerifierPassed()
+            return TurnResult.NEXT
+        }
+
+        private suspend fun nothingToVerify(
+            workerMessages: AppendOnlyTail,
+            note: String,
+        ): TurnResult {
+            ctx.emit(
+                "verify",
+                JSONObject()
+                    .put("task", "")
+                    .put("round", turn)
+                    .put("skipped", true)
+                    .put("message", note),
+            )
+            val skippedSummary = "SKIPPED — değişiklik hiçbir Gradle modülüne dokunmuyor; Gradle çalıştırılmadı."
+            if (securityGateBlocksNonGradle(workerMessages, skippedSummary)) return TurnResult.NEXT
+            handoffLedger.recordVerifiedFact(note)
+            verified = true
+            gradleSummary = skippedSummary
             return TurnResult.NEXT
         }
 
@@ -5951,8 +5955,18 @@ class VpsWheelJobRunner(
                         // Without a change there is nothing to build.
                         if (outcome.stop == CoreStop.BUDGET && outcome.changedFiles.isEmpty() && heldPrUrl == null) throw StopException(broke)
                         finalVerify(mailbox)
+                        val broken = outcome.stop == CoreStop.BUDGET
+                        // Nobody said that this change is finished, and no build or test speaks for it. The chat keeps it, and the user hears how far it is.
+                        if (broken && chat != null && heldPrUrl == null && (!verified || gradleSummary.startsWith("SKIPPED"))) {
+                            verified = false
+                            readMail()
+                            val words = core.partingWord(session)
+                            keep()
+                            answerInChat(outcome.copy(summary = listOfNotNull(words, unfinishedNote(spec.maxBudgetUsd)).joinToString("\n\n")))
+                            return true
+                        }
                         if (verified) break
-                        if (outcome.stop == CoreStop.BUDGET) throw StopException(broke)
+                        if (broken) throw StopException(broke)
                         coreGaveUp = whyNotDelivered(outcome)
                         if (outcome.stop != CoreStop.FINISHED && !takenBack) break
                         // The final check may have moved the job to a stronger model by itself. That one goes on in this conversation.
@@ -5984,6 +5998,10 @@ class VpsWheelJobRunner(
             completeJob()
             return true
         }
+
+        private fun unfinishedNote(budgetUsd: Double): String =
+            "Bu mesajın ${"%.2f".format(Locale.US, budgetUsd)} \$ bütçesi burada doldu. Değişiklik bu sohbette duruyor, henüz PR açılmadı. " +
+                "“Devam et” yazarsan yeni bütçeyle kaldığı yerden sürer. Sınırı Ayarlar → Talimatlar ve bütçe sayfasından değiştirebilirsin."
 
         /** Why the core's work did not get as far as a delivery, for the user. */
         private var coreGaveUp: String? = null
@@ -9727,6 +9745,9 @@ class VpsWheelJobRunner(
 
         /** Core passes in a row that may end with a red check and no change before delivery gives up. */
         private const val MAX_IDLE_CORE_PASSES = 2
+
+        /** How pytest says that it found no test. */
+        private const val NO_PYTHON_TESTS = 5
         private const val CARGO_DEBUG_INFO = "CARGO_PROFILE_DEV_DEBUG"
         private const val CARGO_TIMEOUT_SEC = 900
         private val CORE_PREVIEW_KEYS = listOf("argsPreview", "target", "preview", "tail", "diff", "advice")

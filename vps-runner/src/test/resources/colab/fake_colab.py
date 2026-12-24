@@ -1,5 +1,5 @@
 """Stands in for Google's `colab` program: its words, its exit codes, and one machine per session, which is this computer."""
-import json, os, shutil, subprocess, sys
+import json, os, shutil, subprocess, sys, time
 
 HOME, args = sys.argv[1], sys.argv[2:]
 RATES = {"NONE": 0.08, "T4": 1.2, "L4": 1.9, "H100": 18.0}
@@ -63,6 +63,15 @@ elif args[0] == "sessions":
 elif name not in machines:
     fail("Session '%s' not found." % name)
 elif args[0] == "exec":
+    # A connection that comes too late, or one that is lost on the way back. The real program then says so and never ends.
+    isLate = int(os.environ["REQUEST_TIMEOUT"]) < control.get("connectSec", 0)
+    lost = control.get("lostAnswers", 0)
+    if lost:
+        save("control.json", dict(control, lostAnswers=lost - 1))
+        subprocess.run([sys.executable, option("-f")], stdout=subprocess.DEVNULL)
+    if isLate or lost:
+        print("Traceback (most recent call last):\n  File \"runtime.py\", line 305, in next_message\nRuntimeError: Connection was lost.", file=sys.stderr, flush=True)
+        time.sleep(120)
     sys.exit(subprocess.run([sys.executable, option("-f")]).returncode)
 elif args[0] == "upload":
     shutil.copyfile(args[-2], "/" + args[-1])
