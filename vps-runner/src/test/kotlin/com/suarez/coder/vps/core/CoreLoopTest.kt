@@ -372,6 +372,52 @@ class CoreLoopTest {
         assertEquals(CoreStop.TURNS, run(ScriptedHost(work, work, work), limits = CoreLimits(maxTurns = 2)).stop)
     }
 
+    @Test
+    fun aQuestionThatUsesUpTheBudgetIsAnsweredWithWhatWasFound() {
+        val look = { reply(call("run_shell", "command" to "true"), cost = 0.6)() }
+        val small = CoreLimits(maxTurns = 20, maxBudgetUsd = 1.0)
+
+        fun ask(
+            vararg last: () -> CoreReply,
+            session: CoreSession = CoreSession("sys", "why?"),
+        ): Pair<ScriptedHost, CoreOutcome> = ScriptedHost(look, look, *last).let { host -> host to runBlocking { loop(host, limits = small, talk = true).run(session) } }
+        val chat = CoreSession("sys", "why?")
+        val (host, out) = ask(reply(text = "Found it in A.kt:3."), session = chat)
+        assertEquals(CoreStop.ANSWERED to "Found it in A.kt:3.", out.stop to out.summary)
+        assertTrue(host.requests.last().last(), "The budget of this message is used up" in host.requests.last().last())
+        assertEquals("the chat goes on from the answer", "Found it in A.kt:3.", chat.messages.last().getString("content"))
+
+        // A model that wants to look on gets no more tools, and its call must not stay open in the chat.
+        assertEquals(CoreStop.ANSWERED to "It is A.", ask(reply(call("finish", "summary" to "It is A."))).second.let { it.stop to it.summary })
+        val silent = CoreSession("sys", "why?")
+        assertEquals(CoreStop.BUDGET, ask(look, session = silent).second.stop)
+        assertEquals("tool", silent.messages.last().getString("role"))
+        assertEquals("a job that is no talk ends as before", CoreStop.BUDGET, run(ScriptedHost(look, look), limits = small).stop)
+    }
+
+    /** The same long result again costs its tokens in every later reply and shows a model that goes in circles its own circle. */
+    @Test
+    fun aResultThatStandsInTheConversationIsNotWrittenAgain() {
+        repo.write("a.txt", (1..60).joinToString("\n") { "line number $it" } + "\n")
+        val read = call("read_file", "path" to "a.txt")
+
+        fun results(vararg replies: () -> CoreReply): List<String> {
+            val session = CoreSession("sys", "do it")
+            run(ScriptedHost(*replies, reply(call("finish", "summary" to "ok"))), session = session)
+            return session.messages.filter { it.optString("role") == "tool" && it.optString("name") != "finish" }.map { it.getString("content") }
+        }
+        val again = results(reply(read, read), reply(read))
+        assertTrue(again[0], "60|line number 60" in again[0])
+        assertEquals(listOf(CoreLoop.SAME_AGAIN, CoreLoop.SAME_AGAIN), again.drop(1))
+
+        val other = results(reply(read), reply(call("read_file", "path" to "a.txt", "start_line" to 2, "end_line" to 50)), reply(call("run_shell", "command" to "echo more >> a.txt"), read))
+        assertTrue("another part and a changed file are new", "50|line number 50" in other[1] && "61|more" in other[3])
+
+        val misfit = call("edit_file", "path" to "a.txt", "old_string" to "line nmber 7", "new_string" to "x")
+        val afterMisfit = results(reply(read), reply(misfit), reply(read))
+        assertTrue("an edit that did not fit is put right with the exact text", "7|line number 7" in afterMisfit[2])
+    }
+
     private class Broken(
         private val error: Throwable,
     ) : CoreLayer {

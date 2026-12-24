@@ -298,6 +298,19 @@ class CoreLayersTest {
         }
 
     @Test
+    fun inAChatWithoutAnEditTheMoneyMayGoIntoAQuestion() =
+        runBlocking {
+            var spent = 0.7
+            val session = CoreSession("s", "t")
+
+            fun landing() = LandingLayer(CoreLimits(maxTurns = 1_000, maxBudgetUsd = 1.0), talk = true) { spent }
+            val notes = landing().let { listOf(it.afterTurn(session), it.also { spent = 0.95 }.afterTurn(session)) }
+            assertTrue("$notes", notes.all { it.contains("If the user asked a question") })
+            session.work.recordEdit("a.kt", "tree")
+            assertFalse(landing().afterTurn(session).contains("question"))
+        }
+
+    @Test
     fun aJobThatOnlyReadsIsAskedForItsAnswer() =
         runBlocking {
             var spent = 0.7

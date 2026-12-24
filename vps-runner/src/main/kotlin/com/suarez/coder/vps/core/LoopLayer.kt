@@ -7,13 +7,15 @@ import org.json.JSONObject
  * conversation did not show before. Comparing the calls is not enough: a small model in such a loop changes its command
  * a little every time and gets the same lines back.
  *
- * After a few idle turns in a row the model is told so. When it goes on all the same, these turns are cut from the end of
+ * After a few idle turns in a row the model is told so. When it goes on all the same, or makes the same calls over and over, these turns are cut from the end of
  * the conversation and one message lists them instead. Small models copy what they see themselves doing, so a page of
  * near-equal calls invites the next one; the list stays, because a model that cannot see what it tried tries it again.
  * Only the end is cut, so the cached beginning keeps its bytes. Nothing is forbidden, and the job is not ended.
  */
 internal class LoopLayer(
     private val host: CoreHost,
+    /** In a chat the reading may be for a question, so the advice has a way out for that. */
+    private val talk: Boolean = false,
 ) : CoreLayer {
     override val id = "loop"
     override val cost = LayerCost.FREE
@@ -24,6 +26,8 @@ internal class LoopLayer(
         val calls: List<String>,
         val news: List<String>,
         val failedEdit: Boolean,
+        /** True when the turn only looked something up. Waiting for a long command may well take the same call several times. */
+        val lookups: Boolean,
     )
 
     private val seen = HashSet<String>()
@@ -32,13 +36,19 @@ internal class LoopLayer(
     private var compactions = 0
     private var rewinds = 0
 
+    /** Old output was shortened, so reading it again does bring something back. */
+    private fun startAnewWhenShortened(session: CoreSession) {
+        if (session.compactions == compactions) return
+        compactions = session.compactions
+        seen.clear()
+        idle.clear()
+    }
+
+    /** The last replies made the very same calls. A model that is caught in this does not get out by a word at the end. */
+    private val isCaught: Boolean get() = idle.size >= CAUGHT_AFTER && idle.takeLast(CAUGHT_AFTER).let { last -> last.all { it.lookups } && last.map { it.calls }.distinct().size == 1 }
+
     override suspend fun afterTurn(session: CoreSession): String {
-        if (session.compactions != compactions) {
-            // Old output was shortened, so reading it again does bring something back.
-            compactions = session.compactions
-            seen.clear()
-            idle.clear()
-        }
+        startAnewWhenShortened(session)
         var lines = 0
         val news = ArrayList<String>()
         for (result in session.turnResults) {
@@ -63,6 +73,7 @@ internal class LoopLayer(
                 calls = session.turnResults.map { describe(it.call) },
                 news = news,
                 failedEdit = session.turnResults.any { it.call.name == "edit_file" && it.text.startsWith("ERROR") },
+                lookups = session.turnResults.all { it.call.name in CoreLoop.LOOKUPS },
             )
         if (idle.size != NOTE_AFTER) return ""
         session.advisedAtTurn = session.turns
@@ -70,7 +81,8 @@ internal class LoopLayer(
     }
 
     override suspend fun beforeCall(session: CoreSession) {
-        if (idle.size < REWIND_AFTER || rewinds >= MAX_REWINDS) return
+        startAnewWhenShortened(session)
+        if (idle.size < REWIND_AFTER && !isCaught || rewinds >= MAX_REWINDS) return
         rewinds++
         val start = idle.first().start
         val cut = session.messages.subList(start, session.messages.size).toList()
@@ -103,6 +115,7 @@ internal class LoopLayer(
                 "The edit does not apply because old_string is not in the file as you wrote it. Read the lines you want to change once more and copy two or three of them exactly."
             session.work.green -> "The change is tested. If nothing in the task is still open, call finish."
             session.work.editSeq > 0 -> "Go on with the change: make the next edit, or run the test that covers it."
+            talk -> "If the user asked a question, answer it now from what you have read. If they asked for a change, name the files and functions you will change, and make the first edit in your next reply."
             else -> "You know enough to start: name the files and functions you will change, and make the first edit in your next reply. An edit that turns out wrong is quickly put right."
         }
 
@@ -115,6 +128,7 @@ internal class LoopLayer(
     companion object {
         private const val NOTE_AFTER = 4
         private const val REWIND_AFTER = 8
+        private const val CAUGHT_AFTER = 3
         private const val MAX_REWINDS = 3
 
         /** A turn with this many new lines, or fewer, taught the model next to nothing. */
@@ -132,6 +146,6 @@ internal class LoopLayer(
         private val LINE_PREFIX = Regex("""^\s*(?:[\w@./-]+:)?\d+[|:\t-]""")
 
         /** Lines the harness or the shell adds. They differ from call to call without saying anything new. */
-        private val NO_NEWS = Regex("""^(?:exit=|FILE |DIRECTORY |NO MATCHES|ERROR|SKIPPED|BLOCKED|FINISH REJECTED|BUILD SUCCESSFUL|BUILD FAILED|\.\.\. \[|\[)""")
+        private val NO_NEWS = Regex("""^(?:exit=|FILE |DIRECTORY |NO MATCHES|ERROR|SAME AS BEFORE|SKIPPED|BLOCKED|FINISH REJECTED|BUILD SUCCESSFUL|BUILD FAILED|\.\.\. \[|\[)""")
     }
 }

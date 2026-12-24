@@ -46,7 +46,10 @@ internal class CoreLoop(
                 session.hear(it)
                 announced = null
             }
-            limitReached(session)?.let { return forcedStop(session, it) }
+            limitReached(session)?.let { limit ->
+                val asked = talk && limit == CoreStop.BUDGET && session.work.editSeq == editsBefore && toolbox.changedPaths().isEmpty()
+                return (if (asked) lastWord(session) else null) ?: forcedStop(session, limit)
+            }
             compactor.compactIfNeeded(session, host::emit)
             layers.forEach { layer -> guarded(session, layer, Unit) { layer.beforeCall(session) } }
 
@@ -140,6 +143,30 @@ internal class CoreLoop(
         return outcome(session, CoreStop.ANSWERED)
     }
 
+    /** Who asked something gets an answer for the money, not only the news that it is used up. Null when the model gives none. */
+    private suspend fun lastWord(session: CoreSession): CoreOutcome? {
+        val before = session.messages.size
+        session.addUserMessage(LAST_WORD)
+        session.turns++
+        val startedNs = System.nanoTime()
+        // The tools stay, because some providers refuse a conversation with calls but without tools. None of them runs.
+        val reply =
+            try {
+                WrittenCalls.recovered(host.callWorker(session.messages.toList(), toolbox.definitions), toolbox.names)
+            } catch (_: IOException) {
+                null
+            }
+        reply?.let { account(session, it, startedNs) }
+        val finish = reply?.toolCalls?.map(ToolCallNormalizer::normalize)?.firstOrNull { it.name == FINISH }
+        val text = finish?.args?.optString("summary").orEmpty().ifBlank { reply?.text.orEmpty() }.trim()
+        if (text.isEmpty()) {
+            session.messages.subList(before, session.messages.size).clear()
+            return null
+        }
+        session.messages += JSONObject().put("role", "assistant").put("content", text)
+        return answered(session, text)
+    }
+
     /** Shows the user what the model writes on its way. */
     private fun say(
         session: CoreSession,
@@ -156,6 +183,8 @@ internal class CoreLoop(
         var failedCheck = false
         val results = ArrayList<JSONObject>(reply.toolCalls.size)
         val seen = ArrayList<CoreToolResult>(reply.toolCalls.size)
+        // An edit that did not fit is often put right by reading the same lines again.
+        val readsAnew = session.turnResults.any { toolbox.isEdit(it.call) && it.text.startsWith("ERROR") }
         val pictures = LinkedHashMap<String, Picture>()
         for (raw in reply.toolCalls) {
             val call = ToolCallNormalizer.normalize(raw)
@@ -190,7 +219,11 @@ internal class CoreLoop(
                         outcome = runInterruptible(Dispatchers.IO) { toolbox.execute(told, session) }
                         outcome.failedEditPath?.let { failedEdit = it }
                         if (session.work.checks.size > checks) failedCheck = session.work.lastCheck?.passed == false
-                        if (swap == null) outcome.text else "${outcome.text}\n[harness] ${swap.note}"
+                        when {
+                            swap != null -> "${outcome.text}\n[harness] ${swap.note}"
+                            call.name in LOOKUPS && !readsAnew && stands(outcome.text, session.messages + results) -> SAME_AGAIN
+                            else -> outcome.text
+                        }
                     }
                 }
             emitToolResult(session, call, text, outcome, startedNs)
@@ -218,6 +251,12 @@ internal class CoreLoop(
         }
         return accepted
     }
+
+    /** True when a tool result in [messages] already says all of [text]. */
+    private fun stands(
+        text: String,
+        messages: List<JSONObject>,
+    ): Boolean = text.length >= MIN_REPEATED_CHARS && messages.any { it.optString("role") == "tool" && (it.opt("content") as? String)?.startsWith(text) == true }
 
     private suspend fun swapFor(
         session: CoreSession,
@@ -433,6 +472,15 @@ internal class CoreLoop(
         /** Message keys that carry the model's private reasoning, per provider. */
         val REASONING_KEYS =
             listOf("reasoning_content", "converse_reasoning_blocks", ClaudeMessagesClient.BLOCKS, "reasoning", "reasoning_details", "thinking", "thinking_signature")
+
+        /** Tools that only show something, so the same result may be told by pointing to it. */
+        val LOOKUPS = setOf("read_file", "rg_search")
+        private const val MIN_REPEATED_CHARS = 400
+        const val SAME_AGAIN =
+            "SAME AS BEFORE: this shows exactly what you already have. The result stands further up in this conversation and is still right, so use it from there, or look for something else."
+        const val LAST_WORD =
+            "[harness] The budget of this message is used up, so this is your last reply and no tool runs any more. Answer the user now, in their language and as text: what you found, " +
+                "with files and lines, and what you could not look up. If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
 
         const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
         private const val IN_PARTS = "Write a long file in parts: create it with the first part, then add the rest with edit_file."

@@ -89,6 +89,31 @@ class LoopLayerTest {
             assertEquals(listOf(false, false, false, true), notes.map { it.isNotEmpty() })
         }
 
+    /** Seen with a real model: seven replies with the same three calls, each of them with 9,000 tokens of results. */
+    @Test
+    fun aModelThatMakesTheSameCallsOverAndOverIsTakenOutOfItEarly() =
+        runBlocking {
+            turn("same", lines(1..20), tool = "read_file")
+            val before = session.messages.size
+            repeat(3) { turn("same", CoreLoop.SAME_AGAIN, tool = "read_file") }
+            layer.beforeCall(session)
+            assertEquals(1, host.events.count { it.first == "core_rewind" })
+            assertEquals(before + 1, session.messages.size)
+            // Waiting for a command that runs elsewhere looks the same, and is right.
+            repeat(4) { turn("", "still running", tool = "run_on_colab") }
+            layer.beforeCall(session)
+            assertEquals(1, host.events.count { it.first == "core_rewind" })
+        }
+
+    @Test
+    fun inAChatTheAdviceKnowsThatItMayBeAQuestion() =
+        runBlocking {
+            val inChat = LoopLayer(host, talk = true)
+            session.turnResults = listOf(CoreToolResult(CoreToolCall("c", "read_file", JSONObject()), CoreLoop.SAME_AGAIN))
+            val note = (1..4).map { inChat.afterTurn(session) }.last()
+            assertTrue(note, "answer it now" in note)
+        }
+
     @Test
     fun afterAShorteningOldLinesAreNewAgain() =
         runBlocking {

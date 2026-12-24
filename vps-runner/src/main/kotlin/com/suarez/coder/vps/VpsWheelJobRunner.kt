@@ -5946,9 +5946,12 @@ class VpsWheelJobRunner(
                             heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
                             break@delivery
                         }
+                        val broke = "Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd)
+                        // Without a change there is nothing to build.
+                        if (outcome.stop == CoreStop.BUDGET && outcome.changedFiles.isEmpty() && heldPrUrl == null) throw StopException(broke)
                         finalVerify(mailbox)
                         if (verified) break
-                        if (outcome.stop == CoreStop.BUDGET) throw StopException("Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd))
+                        if (outcome.stop == CoreStop.BUDGET) throw StopException(broke)
                         coreGaveUp = whyNotDelivered(outcome)
                         if (outcome.stop != CoreStop.FINISHED && !takenBack) break
                         // The final check may have moved the job to a stronger model by itself. That one goes on in this conversation.

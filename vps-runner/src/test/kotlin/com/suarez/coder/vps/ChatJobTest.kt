@@ -69,6 +69,29 @@ class ChatJobTest : ChatJobTestBase() {
     }
 
     @Test
+    fun aQuestionThatUsesUpItsBudgetIsStillAnsweredAndNothingIsBuilt() {
+        budget = 0.000_001
+        reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"), text = "Bakıyorum.")
+        reply(text = "Bütçe bitti. Gördüğüm kadarıyla `hello()` \"hello\" döndürüyor.")
+
+        val job = say("hello() ne döndürüyor?")
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(job.end().getString("answer"), "Gördüğüm kadarıyla" in job.end().getString("answer"))
+        assertEquals("one look and one answer", 2, requests.size)
+        assertTrue(lastSeen().last(), "budget of this message is used up" in lastSeen().last())
+        assertEquals(emptyList<String>(), testRuns())
+        assertEquals(listOf("main"), remoteBranches())
+
+        // A model that gives no answer even then ends the job without a build of files nobody touched.
+        reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"))
+        reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"))
+        val silent = say("peki neden?")
+        assertTrue(silent.trace(), "Bot bütçesi" in silent.end().getString("message"))
+        assertEquals(emptyList<String>(), testRuns())
+    }
+
+    @Test
     fun talkTurnsIntoWorkAndAFollowUpGoesOnInTheSameConversationAndPullRequest() {
         reply(text = "Selam!")
         say("selam")
