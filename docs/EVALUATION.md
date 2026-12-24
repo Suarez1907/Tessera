@@ -27,8 +27,9 @@ Kural: yeni bir ölçüm gerekiyorsa önce bu tabloda bir satırın sorusuna uyu
 | Telefonun eski 40 dosyalık dizini | 0 | 0 | Aranan dosya o 40 dosyanın içinde hiç yoktu. Kaldırıldı. |
 | EmbeddingGemma 2, Türkçe istekle | – | 13 | Parça başına yaklaşık 1 sn |
 | Nova 2 Lite çevirir, kelime ve commit geçmişi | 7 | 19 | 1,2 sn |
-| Ergo çevirir, kelime ve commit geçmişi | 10 | 25 | 2,7 sn, çalışma kopyası hazırlanırken |
-| Ergo çevirir, üstüne MiniLM | 15 | 26 | Kullanılan |
+| Ergo çevirir, kelime ve commit geçmişi | 8 | 22 | 2,0 sn, çalışma kopyası hazırlanırken |
+| Ergo çevirir, üstüne MiniLM | 11 | 26 | Kullanılan |
+| Aynısı, istek "hangi dosyalar değişmeli?" diye sorulunca | 11 | 28 | Çeviri istemi düzelmeden önce 19'du: model soruyu cevaplıyordu |
 
 Satırlar Python denemesinden. Uygulamadaki Kotlin kodu, daha zayıf bir toplu çeviriyle 13 ve 24 buldu; aynı çeviriyle deneme 27 bulmuştu. Yöntem bu 42 istekle seçildiği için yeni isteklerde sonuç biraz daha düşük olabilir.
 

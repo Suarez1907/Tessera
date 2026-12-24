@@ -10,8 +10,8 @@ import kotlin.math.sqrt
  * part of the code stands in its history more often than in the code.
  *
  * Measured on 42 requests taken from commits of this repository, with the code and the history as they were before each and
- * put into English by Ergo: a file that had to change was among the first five 25 times, and 26 times together with
- * [Meaning], which also brought it to the first place 15 times instead of 10.
+ * put into English by Ergo: a file that had to change was among the first five 22 times, and 26 times together with
+ * [Meaning].
  */
 internal class PlaceSearch(
     private val root: File,

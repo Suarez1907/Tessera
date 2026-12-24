@@ -95,10 +95,12 @@ class PlaceSearchTest {
         assertFalse(RequestWords.isWorthASearch("merhaba nasılsın"))
         assertEquals(null, RequestWords.question("The jobs in the queue are gone when the server is restarted, so fix it"))
         val asked = RequestWords.question("Kuyruktaki işler kayboluyor")!!
-        assertEquals("Kuyruktaki işler kayboluyor", asked[1].getString("content"))
+        assertEquals("<message>\nKuyruktaki işler kayboluyor\n</message>", asked[1].getString("content"))
         assertFalse("running chat" in asked[0].getString("content"))
         assertTrue("running chat" in RequestWords.question("Kuyruktaki işler kayboluyor", goesOn = true)!![0].getString("content"))
         assertEquals("", RequestWords.read(" - \n"))
         assertEquals("Jobs in the queue get lost", RequestWords.read("Jobs in the queue\nget lost\n"))
+        assertEquals("", RequestWords.read("Depo yapısı görünmediği için kesin dosya ve fonksiyon adı veremem; `council` modüllerini paylaşın."))
+        assertTrue(RequestWords.read("Bahçıvan (Gardener) should not crash when an error occurs, exception handling").startsWith("Bahçıvan"))
     }
 }

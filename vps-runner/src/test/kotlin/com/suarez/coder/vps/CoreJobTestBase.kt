@@ -64,7 +64,7 @@ abstract class CoreJobTestBase {
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val body = JSONObject(request.body.readUtf8())
-                    if ("Translate it into plain English" in body.optJSONArray("messages")?.optJSONObject(0)?.optString("content").orEmpty()) {
+                    if ("You translate messages so that a search" in body.optJSONArray("messages")?.optJSONObject(0)?.optString("content").orEmpty()) {
                         wordQuestions += body.getJSONArray("messages").getJSONObject(1).getString("content")
                         return MockResponse().setResponseCode(200).setBody(response(text = words).toString())
                     }

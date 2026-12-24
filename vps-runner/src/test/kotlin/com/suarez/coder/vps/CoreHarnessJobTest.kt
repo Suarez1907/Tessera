@@ -517,7 +517,7 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         reply(call("finish", "summary" to "Tamam."))
         val job = run(spec(prompt = "Vedalaşma metni yanlış, onu düzelt"))
         assertEquals(job.trace(), "completed", job.status)
-        assertEquals(listOf("Vedalaşma metni yanlış, onu düzelt"), wordQuestions.toList())
+        assertEquals(listOf("<message>\nVedalaşma metni yanlış, onu düzelt\n</message>"), wordQuestions.toList())
         val places = job.payloads("places").single()
         assertEquals("src/main/kotlin/demo/Bye.kt", places.getJSONArray("files").getString(0))
         val first = requests.first().getJSONArray("messages").toString()
