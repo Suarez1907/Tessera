@@ -132,6 +132,7 @@ class ChatViewModel(
             own = { com.suarez.coder.execution.AbilitiesToShare(agent.tools.skills?.globals().orEmpty(), com.suarez.coder.mcp.McpRegistry.serversFromJson(settings.mcpServers)) },
         )
     }
+    val colabCtl by lazy { ColabController(viewModelScope) { if (settings.sandboxUrl.isBlank()) null else buildPersistentRunnerClient(runnerAddress) } }
     val mcp by lazy { McpController(viewModelScope, settings, { agent.tools }, { refreshSettings() }) }
     val edgeModels by lazy { EdgeModelController(getApplication(), viewModelScope, settings) { refreshSettings() } }
     val evals by lazy { EvalController(getApplication(), viewModelScope, settings, evoStore) { evoStatus = it } }

@@ -10,6 +10,7 @@ import com.suarez.coder.vps.abilities.Abilities
 import com.suarez.coder.vps.bench.BenchmarkCompareHandler
 import com.suarez.coder.vps.benchmark.BenchmarkScorecard
 import com.suarez.coder.vps.benchmark.BenchmarkScorecardAggregator
+import com.suarez.coder.vps.colab.Colab
 import com.suarez.coder.vps.benchmark.BenchmarkSuiteCatalog
 import com.suarez.coder.vps.chat.ChatConfirmOutcome
 import com.suarez.coder.vps.chat.ChatLlmClient
@@ -61,6 +62,8 @@ import java.util.concurrent.Executors
  *  - `POST /v2/jobs/warm`                 → the user is typing; gets the repository and the model's connection ready
  *  - `GET|PUT /v2/abilities`, `DELETE /v2/abilities/tools/{name}`, `POST /v2/abilities/services/{name}`
  *                                         → programs, skills and services that jobs can use
+ *  - `GET|PUT|DELETE /v2/colab`, `POST /v2/colab/connect`, `POST /v2/colab/code`, `DELETE /v2/colab/machines/{name}`
+ *                                         → the user's Google Colab: signing in, what is left, and the machines of jobs
  *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
  *  - `GET  /v2/jobs/{id}/pictures/{n}`    → what the worker looked at in the step whose `tool_result` has `picture: n`
  */
@@ -103,6 +106,7 @@ class VpsHttpServer(
     private val chatExternalTools: Map<String, ChatToolExecutor> =
         VpsChatWebTools.defaultExecutors(File(toolWorkspacesRoot, "browser-screenshots")),
     private val abilities: Abilities? = null,
+    private val colab: Colab? = null,
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
     private val pendingJobStore = VpsPendingJobStore(File(toolWorkspacesRoot, "pending-jobs.json"))
@@ -226,6 +230,7 @@ class VpsHttpServer(
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/abilities") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/colab") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/queue") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/chat") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
@@ -357,6 +362,10 @@ class VpsHttpServer(
 
             path == "/v2/abilities" || path.startsWith("/v2/abilities/") -> {
                 routeAbilities(exchange, path)
+            }
+
+            path == "/v2/colab" || path.startsWith("/v2/colab/") -> {
+                routeColab(exchange, path)
             }
 
             path == "/v2/chat/sessions" && exchange.requestMethod == "POST" -> {
@@ -1094,6 +1103,50 @@ class VpsHttpServer(
                 sendJson(exchange, 405, JSONObject().put("ok", false).put("error", "Yöntem desteklenmiyor"))
             }
         }
+    }
+
+    /** The user's Google Colab: signing in, what is left of it, and the machines that jobs have right now. */
+    private fun routeColab(
+        exchange: HttpExchange,
+        path: String,
+    ) {
+        val name = path.removePrefix("/v2/colab").removePrefix("/")
+        val method = exchange.requestMethod
+        val isDone =
+            when {
+                colab == null -> {
+                    sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bu sunucuda Google Colab yok"))
+                    return
+                }
+
+                name.isEmpty() && method == "GET" -> true
+
+                name.isEmpty() && method == "PUT" -> {
+                    val limit = (readBoundedJson(exchange, MAX_COLAB_BYTES) ?: return).optDouble("jobLimit")
+                    if (!limit.isNaN()) colab.limitJobs(limit)
+                    !limit.isNaN()
+                }
+
+                name.isEmpty() && method == "DELETE" -> {
+                    colab.disconnect()
+                    true
+                }
+
+                name == "connect" && method == "POST" -> {
+                    colab.connect()
+                    true
+                }
+
+                name == "code" && method == "POST" -> colab.enter((readBoundedJson(exchange, MAX_COLAB_BYTES) ?: return).optString("code"))
+
+                name.startsWith("machines/") && method == "DELETE" -> colab.stop(name.removePrefix("machines/"))
+
+                else -> {
+                    sendJson(exchange, 405, JSONObject().put("ok", false).put("error", "Yöntem desteklenmiyor"))
+                    return
+                }
+            }
+        sendJson(exchange, if (isDone) 200 else 400, colab.toJson().put("ok", isDone))
     }
 
     /** Registers a job unless one for the same repo and branch, or of the same chat, is still active. Returns (job, null) or (null, activeId). */
@@ -2330,6 +2383,7 @@ class VpsHttpServer(
                 "/v2/queue",
             )
         private const val MAX_ABILITIES_BYTES = 8 * 1024 * 1024
+        private const val MAX_COLAB_BYTES = 8 * 1024
         private val JOB_POST_PATHS = setOf("/v2/jobs", "/v2/jobs/go-back", "/v2/jobs/warm")
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")

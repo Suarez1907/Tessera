@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Extension
@@ -120,6 +121,7 @@ import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.execution.ExecutionMode
+import com.suarez.coder.execution.RunnerColab
 import com.suarez.coder.llm.AmdTokenLabProvider
 import com.suarez.coder.llm.AnthropicClient
 import com.suarez.coder.llm.CredentialPoolManager
@@ -161,6 +163,7 @@ private enum class Page(
     SKILLS("Beceriler", Icons.Outlined.Star, TesseraTone.NPU),
     SERVICES("Bağlı hizmetler", Icons.Outlined.Extension, TesseraTone.BOTS),
     TOOLBOX("Araç Kutusu", Icons.Outlined.Build, TesseraTone.VPS),
+    COLAB("Google Colab", Icons.Outlined.Cloud, TesseraTone.COCKPIT),
     TEMPLATES("Hazır komutlar", Icons.Outlined.Terminal, TesseraTone.CHAT),
     EVOLUTION("Öz-gelişim", Icons.Outlined.AutoAwesome, TesseraTone.SETTINGS),
     SERVER("Sunucu", Icons.Outlined.Dns, TesseraTone.VPS),
@@ -173,7 +176,7 @@ private enum class Page(
 private val PAGE_GROUPS =
     listOf(
         "Yapay zekâ" to listOf(Page.PROVIDERS, Page.ROLE_ROUTING, Page.JOBS),
-        "Yetenekler" to listOf(Page.SKILLS, Page.SERVICES, Page.TOOLBOX, Page.TEMPLATES, Page.EVOLUTION),
+        "Yetenekler" to listOf(Page.SKILLS, Page.SERVICES, Page.TOOLBOX, Page.COLAB, Page.TEMPLATES, Page.EVOLUTION),
         "Bağlantılar" to listOf(Page.SERVER, Page.GITHUB),
         "Uygulama" to listOf(Page.LOOK, Page.PRIVACY),
         "Gelişmiş" to listOf(Page.PHONE),
@@ -304,6 +307,7 @@ fun SettingsScreen(
                                 Page.SKILLS -> SkillsPage(vm)
                                 Page.SERVICES -> ServicesPage(vm)
                                 Page.TOOLBOX -> ToolboxPage(vm, onWriteInChat)
+                                Page.COLAB -> ColabPage(vm, onWriteInChat)
                                 Page.TEMPLATES -> TemplatesPage(vm)
                                 Page.EVOLUTION -> EvolutionPage(vm)
                                 Page.SERVER -> ServerPage(vm)
@@ -349,6 +353,12 @@ private fun stateOf(
         Page.SKILLS -> PageState(vm.agent.tools.skills?.globals().orEmpty().count { it.enabled }.let { if (it == 0) "Tessera'ya nasıl çalışacağını öğret" else "$it beceri açık" })
         Page.SERVICES -> PageState(McpRegistry.serversFromJson(s.mcpServers).count { it.enabled }.let { if (it == 0) "Belge, kod arama, veritabanı (MCP)" else "$it hizmet açık" })
         Page.TOOLBOX -> PageState(vm.abilitiesCtl.there?.tools?.size.let { if (it == null || it == 0) "Sunucuya kurulan programlar" else "$it araç kurulu" })
+        Page.COLAB ->
+            when (vm.colabCtl.there?.state) {
+                RunnerColab.State.ON -> PageState(vm.colabCtl.there?.balance?.let { "${units(it)} birim kaldı" } ?: "Bağlı")
+                RunnerColab.State.FAILED -> PageState("Yeniden bağlanman gerekiyor", isMissing = true)
+                else -> PageState("Ekran kartlı ve büyük makineler")
+            }
         Page.TEMPLATES -> PageState("Sohbette / yazınca açılan ${s.promptTemplates.size} istem")
         Page.EVOLUTION -> PageState("Yapılan işlerden ders çıkarır")
         Page.SERVER ->

@@ -3,6 +3,7 @@ package com.suarez.coder.vps.core
 import com.suarez.coder.vps.VpsJobSpec
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.abilities.Abilities
+import com.suarez.coder.vps.colab.ColabTool
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.MinimalCodingLoop
 import com.suarez.coder.vps.llm.Picture
@@ -15,7 +16,7 @@ internal class CoreHarness(
     private val tools: VpsLocalTools,
     private val setup: Setup,
     private val host: CoreHost,
-    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages, services = setup.abilities?.services),
+    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages, services = setup.abilities?.services, colab = setup.colab),
 ) {
     data class Setup(
         val task: String,
@@ -46,6 +47,8 @@ internal class CoreHarness(
         val pages: PageView? = null,
         /** Null for a job that has only its own tools. */
         val abilities: Abilities.Offer? = null,
+        /** Null when the user has not signed in to Google Colab. */
+        val colab: ColabTool? = null,
         /** What the user wants of every job. */
         val wishes: String = "",
     )

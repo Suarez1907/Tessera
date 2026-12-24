@@ -44,6 +44,7 @@ fun main() {
             ?: java.io.File("/opt/workspaces/worktrees")
     val checkpointStore = com.suarez.coder.vps.checkpoint.JobCheckpointStore(java.io.File(dataDir, "job-checkpoints.json"))
     val abilities = com.suarez.coder.vps.abilities.Abilities(java.io.File(dataDir, "abilities"))
+    val colab = com.suarez.coder.vps.colab.Colab(java.io.File(dataDir, "colab"))
     // A stand-in for GitHub, so that a second runner can be tried out without touching real pull requests.
     val githubApiBase = System.getenv("TESSERA_GITHUB_API")?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: "https://api.github.com"
     val server = VpsHttpServer(
@@ -62,6 +63,7 @@ fun main() {
                 coreByDefault = true,
                 conversations = ConversationStore(java.io.File(dataDir, "conversations")),
                 abilities = abilities,
+                colab = colab,
             ),
         githubApiBase = githubApiBase,
         toolWorkspacesRoot = dataDir,
@@ -69,12 +71,14 @@ fun main() {
         jobStoreDir = java.io.File(dataDir, "job-history"),
         checkpointStore = checkpointStore,
         abilities = abilities,
+        colab = colab,
     )
     server.start()
     println("[vps-runner] Tessera Wheel v3 Kotlin/JVM sunucusu hazır: http://$host:${server.port} (auth=açık)")
     Runtime.getRuntime().addShutdownHook(Thread {
             server.stop()
             abilities.services.closeAll()
+            colab.closeAll()
         })
     // HttpServer iş parçacıkları süreci canlı tutar.
     Thread.currentThread().join()

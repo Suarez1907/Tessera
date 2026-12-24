@@ -290,14 +290,15 @@ class VpsLocalTools(
      * `TMPDIR`, `TEMP` and `TMP` for `run_shell`: the worktree's `.tessera/tmp` directory, created on first use.
      * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks. `git status` does not show
      * the directory, nor what the command's own tools leave behind: a worker that saw such files spent turns on deleting them,
-     * and those that the last check left behind were delivered.
+     * and those that the last check left behind were delivered. `pip install --user` puts packages there as well, where
+     * Python finds them.
      */
     private fun shellTmpEnvironment(): Map<String, String> {
         val dir = File(root.canonicalFile, SHELL_TMP_RELATIVE_DIR)
         dir.mkdirs()
         GitExclude.add(root, listOf("/$SHELL_TMP_RELATIVE_DIR/") + GitExclude.GENERATED)
         val path = dir.path
-        return mapOf("TMPDIR" to path, "TEMP" to path, "TMP" to path)
+        return mapOf("TMPDIR" to path, "TEMP" to path, "TMP" to path, "PYTHONUSERBASE" to "$path/python")
     }
 
     /** Commit öncesi SecretScanner / ProofCarryingPatchGate bu sahneyi doğrular. */
@@ -4292,6 +4293,22 @@ class VpsLocalTools(
         private val ENV_ASSIGN_REGEX = Regex("""^[A-Za-z_][A-Za-z0-9_]*=.*$""")
 
         /**
+         * Seen in a job: `python3 -m pip install --break-system-packages torch`, for one small script. It also took the
+         * system's own setuptools away, because torch wanted a newer one.
+         */
+        private fun changesServerPython(
+            tokens: List<String>,
+            asWritten: List<String>,
+        ): Boolean =
+            SERVER_PYTHON.matches(tokens.first()) &&
+                "install" in tokens &&
+                asWritten.any { it == "--break-system-packages" || it.startsWith("PIP_BREAK_SYSTEM_PACKAGES=") } &&
+                tokens.none { PIP_PLACE.containsMatchIn(it) }
+
+        private val SERVER_PYTHON = Regex("""(?:/usr/(?:local/)?bin/)?(?:pip|python)[\d.]*""")
+        private val PIP_PLACE = Regex("""^(?:--user|-t|--target|--prefix|--root)(?:=|$)""")
+
+        /**
          * Returns a rejection reason for host-escape / destructive shell commands,
          * direct push / PR creation bypassing Security & Lint Gate and Critic, or
          * checked-out branch fetch refspecs that fail with exit=128.
@@ -4354,6 +4371,8 @@ class VpsLocalTools(
                     }
                 } else if (exe == "pkill" || exe == "killall") {
                     return "$exe bu makinedeki başka işlerin süreçlerini de öldürür; süresi dolan komut zaten başlattıklarıyla birlikte durdurulur, kendi başlattığın süreci numarasıyla durdur (kill <pid>)"
+                } else if (changesServerPython(tokens, rawTokens)) {
+                    return "bu, sunucunun kendi Python'unu değiştirir ve başka programları bozabilir; --user ekle: paketler yalnızca bu işin klasörüne kurulur ve python3 onları bulur"
                 } else if ((exe == "gradlew" || exe == "gradle") && tokens.any { it == "--stop" }) {
                     return "gradle --stop başka işlerin derleme sunucusunu da kapatır; buna gerek yok"
                 } else if (exe == "gh") {

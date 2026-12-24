@@ -16,6 +16,13 @@ class VpsShellTmpDirTest {
     private fun expectedTmpDir(root: File): String = File(root.canonicalFile, ".tessera/tmp").path
 
     @Test
+    fun packagesThatAJobInstallsStayWithTheJobAndPythonFindsThem() {
+        val root = tmp.newFolder("job-packages")
+        val made = VpsLocalTools(root).runShell("d=\$(python3 -c 'import site; print(site.getusersitepackages())') && mkdir -p \"\$d\" && echo 'x = 7' > \"\$d/only_here.py\" && python3 -c 'import only_here; print(only_here.x, only_here.__file__)'")
+        assertTrue(made.output, "7 ${expectedTmpDir(root)}/python/" in made.output)
+    }
+
+    @Test
     fun runShell_pointsTmpdirTempAndTmpAtWorktreeTmpDir() {
         val root = tmp.newFolder("job-tmpenv")
         val tools = VpsLocalTools(root)

@@ -1,6 +1,7 @@
 package com.suarez.coder.macrobenchmark
 
 import android.content.Intent
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -31,7 +32,10 @@ class EveryScreenOpensTest {
         device.executeShellCommand("logcat -b crash -c")
         start()
         // Without a key the app begins with its settings.
-        for (page in PAGES) open(page) { openPage(page) }
+        for (page in PAGES) {
+            // From the list again, else one page that did not open takes the next ones with it.
+            if (!open(page) { openPage(page) }) start()
+        }
         open("Sohbet") {
             find(By.desc("Geri")).click()
             find(By.desc("Sohbet"))
@@ -55,14 +59,15 @@ class EveryScreenOpensTest {
             }
         }
         find(row).click()
+        // A busy emulator took longer than two seconds for a page that did open.
+        check(within(WAIT_MS) { !isListOpen() }) { "a tap on it does nothing" }
         // What the page asks the server for comes a moment later, and is drawn then.
         Thread.sleep(SETTLE_MS)
-        check(!isListOpen()) { "a tap on it does nothing" }
         check(device.hasObject(row)) { "its title is not there" }
         // The first press may only close the keyboard.
         repeat(MAX_BACKS) {
             if (!isListOpen()) device.pressBack()
-            Thread.sleep(SETTLE_MS / 2)
+            within(SETTLE_MS) { isListOpen() }
         }
         check(isListOpen()) { "there is no way back" }
     }
@@ -70,21 +75,34 @@ class EveryScreenOpensTest {
     /** The list of pages shows several of their names at once, a page only its own. */
     private fun isListOpen(): Boolean = PAGES.count { device.hasObject(By.text(it)) } > 2
 
-    /** Goes on with the next one after a crash, so that one run names them all. */
+    private fun within(
+        limitMs: Long,
+        done: () -> Boolean,
+    ): Boolean {
+        val end = SystemClock.uptimeMillis() + limitMs
+        while (!done()) {
+            if (SystemClock.uptimeMillis() > end) return false
+            Thread.sleep(POLL_MS)
+        }
+        return true
+    }
+
+    /** Goes on with the next one after a crash, so that one run names them all. False: the app still runs, but [how] failed. */
     private fun open(
         name: String,
         how: () -> Unit,
-    ) {
+    ): Boolean {
         val before = pid()
         val failure = runCatching(how).exceptionOrNull()
         if (pid() == before && before.isNotEmpty()) {
             if (failure != null) problems += "$name: ${failure.message}"
-            return
+            return failure == null
         }
         val log = device.executeShellCommand("logcat -b crash -d -v raw").lines().filter { it.isNotBlank() }
         problems += "$name stopped the app: " + log.filter { "Exception" in it || "Error" in it }.take(MAX_LINES).joinToString(" | ")
         device.executeShellCommand("logcat -b crash -c")
         start()
+        return true
     }
 
     private fun start() {
@@ -104,6 +122,7 @@ class EveryScreenOpensTest {
         const val START_MS = 60_000L
         const val WAIT_MS = 15_000L
         const val SETTLE_MS = 2_000L
+        const val POLL_MS = 200L
         const val MAX_SCROLLS = 6
         const val MAX_BACKS = 3
         const val SWIPE_STEPS = 80
@@ -116,6 +135,7 @@ class EveryScreenOpensTest {
                 "Beceriler",
                 "Bağlı hizmetler",
                 "Araç Kutusu",
+                "Google Colab",
                 "Hazır komutlar",
                 "Öz-gelişim",
                 "Sunucu",
