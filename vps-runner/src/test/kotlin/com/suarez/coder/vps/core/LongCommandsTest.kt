@@ -79,6 +79,18 @@ class LongCommandsTest {
     }
 
     @Test
+    fun aCommandWithAnAmpersandGoesBehindAtOnce() {
+        val patient = CoreShell(repo.root, repo.tools)
+        val startedAt = System.nanoTime()
+        val run = patient.run("echo up; $untilGo &", null, mayGoOn = true)
+        assertTrue(run.text, run.text.startsWith("still running after 2 s as %1. ") && run.text.endsWith("\nup"))
+        assertTrue((System.nanoTime() - startedAt) / 1_000_000 < 10_000)
+        assertTrue(patient.long.endAll())
+        assertTrue("one that cannot start is seen at once", patient.run("no-such-server --port 1 &", null, mayGoOn = true).text.startsWith("exit=127 "))
+        assertTrue("two commands in a row are none", patient.run("true &&", null, mayGoOn = true).text.startsWith("exit=2 "))
+    }
+
+    @Test
     fun aBuildIsWaitedFor() {
         repo.gradlew("sleep 1; echo BUILD SUCCESSFUL in 1s")
         assertTrue(shell("./gradlew test").startsWith("exit=0 "))

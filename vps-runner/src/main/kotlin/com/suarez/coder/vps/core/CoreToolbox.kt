@@ -633,7 +633,7 @@ internal class CoreToolbox(
                     tool(
                         "run_shell",
                         "Run a bash command. It starts in the worktree root, so it needs no cd. For a build or test the exit code is the one of the build, also behind a pipe, " +
-                            "and compile errors and failing tests are listed for you. Any other command that takes over a minute goes on while you do other work. Scripts of your own should end in seconds: try some hundred samples, not every combination.",
+                            "and compile errors and failing tests are listed for you. Any other command goes on behind your work when it takes long, or at once when it ends with &. Scripts of your own should end in seconds: try some hundred samples, not every combination.",
                         listOf("command"),
                         "command" to text("The command"),
                         "timeout_sec" to number("When to end it. Builds and tests: default ${CoreShell.CHECK_TIMEOUT_SEC}, max ${CoreShell.MAX_TIMEOUT_SEC}. Others: default ${CoreShell.LONG_TIMEOUT_SEC}, max ${CoreShell.MAX_LONG_TIMEOUT_SEC}"),

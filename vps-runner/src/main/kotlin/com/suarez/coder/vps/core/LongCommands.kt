@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit
  * [patienceMs] and goes on with its work, and it is told when the command ends. Waiting for one such command took 15 of the
  * 17 minutes of a job, while there was enough else to do.
  *
- * `wait %1` and `kill %1` mean here what they mean in a shell, so the tool needs no more parameters.
+ * `wait %1`, `kill %1` and a `&` at the end mean here what they mean in a shell, so the tool needs no more parameters.
  */
 internal class LongCommands(
     private val runShell: (command: String, timeoutSec: Int, onOutput: (String) -> Unit) -> VpsLocalTools.CommandResult,
@@ -79,8 +79,8 @@ internal class LongCommands(
 
         private fun stillRuns(): String {
             val shown = redact(sofar()).trimEnd().takeLast(SHOWN_CHARS)
-            return "still running after ${elapsedMs() / 1_000} s as %$number. It goes on while you do other work, and you are told when it ends. " +
-                "`wait %$number` waits for it, `kill %$number` ends it.\n" + if (shown.isBlank()) "No output yet." else "Output so far:\n$shown"
+            return "still running after ${elapsedMs() / 1_000} s as %$number. It goes on, and you are told by itself when it ends. Do now whatever does not need its result. " +
+                "`wait %$number` only once nothing else is left to do; `kill %$number` ends it.\n" + if (shown.isBlank()) "No output yet." else "Output so far:\n$shown"
         }
     }
 
@@ -93,9 +93,16 @@ internal class LongCommands(
         command: String,
         timeoutSec: Int,
     ): CoreShell.Run {
-        val running = Running(command, timeoutSec)
+        val behind = BEHIND.matchEntire(command)
+        val running = Running(behind?.groupValues?.get(1) ?: command, timeoutSec)
         try {
-            running.awaitEnd(if (known.values.count { it.result == null } < MAX_RUNNING) patienceMs else Long.MAX_VALUE / 2_000_000)
+            running.awaitEnd(
+                when {
+                    known.values.count { it.result == null } >= MAX_RUNNING -> timeoutSec * 1_000L + KILL_MS
+                    behind != null -> minOf(START_MS, patienceMs)
+                    else -> patienceMs
+                },
+            )
         } catch (e: InterruptedException) {
             running.kill()
             throw e
@@ -154,7 +161,10 @@ internal class LongCommands(
 
     companion object {
         const val STILL_RUNNING = -1
-        const val PATIENCE_MS = 60_000L
+        const val PATIENCE_MS = 30_000L
+
+        /** Enough to see that a server did not start. */
+        private const val START_MS = 2_000L
         private const val KILLED = 137
         private const val KILL_MS = 3_000L
         private const val WAIT_SEC = 300
@@ -162,6 +172,7 @@ internal class LongCommands(
         private const val MAX_SOFAR = 16_000
         private const val SHOWN_CHARS = 3_000
         private const val COMMAND_CHARS = 100
+        private val BEHIND = Regex("""(.*[^&\s])\s*&""", RegexOption.DOT_MATCHES_ALL)
         private val CONTROL = Regex("""(wait|kill)(?:\s+%(\d{1,6}))?\s*(?:(?:;|&&|\n)\s*(.+))?""", RegexOption.DOT_MATCHES_ALL)
     }
 }
