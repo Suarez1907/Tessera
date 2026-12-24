@@ -19,6 +19,8 @@ abstract class ChatJobTestBase : CoreJobTestBase() {
     /** What one message may cost, 0 for no limit. */
     protected var budget = 0.0
 
+    protected var maxTurns = 0
+
     /** Sends [message] on a branch of its own, with what the user sees above it. */
     protected fun say(
         message: String,
@@ -53,7 +55,7 @@ abstract class ChatJobTestBase : CoreJobTestBase() {
         sent++
         return run(
             spec(*bindings.toTypedArray(), prompt = "As one text, for runners without chats: ${conversation.message}")
-                .copy(newBranch = "feat/chat-$sent", waitForCi = waitForCi, conversation = conversation, instructions = instructions, maxBudgetUsd = budget),
+                .copy(newBranch = "feat/chat-$sent", waitForCi = waitForCi, conversation = conversation, instructions = instructions, maxBudgetUsd = budget, maxWorkerTurns = maxTurns.takeIf { it > 0 }),
             jobId = "job-$sent",
             during = during,
         )

@@ -94,7 +94,7 @@ class ChatJobTest : ChatJobTestBase() {
         assertEquals(job.trace(), "completed", job.status)
         assertTrue(job.end().getString("answer"), "Gördüğüm kadarıyla" in job.end().getString("answer"))
         assertEquals("one look and one answer", 2, requests.size)
-        assertTrue(lastSeen().last(), "budget of this message is used up" in lastSeen().last())
+        assertTrue(lastSeen().last(), "is used up, so this is your last reply" in lastSeen().last())
         assertEquals(emptyList<String>(), testRuns())
         assertEquals(listOf("main"), remoteBranches())
 
@@ -104,6 +104,32 @@ class ChatJobTest : ChatJobTestBase() {
         val silent = say("peki neden?")
         assertTrue(silent.trace(), "Bot bütçesi" in silent.end().getString("message"))
         assertEquals(emptyList<String>(), testRuns())
+    }
+
+    @Test
+    fun aMessageThatUsesUpItsStepsEndsWithAWordAndNotWithAnError() {
+        maxTurns = 1
+        reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"))
+        reply(text = "Şu ana kadar: `hello()` \"hello\" döndürüyor, gerisine bakamadım.")
+        val asked = say("hello() nerelerde kullanılıyor?")
+        assertEquals(asked.trace(), "completed", asked.status)
+        assertTrue(asked.end().getString("answer"), "Şu ana kadar" in asked.end().getString("answer"))
+        assertEquals(emptyList<String>(), testRuns())
+
+        // A model that says nothing ends the job with the reason, and nothing is built for it.
+        reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"))
+        reply(call("read_file", "path" to "src/main/kotlin/demo/Hello.kt"))
+        val silent = say("peki neden?")
+        assertTrue(silent.trace(), "1 turda bitiremedi" in silent.end().getString("message"))
+        assertEquals(emptyList<String>(), testRuns())
+
+        reply(edit("\"hello\"", "\"hello wrld\""))
+        reply(text = "hello() değişti ama testi henüz geçmiyor.")
+        val cut = say("hello() \"hello world\" döndürsün")
+        assertEquals(cut.trace(), "completed", cut.status)
+        val answer = cut.end().getString("answer")
+        assertTrue(answer, answer.startsWith("hello() değişti ama testi henüz geçmiyor.\n\nBu mesajın 1 adımlık sınırı burada doldu.") && answer.endsWith("“Devam et” yazarsan yeni adımlarla kaldığı yerden sürer."))
+        assertEquals("nothing half-done leaves the server", listOf("main"), remoteBranches())
     }
 
     @Test

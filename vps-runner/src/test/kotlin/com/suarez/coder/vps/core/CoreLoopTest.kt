@@ -384,7 +384,7 @@ class CoreLoopTest {
         val chat = CoreSession("sys", "why?")
         val (host, out) = ask(reply(text = "Found it in A.kt:3."), session = chat)
         assertEquals(CoreStop.ANSWERED to "Found it in A.kt:3.", out.stop to out.summary)
-        assertTrue(host.requests.last().last(), "The budget of this message is used up" in host.requests.last().last())
+        assertTrue(host.requests.last().last(), "is used up, so this is your last reply" in host.requests.last().last())
         assertEquals("the chat goes on from the answer", "Found it in A.kt:3.", chat.messages.last().getString("content"))
 
         // A model that wants to look on gets no more tools, and its call must not stay open in the chat.
@@ -393,6 +393,11 @@ class CoreLoopTest {
         assertEquals(CoreStop.BUDGET, ask(look, session = silent).second.stop)
         assertEquals("tool", silent.messages.last().getString("role"))
         assertEquals("a job that is no talk ends as before", CoreStop.BUDGET, run(ScriptedHost(look, look), limits = small).stop)
+
+        // The number of steps can run out long before the money does.
+        val steps = ScriptedHost(look, look, reply(text = "So far: it is in A.kt."))
+        val stepped = runBlocking { loop(steps, limits = CoreLimits(maxTurns = 2), talk = true).run(CoreSession("sys", "why?")) }
+        assertEquals(CoreStop.ANSWERED to "So far: it is in A.kt.", stepped.stop to stepped.summary)
     }
 
     /** The same long result again costs its tokens in every later reply and shows a model that goes in circles its own circle. */

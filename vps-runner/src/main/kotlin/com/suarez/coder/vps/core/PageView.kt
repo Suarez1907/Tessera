@@ -132,7 +132,7 @@ internal class PageView(
             list("Sticks out at the side:", wide)
             list("Not loaded, because it is not public or this job has no internet:", found.optJSONArray("blocked").texts().distinct())
             if (failed.isEmpty() && errors.isEmpty() && failures.isEmpty() && wide.isEmpty()) append("\nNothing went wrong.")
-            val (data, others) = found.optJSONArray("calls").objects().partition { it.has("shape") || it.optInt("bytes") >= MIN_DATA_BYTES }
+            val (data, others) = found.optJSONArray("calls").objects().partition { it.has("shape") || (it.optInt("bytes") >= MIN_DATA_BYTES && !PARTS.containsMatchIn(it.optString("type"))) }
             list(
                 "Data that the page loaded; the answers are in $bodies/:",
                 data.map { call ->
@@ -189,6 +189,9 @@ internal class PageView(
 
         /** A shorter answer that is no JSON is the receipt of a counter. */
         const val MIN_DATA_BYTES = 200
+
+        /** What a page is made of, and not what it shows. */
+        val PARTS = Regex("javascript|css|wasm|font")
         const val MAX_EMPTY = 5
         const val MAX_EMPTY_CHARS = 120
 

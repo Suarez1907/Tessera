@@ -147,12 +147,13 @@ class PageViewTest {
                     "calls",
                     JSONArray()
                         .put(JSONObject("""{"method":"GET","url":"https://shop.example/api?page=1","status":200,"type":"application/json","bytes":90,"file":"01.json","shape":"[2 × {id, name}]","paths":"01.fields.txt"}"""))
-                        .put(JSONObject("""{"method":"POST","url":"https://ads.example/collect","status":204,"type":"","bytes":0}""")),
+                        .put(JSONObject("""{"method":"POST","url":"https://ads.example/collect","status":204,"type":"","bytes":0}"""))
+                        .put(JSONObject("""{"method":"GET","url":"https://ads.example/lib","status":200,"type":"application/javascript","bytes":90000,"file":"03.txt"}""")),
                 ).put("inside", JSONArray().put(JSONObject("""{"name":"__NEXT_DATA__","bytes":4000,"file":"inside-1.json","shape":"{props: {…}}"}""")))
                 .toString()
         val report = PageView(root, tools(), outside = true).open("https://shop.example/", 1_280).report
         assertTrue(report, "- GET https://shop.example/api?page=1 200 application/json 90 bytes → 01.json, every field with an example in 01.fields.txt · holds [2 × {id, name}]\n" in report)
-        assertTrue(report, "Data that came inside the page itself, also in .tessera/tmp/page-1/:\n- __NEXT_DATA__ 4000 bytes → inside-1.json · holds {props: {…}}\n1 more requests brought no data." in report)
+        assertTrue(report, "Data that came inside the page itself, also in .tessera/tmp/page-1/:\n- __NEXT_DATA__ 4000 bytes → inside-1.json · holds {props: {…}}\n2 more requests brought no data." in report)
         assertTrue(report, "ads.example" !in report)
         found = """{"title":"Shop","calls":[{"method":"GET","url":"https://shop.example/api","status":403,"type":"text/html","bytes":0}]}"""
         assertTrue("without any data the page's requests are named", "1 more requests brought no data: GET https://shop.example/api 403." in PageView(root, tools(), outside = true).open("https://shop.example/", 1_280).report)
