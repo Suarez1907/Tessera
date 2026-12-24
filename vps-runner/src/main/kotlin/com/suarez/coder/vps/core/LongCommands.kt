@@ -185,6 +185,6 @@ internal class LongCommands(
         private const val MAX_SOFAR = 16_000
         private const val SHOWN_CHARS = 3_000
         private const val COMMAND_CHARS = 100
-        private val CONTROL = Regex("""(wait|kill)(?:\s+%(\d{1,6}))?\s*(?:(?:;|&&|\n)\s*(.+))?""", RegexOption.DOT_MATCHES_ALL)
+        private val CONTROL = Regex("""(wait|kill)(?:\s+%(\d{1,6}))?(?:\s+\d?>&?[^\s;&|]+)*\s*(?:(?:;|&&|\n)\s*(.+))?""", RegexOption.DOT_MATCHES_ALL)
     }
 }

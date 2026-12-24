@@ -22,6 +22,10 @@ internal object ScriptPaths {
     private val HOME = Regex("""["'`]~(?:/|["'`])|\$\{?HOME\b""")
     private val ROOT = Regex("""(?:listdir|walk|scandir|Path|glob|rglob|chdir|rmtree|opendir|readdir\w*|Dir\.\w+|cwd\s*=|open)\s*\(?\s*[rbf]?["'`]/["'`]|["'`]/[*?\[{]""")
 
+    /** `os.system('rm -rf /')` and `run(['ls', '/'])`: the root folder as a word of a shell command. */
+    private val ROOT_IN_SHELL =
+        Regex("""["'`][^"'`\n]*\b(?:rm|ls|du|find|cat|cp|mv|cd|tree|tar|grep|rg|chmod|chown|ln|rsync|touch|mkdir)\s[^"'`\n]*(?<=\s)/(?=[\s*;|&"'`])|\[[^\]()\n]*,\s*["'`]/["'`]\s*[\],]""")
+
     /** What [command] is for the shell, and the code it hands to an interpreter as a heredoc. */
     fun split(command: String): Pair<String, List<String>> {
         if ("<<" !in command) return command to emptyList()
@@ -65,7 +69,7 @@ internal object ScriptPaths {
         fun real(path: String): File? = runCatching { (if (path.startsWith("/")) File(path) else File(root, path)).canonicalFile }.getOrNull()
         if (HOME.containsMatchIn(code)) return "Worktree dışındaki home dizinine erişim yasak"
         if (WITH_PARENT.findAll(code).any { real(it.groupValues[1])?.let(isInside) != true }) return "Worktree dışına path traversal yasak"
-        if (ROOT.containsMatchIn(code)) return "Worktree dışındaki / yoluna erişim yasak"
+        if (ROOT.containsMatchIn(code) || ROOT_IN_SHELL.containsMatchIn(code)) return "Worktree dışındaki / yoluna erişim yasak"
         val made = MAKES.findAll(code).map { it.groupValues[1] }
         val named = ABSOLUTE.findAll(code).map { it.value.trimEnd('.', '-') }.filter { File("/" + it.split('/')[1]).exists() }
         for (path in made + named) {

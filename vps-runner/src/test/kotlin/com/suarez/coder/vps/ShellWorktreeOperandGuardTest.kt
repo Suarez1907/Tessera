@@ -123,6 +123,8 @@ class ShellWorktreeOperandGuardTest {
             "rows = re.findall('<tr>(.*?)</tr>', page); link = '</a>'",
             "url = 'https://example.org/home/x'; r = f\"{base}/etc\"",
             "open('veri/ozet.md', 'w').write('1/2')",
+            "names = [n.replace('.', '/', 1) for n in names]; print('find it: ' + str(a / b))",
+            "print('ls gives', total / count, 'rows')",
         )) {
             assertNull(code, check("python3 - <<'PY'\n$code\nPY\n"))
             assertNull(code, check("cd app && python3 - <<PY | tail -3\n$code\nPY\necho ok"))
@@ -147,6 +149,12 @@ class ShellWorktreeOperandGuardTest {
             "os.makedirs('/no-such-folder/x')",
             "open('/no-such-folder.txt', 'w')",
             "Path('/tmp/x').write_text('a')",
+            "os.system('rm -rf /')",
+            "subprocess.run(['rm', '-rf', '/'])",
+            "subprocess.run('ls / | head', shell=True)",
+            "require('child_process').execSync('du -sh /*')",
+            "shutil.copy('a.txt', '/etc/cron.d/a')",
+            "os.chdir('..')",
         )) {
             assertNotNull(code, check("python3 - <<'PY'\n$code\nPY\n"))
         }

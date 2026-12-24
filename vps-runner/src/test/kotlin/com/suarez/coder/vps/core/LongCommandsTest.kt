@@ -66,7 +66,7 @@ class LongCommandsTest {
         val still = shell("wait %1", "timeout_sec" to 1)
         assertTrue(still, still.startsWith("still running after 1 s as %1. ") && still.endsWith("No output yet."))
         repo.write("go", "")
-        val both = shell("wait %1; cat a.txt")
+        val both = shell("wait %1 2>/dev/null; cat a.txt")
         assertTrue(both, both.startsWith("%1: exit=0 time=") && "\nover\n\nexit=0 " in both && both.endsWith("\none"))
         assertEquals(emptyList<String>(), repo.toolbox.commandNews(session))
 
