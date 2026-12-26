@@ -145,6 +145,7 @@ import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
 import com.suarez.coder.vps.verify.GradleBaselineVerifier
 import com.suarez.coder.vps.verify.GradleTestTaskPolicy
+import com.suarez.coder.vps.verify.MachineFault
 import com.suarez.coder.vps.verify.PromptTestTargets
 import com.suarez.coder.vps.verify.RootCauseFeedback
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
@@ -4053,6 +4054,16 @@ class VpsWheelJobRunner(
                 } else {
                     false to ""
                 }
+            if (hasGradle && godot == null && rawGradle.exitCode != 0 && !baselinePassed) {
+                MachineFault.of(rawGradle.output, workdir)?.let { fault ->
+                    machineFault = fault
+                    ctx.emit("verify", JSONObject().put("task", finalGradleTask).put("round", turn).put("skipped", true).put("message", "Son kontrol burada çalışamadı: ${fault.words}. Sonuç GitHub CI'dan okunacak"))
+                    handoffLedger.recordVerifiedFact("Son kontrol sunucuda çalışamadı (${fault.words}); doğrulama CI'da")
+                    verified = true
+                    gradleSummary = "SKIPPED — ${fault.words}; doğrulama CI'da."
+                    return TurnResult.NEXT
+                }
+            }
             if (godot != null || hasGradle) {
                 emitVerifierResult(
                     tool = if (godot != null) "godot" else "gradle",
@@ -5956,7 +5967,9 @@ class VpsWheelJobRunner(
                         val ranOut = broken || outcome.stop == CoreStop.TURNS
                         // Without a change there is nothing to build.
                         if (ranOut && outcome.changedFiles.isEmpty() && heldPrUrl == null) throw StopException(if (broken) broke else whyNotDelivered(outcome))
+                        machineFault = null
                         finalVerify(mailbox)
+                        machineFault?.let { selfReview += "\n\nSon kontrol sunucuda çalışamadı: ${it.words}. Bu, kodun hatası değil; değişikliği GitHub CI denetliyor." }
                         // Nobody said that this change is finished, and no build or test speaks for it. The chat keeps it, and the user hears how far it is.
                         if (ranOut && chat != null && heldPrUrl == null && (!verified || gradleSummary.startsWith("SKIPPED"))) {
                             verified = false
@@ -6010,6 +6023,9 @@ class VpsWheelJobRunner(
 
         /** Why the core's work did not get as far as a delivery, for the user. */
         private var coreGaveUp: String? = null
+
+        /** Set when the last check could not run because of this machine. */
+        private var machineFault: MachineFault? = null
 
         private fun whyNotDelivered(outcome: CoreOutcome): String =
             when {

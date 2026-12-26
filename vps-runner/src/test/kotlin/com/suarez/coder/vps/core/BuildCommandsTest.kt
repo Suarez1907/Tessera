@@ -88,6 +88,19 @@ class BuildCommandsTest {
     }
 
     @Test
+    fun callsOfAMissingWrapperGoToGradle() {
+        for ((asked, better) in listOf(
+            "./gradlew :app:testDebugUnitTest 2>&1 | tail -5" to "gradle :app:testDebugUnitTest 2>&1 | tail -5",
+            "cd /app && CI=1 timeout 300 ./gradlew test" to "cd /app && CI=1 timeout 300 gradle test",
+            "chmod +x ./gradlew && ./gradlew test; /work/x/gradlew jar" to "gradle test; gradle jar",
+            "bash gradlew test" to "gradle test",
+        )) assertEquals(better, BuildCommands.withoutWrapper(asked))
+        for (kept in listOf("ls gradlew", "find . -name 'gradlew*'", "cat gradle/wrapper/gradle-wrapper.properties", "gradle test")) {
+            assertEquals(kept, BuildCommands.withoutWrapper(kept))
+        }
+    }
+
+    @Test
     fun pipelineStatusReplacesTheStaleOne() {
         val statuses = BuildCommands.parseStatuses(listOf("S 0", "C cd x", "S 0", "C ./gradlew test 2>&1", "S 0", "C tail -1", "S 1 0"))
         assertEquals(listOf(0, 1, 0), statuses.map { it.code })

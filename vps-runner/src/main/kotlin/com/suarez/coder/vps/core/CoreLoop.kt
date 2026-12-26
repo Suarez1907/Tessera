@@ -48,11 +48,13 @@ internal class CoreLoop(
         var emptyReplies = 0
         var textOnlyReplies = 0
         var announced: Announced? = null
+        var hasPlanned = false
         while (true) {
             host.checkpoint()
             host.userMessages().forEach {
                 session.hear(it)
                 announced = null
+                hasPlanned = false
                 standstillsBefore = session.standstills
             }
 
@@ -62,7 +64,14 @@ internal class CoreLoop(
             }
             if (talk && session.standstills - standstillsBefore >= MAX_STANDSTILLS && changedNothing()) {
                 host.emit("status", JSONObject().put("message", "Arama aynı yerde dönüyor (adım ${session.turns}); işçiden bulduklarını yazması istendi"))
-                lastWord(session, STANDSTILL_WORD)?.let { return it }
+                lastWord(session, STANDSTILL_WORD)?.let { word ->
+                    val plan = TalkReply.planIn(word.summary) ?: return word
+                    if (hasPlanned) return answered(session, plan)
+                    // The user asked for a change and the model knows which one, so it goes on by itself, once.
+                    hasPlanned = true
+                    say(session, plan)
+                    session.addUserMessage(GO_ON)
+                }
                 standstillsBefore = session.standstills
             }
             compactor.compactIfNeeded(session, host::emit)
@@ -519,14 +528,19 @@ internal class CoreLoop(
                 "with files and lines, and what you could not look up. If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
 
         /**
-         * After this many notes of [LoopLayer] a chat that changed nothing ends with what was found. In the recorded jobs, those that got to
-         * their end had one such note at most, and those that went in circles had five to eight and no end.
+         * After this many notes of [LoopLayer] a chat that changed nothing ends with what was found, or, when a change was asked for, with a plan
+         * that it then follows. In the recorded jobs, those that got to their end had one such note at most, and those that went in circles had
+         * five to eight and no end. One user had to write "do all that you suggest" to a model that had searched for 50 replies; it then
+         * changed three files without another search.
          */
         const val MAX_STANDSTILLS = 3
         const val STANDSTILL_WORD =
-            "[harness] You have looked at the same things again and again and learned nothing new, so this is your last reply to this message and no tool runs any more. Answer the user now, in their language and as text: what you found, " +
-                "with files or addresses, what is not there, and what you would try next, such as another example when a field was empty in the one you opened. " +
-                "If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
+            "[harness] You have looked at the same things again and again and learned nothing new, so no tool runs for this reply. Write to the user now, in their language and as text.\n" +
+                "If they asked a question, answer it: what you found, with files or addresses, what is not there, and what you would try next, such as another example when a field was empty in the one you opened.\n" +
+                "If they asked for a change, or told you what does not work, say what you will change, file by file and in the order you will do it, and write the word GO alone on the last line. You then make these changes yourself. " +
+                "Leave GO out only when you cannot start without an answer from them."
+        const val GO_ON =
+            "[harness] Go on: make the first of these changes in your next reply, then the others, and check them. What you could not find out belongs in the summary at the end."
 
         const val PARTING_WORD =
             "[harness] The budget of this message (its money or its number of steps) is used up, so this is your last reply and no tool runs any more. Your change is not delivered yet. It is kept in this chat, and the user can write again to go on " +
