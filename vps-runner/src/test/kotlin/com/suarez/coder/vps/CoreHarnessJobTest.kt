@@ -128,6 +128,21 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertTrue(body, "## Tests\nSKIPPED" in body && "- `python3 -m unittest -q`: geçti\n" in body)
     }
 
+    /** A setting of the server that Gradle 9 refuses kept a finished and tested change from its user twice. */
+    @Test
+    fun aBuildThatTheServerItselfBreaksDoesNotHoldAChangeBack() {
+        val broken = "echo \"* Where:\"; echo \"Initialization script '/opt/gradle-home/init.d/old.gradle' line: 4\"; echo; echo '* What went wrong:'; echo 'Could not set unknown property'; echo 'BUILD FAILED in 1s'; exit 1"
+        onMain(mapOf("gradlew" to buildScript.replace("ok=1\n", "[ -n \"\${WORKS:-}\" ] || { $broken; }\nok=1\n")))
+        reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "WORKS=1 ./gradlew test"))
+        reply(call("finish", "summary" to "hello() now greets the world."))
+        val job = run(spec())
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals("the worker is not sent to repair what it cannot reach", 2, requests.size)
+        val body = pullRequest!!.getString("body")
+        assertTrue(body, "sunucudaki Gradle ayarı old.gradle çalışmıyor, satır 4: Could not set unknown property" in body)
+        assertTrue(body, "- `WORKS=1 ./gradlew test`: geçti\n" in body)
+    }
+
     @Test
     fun aRustChangeIsCheckedWithCargoAndLeavesItsBuildForTheNextJob() {
         val calls = File(tmp.root, "cargo.log")

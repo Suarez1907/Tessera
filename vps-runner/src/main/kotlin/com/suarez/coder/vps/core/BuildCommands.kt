@@ -42,6 +42,13 @@ internal object BuildCommands {
 
     private val WORD = Regex("""\S+""")
 
+    private val MAKE_WRAPPER_RUN = Regex("""chmod\s+\S+\s+(?:[\w./-]*/)?gradlew\s*(?:&&|;)\s*""")
+    private val WRAPPER_CALL =
+        Regex("""(^|[&|;(\n])(\s*(?:(?:[A-Za-z_]\w*=\S*|time|nice(?:\s+-n\s*-?\d+)?|env|timeout(?:\s+-\S+)*\s+\S+)\s+)*)(?:(?:ba)?sh\s+)?(?:[\w./-]*/)?gradlew(?=\s|$)""")
+
+    /** [command] with `gradle` in the place of every call of `gradlew`, for a repository that has none. */
+    fun withoutWrapper(command: String): String = MAKE_WRAPPER_RUN.replace(command, "").replace(WRAPPER_CALL, "$1$2gradle")
+
     enum class Kind { TEST, BUILD }
 
     /** What [command] (one simple command) checks, or null when it is no build or test. */

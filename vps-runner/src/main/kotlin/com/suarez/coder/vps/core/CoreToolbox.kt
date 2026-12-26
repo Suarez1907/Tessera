@@ -146,12 +146,19 @@ internal class CoreToolbox(
         args: JSONObject,
         session: CoreSession,
     ): String {
-        val command = args.optString("command")
+        val command = withGradleThatExists(args.optString("command"))
         commandBlock(command)?.let { return "BLOCKED: $it" }
         val timeout = args.opt("timeout_sec")?.toString()?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
         if (sites.isAboutASite(command)) session.work.siteLooks++
         return record(command, shell.run(command, timeout, mayGoOn = true), session).text + sites.afterCommand(command)
     }
+
+    /**
+     * Models write `./gradlew` out of habit. In a repository without it the runner brings Gradle as `gradle`, and one model
+     * needed thirteen commands to find that out.
+     */
+    private fun withGradleThatExists(command: String): String =
+        if (tools.gradleExecutable == null || File(worktreeRoot, "gradlew").exists()) command else BuildCommands.withoutWrapper(command)
 
     /** What the commands that went on did since the last reply. They may have changed files. */
     fun commandNews(session: CoreSession): List<String> = shell.long.news().also { if (it.isNotEmpty()) sync(session) }
