@@ -37,7 +37,7 @@ python_tool() { # name packages...
 node_tool() { # name package
   mkdir -p "$TOOLBOX/$1"
   echo '{"private":true}' > "$TOOLBOX/$1/package.json"
-  (cd "$TOOLBOX/$1" && PATH=$TOOLBOX/.node/bin:$PATH HOME=$TOOLBOX/$1/home npm install --omit=optional --no-audit --no-fund --loglevel=error "$2")
+  (cd "$TOOLBOX/$1" && PATH=$TOOLBOX/.node/bin:$PATH HOME=$TOOLBOX/$1/home npm install --no-audit --no-fund --loglevel=error "$2")
 }
 
 # Some tools want a newer Node than the server has. It is hidden, so nobody takes it for a tool.
@@ -75,7 +75,7 @@ crawl4ai() {
 pylab() {
   python_tool pylab numpy==2.5.5 pandas==3.1.2 polars==2.2.0 duckdb==2.0.1 scipy==1.18.1 scikit-learn==1.10.0 statsmodels==0.15.0 matplotlib==3.11.2 plotly==7.3.0 openpyxl==3.1.5 \
     xgboost==3.5.0 lightgbm==4.7.0 optuna==5.1.0 arch==9.0.0 hmmlearn==0.3.3 ruptures==1.1.10 \
-    yfinance==1.9.0 ta==0.11.0 pandas-ta-classic==0.9.0 riskfolio-lib==8.0.2 backtesting==0.6.6 vectorbt mplfinance==0.12.10b0 ccxt==4.5.99 edgartools==6.8.0 fredapi==0.5.2 \
+    yfinance==1.9.0 ta==0.11.0 pandas-ta-classic==0.9.0 riskfolio-lib==8.0.2 backtesting==0.6.6 vectorbt mplfinance==0.12.10b0 six ccxt==4.5.99 edgartools==6.8.0 fredapi==0.5.2 \
     financedatabase==2.5.2 smartmoneyconcepts==0.0.27 pyfolio-reloaded==0.10.3 finnhub-python==2.4.30 alpaca-py==0.45.0 alpha-vantage==3.0.0 databento==0.94.0 massive==2.15.0 \
     trimesh==5.2.6 manifold3d==4.0.0 fast-simplification==0.2.0
   command_of pylab pylab <<< 'MPLBACKEND=${MPLBACKEND:-Agg} exec "$HERE/venv/bin/python" "$@"'
@@ -93,15 +93,15 @@ sculta() {
 rea() {
   node_tool rea rea-agents@7.2.0
   command_of rea rea <<< 'PATH=$HERE/../.node/bin:$PATH HOME=$HERE/home exec "$HERE/node_modules/.bin/rea" "$@"'
-  about rea <<< 'Derlenmiş programı inceler: APK, JAR, ELF, EXE, Electron; içindeki sınıfları, metinleri ve çağrıları çıkarır. Yalnızca senin olan ya da izinli dosyalarda.
-Örnek: rea --help'
+  about rea <<< 'Electron ve JavaScript uygulamasını kaynağı olmadan inceler: modüller, uç noktalar, sürüm karşılaştırma. JAR, ELF ve EXE için Ghidra ister, o kurulu değil. Yalnızca senin olan ya da izinli dosyalarda.
+Örnek: rea analyze uygulama.asar --detail summary'
 }
 
 fast-anything() {
   node_tool fast-anything @el4cteo/fast-anything@4.0.1
   command_of fast-anything fast-anything <<< 'PATH=$HERE/../.node/bin:$PATH HOME=$HERE/home exec "$HERE/node_modules/.bin/fast-anything" "$@"'
-  about fast-anything <<< 'Yavaş bir komutun ya da yerel sunucunun nerede zaman harcadığını ölçer ve değişikliği önce/sonra karşılaştırır.
-Örnek: fast-anything --help'
+  about fast-anything <<< 'Yavaş bir komutun nerede zaman harcadığını ölçer ve değişikliği önce/sonra karşılaştırır.
+Örnek: fast-anything scan --quick -- node bench.js'
 }
 
 astryx() {
@@ -137,9 +137,10 @@ godot() {
   mkdir -p "$TOOLBOX/godot"
   unzip -q -o "$WORK/$file.zip" -d "$TOOLBOX/godot"
   mv "$TOOLBOX/godot/$file" "$TOOLBOX/godot/godot.bin"
-  command_of godot godot <<< 'HOME=$HERE/home exec "$HERE/godot.bin" --headless "$@"'
+  # Not "godot" or "godot4": a server can have one of its own, and that one comes first on the PATH.
+  command_of godot godot-headless <<< 'HOME=$HERE/home exec "$HERE/godot.bin" --headless "$@"'
   about godot <<< 'Godot oyun motoru, ekransız: projeyi içe aktarır, betikleri ve testleri çalıştırır. Becerileri: skills list oyun
-Örnek: godot --path oyun --import; godot --path oyun --script res://tests/run.gd'
+Örnek: godot-headless --path oyun --import; godot-headless --path oyun --script res://tests/run.gd'
 }
 
 for part in "${PARTS[@]}"; do
