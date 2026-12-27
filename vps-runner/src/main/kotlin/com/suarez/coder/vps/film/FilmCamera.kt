@@ -66,6 +66,9 @@ internal class FilmCamera(
         val chains = chainsOf(shots)
         val done = AtomicInteger(0)
         progress(0, shots.size)
+
+        // Chains are filmed side by side, and the count must not go back on the screen of the user.
+        fun shotDone() = synchronized(done) { progress(done.incrementAndGet(), shots.size) }
         val filmed =
             runBlocking {
                 val room = Semaphore(MAX_AT_ONCE)
@@ -81,7 +84,7 @@ internal class FilmCamera(
                     chains.map { chain ->
                         async {
                             try {
-                                Result.success(room.withPermit { runInterruptible(Dispatchers.IO) { filmChain(chain, look) { progress(done.incrementAndGet(), shots.size) } } })
+                                Result.success(room.withPermit { runInterruptible(Dispatchers.IO) { filmChain(chain, look) { shotDone() } } })
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: IOException) {
