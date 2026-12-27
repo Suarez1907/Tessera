@@ -273,7 +273,8 @@ def shots(args):
     times = sorted(set(round(t, 2) for t in times))[:16]
     code, out, err = engine("snapshot", "--at", ",".join(f"{t:g}" for t in times), limit=240)
     frames = [Path(p) for p in re.findall(r"(/\S+/frame-[^\s]+\.png)", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out + "\n" + err))]
-    frames = [p for p in dict.fromkeys(frames) if p.is_file()]
+    # The engine adds the end of the film to what was asked for.
+    frames = [p for p in dict.fromkeys(frames) if p.is_file()][:len(times)]
     if code != 0 or not frames:
         fail("No frame came out:\n" + last_lines(err + "\n" + out))
     sheet(frames, times, target)

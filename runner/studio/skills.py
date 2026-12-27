@@ -84,6 +84,7 @@ def for_the_studio(page):
     # The stage fills the frame of the film and is its composition.
     page = page.replace("#stage{position:absolute;left:50%;top:50%;", "#stage{position:relative;", 1)
     page, stages = re.subn(r'<div id="stage"', '<div id="stage" data-composition-id="main" data-start="0" data-duration="SECONDS" data-width="1920" data-height="1080"', page, count=1)
+    page = re.sub(r"function fit\(\)\{.*?\(\$\{s\}\)`;\}", "function fit(){}", page, count=1)
     seconds = re.search(r"\bDUR\s*=\s*([\d.]+)", page)
     controls = re.search(r"/\* -+ kontrol.*?(?=\n</script>)", page, re.S)
     if not (stages and seconds and controls):
