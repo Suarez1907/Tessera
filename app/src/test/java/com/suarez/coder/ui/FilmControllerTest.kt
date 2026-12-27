@@ -1,0 +1,214 @@
+package com.suarez.coder.ui
+
+import android.os.Looper
+import com.suarez.coder.data.FilmChat
+import com.suarez.coder.data.FilmChats
+import com.suarez.coder.execution.FilmWish
+import com.suarez.coder.execution.PersistentVpsRunnerClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class FilmControllerTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+    private val server = MockWebServer()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val asked = CopyOnWriteArrayList<Pair<String, String>>()
+    private val answers = ConcurrentHashMap<String, () -> MockResponse>()
+    private val ready = ArrayList<String>()
+
+    @Before
+    fun start() {
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val what = "${request.method} ${request.path}"
+                    asked += what to request.body.readUtf8()
+                    return answers[what]?.invoke() ?: MockResponse().setResponseCode(404)
+                }
+            }
+        server.start()
+        answers["GET /v2/films"] = { MockResponse().setBody("""{"ready":true,"films":[],"tools":[{"name":"manim","about":"Formüller"}],"skills":[]}""") }
+    }
+
+    @After
+    fun stop() {
+        scope.cancel()
+        server.shutdown()
+    }
+
+    private val store get() = FilmChats(folder.root.resolve("films.json"))
+
+    private fun controller(hasRunner: Boolean = true): FilmController {
+        val client = PersistentVpsRunnerClient(server.url("/").toString(), "token")
+        return FilmController(
+            scope = scope,
+            client = { client.takeIf { hasRunner } },
+            request = { conversation, wish -> PersistentVpsRunnerClient.CreateJobRequest(repo = "", baseBranch = "", prompt = conversation.message, conversation = conversation, film = wish) },
+            store = store,
+            cache = folder.root.resolve("cache"),
+            onReady = { title, _ -> ready += title },
+        )
+    }
+
+    private fun until(what: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!what()) {
+            check(System.currentTimeMillis() < end) { "timed out; asked: ${asked.map { it.first }}" }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+    }
+
+    private fun events(vararg all: Pair<String, String>) = MockResponse().setHeader("Content-Type", "text/event-stream").setBody(all.withIndex().joinToString("") { (i, e) -> "id: ${i + 1}\nevent: ${e.first}\ndata: ${e.second}\n\n" })
+
+    private fun bodyOf(what: String) = JSONObject(asked.last { it.first == what }.second)
+
+    private fun filmOf(
+        id: String,
+        versions: Int,
+    ) = """{"ready":true,"films":[{"id":"$id","title":"Su Döngüsü","width":1080,"height":1920,"createdAtMs":1,"versions":[${(1..versions).joinToString { """{"n":$it,"seconds":15.2,"bytes":2000000,"hasSound":true,"atMs":$it,"wish":"x","costUsd":0.1}""" }}]}]}"""
+
+    @Test
+    fun aFilmIsMadeAndChangedInOneTalk() {
+        val films = controller()
+        answers["POST /v2/jobs"] = { MockResponse().setBody("""{"jobId":"job-1","status":"queued"}""") }
+        lateinit var id: String
+        answers["GET /v2/jobs/job-1/events"] = {
+            answers["GET /v2/films"] = { MockResponse().setBody(filmOf(id, 1)) }
+            events(
+                "tool_call" to """{"tool":"run_shell","target":"film say \"Merhaba\"","step":1}""",
+                "film_frames" to """{"times":[0.5],"picture":2}""",
+                "film_step" to """{"step":"render","percent":40}""",
+                "completed" to """{"answer":"Film hazır: üç sahne.","film":{"version":{"n":1}}}""",
+            )
+        }
+        films.make("Su döngüsünü anlat", FilmWish(FilmWish.Shape.TALL, 15, FilmWish.Sound.VOICE))
+        id = films.open!!
+        until { films.workOn(id) == null }
+
+        val sent = bodyOf("POST /v2/jobs")
+        assertEquals("""{"width":1080,"height":1920,"seconds":15,"sound":"voice","lang":"tr","from":0}""", sent.getJSONObject("film").toString())
+        assertEquals(id, sent.getJSONObject("conversation").getString("id"))
+        assertEquals(listOf("Su döngüsünü anlat", "Film hazır: üç sahne."), films.item(id)!!.chat!!.talk.map { it.text })
+        assertEquals(1, films.item(id)!!.chat!!.talk.last().version)
+        assertEquals("the film has its own name now", "Su Döngüsü", films.item(id)!!.title)
+        assertEquals(listOf("Su Döngüsü"), ready)
+
+        films.say(id, "Müziği kıs", from = 1)
+        until { films.workOn(id) == null }
+        val second = bodyOf("POST /v2/jobs")
+        assertEquals(1, second.getJSONObject("film").getInt("from"))
+        assertEquals(2, second.getJSONObject("conversation").getJSONArray("history").length())
+        assertEquals("the talk is kept", 4, store.load().single().talk.size)
+    }
+
+    @Test
+    fun aMessageDuringTheWorkGoesToIt() {
+        store.save(listOf(FilmChat("film-a", FilmWish(), listOf(FilmChat.Line(true, "Bir film")), job = "job-7")))
+        answers["GET /v2/jobs/job-7/events"] = { MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE) }
+        answers["POST /v2/jobs/job-7/messages"] = { MockResponse().setBody("""{"ok":true}""") }
+        answers["POST /v2/jobs/job-7/control"] = { MockResponse().setBody("""{"ok":true}""") }
+        val films = controller()
+        films.refresh()
+        until { films.there != null && asked.any { it.first == "GET /v2/jobs/job-7/events" } }
+        assertEquals("a job from before the start of the app is watched again", "Bağlanılıyor", films.workOn("film-a")?.step)
+
+        films.say("film-a", "Arka plan mavi olsun")
+        until { asked.any { it.first == "POST /v2/jobs/job-7/messages" } }
+        assertEquals("Arka plan mavi olsun", bodyOf("POST /v2/jobs/job-7/messages").getString("text"))
+        assertFalse("no second job", asked.any { it.first == "POST /v2/jobs" })
+        films.stop("film-a")
+        until { asked.any { it.first == "POST /v2/jobs/job-7/control" } }
+        assertEquals("cancel", bodyOf("POST /v2/jobs/job-7/control").getString("action"))
+        assertEquals("Durduruluyor", films.workOn("film-a")?.step)
+    }
+
+    @Test
+    fun whatGoesWrongIsSaidInTheTalk() {
+        val films = controller()
+        answers["POST /v2/jobs"] = { MockResponse().setResponseCode(503).setBody("""{"error":"no studio"}""") }
+        films.make("Bir film", FilmWish())
+        val id = films.open!!
+        until { films.workOn(id) == null }
+        val line = films.item(id)!!.chat!!.talk.last()
+        assertTrue(line.isProblem)
+        assertEquals("Sunucuda film stüdyosu kurulu değil.", line.text)
+
+        answers["POST /v2/jobs"] = { MockResponse().setBody("""{"jobId":"job-2","status":"queued"}""") }
+        answers["GET /v2/jobs/job-2/events"] = { events("failed" to """{"message":"Bütçe bitti"}""") }
+        films.say(id, "Yeniden dene")
+        until { films.workOn(id) == null }
+        assertTrue("Bütçe bitti" in films.item(id)!!.chat!!.talk.last().text)
+        assertEquals("what went wrong is not told to the model as its own words", 1, bodyOf("POST /v2/jobs").getJSONObject("conversation").getJSONArray("history").length())
+    }
+
+    @Test
+    fun anOldRunnerAndNoRunnerAreExplained() {
+        answers.remove("GET /v2/films")
+        val old = controller()
+        old.refresh()
+        until { old.problem != null }
+        assertTrue(old.problem!!, "güncellemek" in old.problem!!)
+        assertNull(old.there)
+        val none = controller(hasRunner = false)
+        none.refresh()
+        until { none.problem != null }
+        assertTrue("Ayarlar" in none.problem!!)
+    }
+
+    @Test
+    fun filesAreBroughtOnceAndDeletedWithTheFilm() {
+        answers["GET /v2/films"] = { MockResponse().setBody(filmOf("film-b", 2)) }
+        answers["GET /v2/films/film-b/2.mp4"] = { MockResponse().setBody("x".repeat(200_000)) }
+        answers["DELETE /v2/films/film-b"] = { MockResponse().setBody("""{"ok":true}""") }
+        val films = controller()
+        films.refresh()
+        until { films.there != null }
+        assertEquals("a film that another phone made is here too", listOf("film-b"), films.items.map { it.id })
+        val percents = ArrayList<Int>()
+        val file = runBlocking { films.video("film-b", 2) { percents += it } }
+        assertEquals(200_000L, file.length())
+        assertEquals(100, percents.last())
+        runBlocking { films.video("film-b", 2) {} }
+        assertEquals(1, asked.count { it.first.endsWith("2.mp4") })
+        assertNull("no picture is no reason to fail", runBlocking { films.poster("film-b", 1) })
+        assertEquals("nothing is left of a failed one", listOf("2.mp4"), file.parentFile!!.list()!!.toList())
+
+        films.delete("film-b")
+        until { !file.exists() && asked.any { it.first == "DELETE /v2/films/film-b" } }
+        assertTrue(films.items.isEmpty())
+    }
+
+    @Test
+    fun stepsAreToldInPlainWords() {
+        assertEquals("Müzik seçiyor", FilmSteps.of("run_shell", "film music \"sakin\""))
+        assertEquals("Sahneleri yazıyor", FilmSteps.of("write_file", "index.html"))
+        assertNull(FilmSteps.of("read_file", "index.html"))
+    }
+}

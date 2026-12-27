@@ -158,6 +158,6 @@ class EveryScreenOpensTest {
                 "Bildirimler ve gizlilik",
                 "Telefon modu",
             )
-        val TABS = listOf("Botlar", "Kokpit", "NPU", "Ayarlar", "Sohbet")
+        val TABS = listOf("Video", "Botlar", "Kokpit", "NPU", "Ayarlar", "Sohbet")
     }
 }

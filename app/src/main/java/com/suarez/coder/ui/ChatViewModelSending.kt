@@ -665,6 +665,26 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
     )
 }
 
+/** A job that makes a film. It has no repository, so nothing about pull requests, releases or a swarm goes along. */
+internal fun ChatViewModel.filmRequest(
+    conversation: PersistentVpsRunnerClient.Conversation,
+    wish: com.suarez.coder.execution.FilmWish,
+): PersistentVpsRunnerClient.CreateJobRequest =
+    PersistentVpsRunnerClient.CreateJobRequest(
+        repo = "",
+        baseBranch = "",
+        prompt = conversation.message,
+        modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings, activeSingleModelOverride(agent)),
+        maxBudgetUsd = vpsJobBudgetUsd(settings.budgetUsd),
+        freeTierMode = settings.freeTierModeEnabled,
+        freeTierPool = PersistentVpsRunnerClient.freeTierPoolPayloads(settings),
+        waitForCi = false,
+        enableCriticReview = false,
+        instructions = settings.customInstructions,
+        conversation = conversation,
+        film = wish,
+    )
+
 internal fun ChatViewModel.buildPersistentRunnerClient(baseUrl: String): PersistentVpsRunnerClient {
     val factory = ChatViewModel.testPersistentRunnerFactoryOverride ?: persistentRunnerClientFactory
     return factory?.invoke(baseUrl, settings.sandboxToken)

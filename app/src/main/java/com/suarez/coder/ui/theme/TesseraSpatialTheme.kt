@@ -62,6 +62,9 @@ object TesseraSpatialPalette {
     val VpsBg: Color = Color(0xFFE6F4FF)
     val VpsFg: Color = Color(0xFF0284C7)
 
+    val VideoBg: Color = Color(0xFFFFEAE6)
+    val VideoFg: Color = Color(0xFFD9482B)
+
     // TesseraFacetSwitch renkleri
     val SwitchOffTrackLight: Color = Color(0xFFD5DCE8)
     val SwitchOffTrackDark: Color = Color(0xFF232C3F)
@@ -113,7 +116,8 @@ enum class TesseraTone(
     COCKPIT(TesseraSpatialPalette.CockpitBg, TesseraSpatialPalette.CockpitFg),
     NPU(TesseraSpatialPalette.NpuBg, TesseraSpatialPalette.NpuFg),
     SETTINGS(TesseraSpatialPalette.SettingsBg, TesseraSpatialPalette.SettingsFg),
-    VPS(TesseraSpatialPalette.VpsBg, TesseraSpatialPalette.VpsFg);
+    VPS(TesseraSpatialPalette.VpsBg, TesseraSpatialPalette.VpsFg),
+    VIDEO(TesseraSpatialPalette.VideoBg, TesseraSpatialPalette.VideoFg);
 
     fun containerColor(isDark: Boolean): Color = if (isDark) fg.copy(alpha = 0.18f) else bgLight
 }

@@ -45,8 +45,9 @@ internal object FilmPrompt {
 
         # The film command (run_shell)
         - film say "TEXT" -o NAME [--voice V] [--lang tr] speaks a text into assets/voice/NAME.mp3 and prints when each sentence begins; NAME.json beside it has the time of every word. film voices lists who can speak. Write numbers and abbreviations as they are spoken.
-        - film music WORDS finds a track by mood; film music use ID --seconds N cuts it to length and prints its bars and where it lifts. film sfx lists effects; film sfx use whoosh pop puts them into assets/sfx.
+        - film music WORDS finds a track by mood; film music use ID --seconds N cuts it to length and prints its bars and where it lifts. It takes a music file as well, in place of the ID. film sfx lists effects; film sfx use whoosh pop puts them into assets/sfx.
         - film blocks WORDS finds ready-made parts (charts, maps, transitions, captions, devices); film add NAME puts one in.
+        - film manim FILE.py SCENE renders a scene of Manim into assets/manim/SCENE.mp4, for a <video class="clip" muted>: the best way for formulas, graphs of functions and proofs. Give it the colours of the film.
         - film shots 1.2 3 5.5 makes one picture of these moments, .tessera/tmp/film/sheet.jpg, which read_file shows you. film check names what is wrong. finish does both by itself and then renders the film, so run them only to look at a doubtful moment. Never render yourself.
 
         # How to work
@@ -58,6 +59,7 @@ internal object FilmPrompt {
         # What makes it good
         - Show the thing itself, large and drawn with care in SVG, CSS, canvas or 3D: the machine working, the city, the graph growing out of its numbers. Text supports the picture. A line of text on a plain ground with a fade is a slide, not a film; so are three cards in a row and bullet lists.
         - A look that belongs to the subject: three or four colours decided first, one accent that means something, one light. Not the default dark blue or purple gradient with glowing dots. Depth from layers, size, shadow and overlap; every scene fills the frame and has one place for the eye.
+        - Plan the room of every scene before you draw it: each title and label has a free area of its own, and no drawing passes under it or it over a face. Ground, sky and sea reach over all four edges. What belongs together touches: the river meets the mountain, the hand holds the cup.
         - The first frame already shows something worth looking at, because it is the thumbnail, and the first two seconds raise a question. The strongest moment comes in the last third. The last picture stands for at least two seconds.
         - Something always moves for a reason: the subject works, the camera travels, a part arrives, a number counts. Scenes last 2 to 5 seconds. Every scene enters in its own way and hands something over to the next: the same object grows into the next world, a colour floods the frame, the camera flies on. Not everything fades and slides up.
         - Arrivals are slow at the end (expo.out, power4.out, 0.5 to 0.9 s), camera moves ease both ways (power2.inOut, sine.inOut), exits are half as long and speed up (power3.in). Parts of a group follow each other by 0.05 to 0.12 s and overlap. What has arrived stands still; no endless pulsing or floating.
@@ -83,7 +85,7 @@ internal object FilmPrompt {
 
     private const val FIRST_LOOK =
         "Before it is rendered, look at its frames in the picture below, each with its time. Judge them like a strict director who did not make them: What does a stranger see in each one? " +
-            "Is something empty, cut off, overlapping, too small, hard to read or badly drawn? Does a scene look like a slide? Do two scenes look alike? Is the look one of the defaults? " +
+            "Is something empty, cut off, too small, hard to read or badly drawn? Does a title or label lie on a drawing, or a drawing on it? Does a background end inside the frame, or do parts that belong together not meet? Does a scene look like a slide? Do two scenes look alike? Is the look one of the defaults? " +
             "Name the three weakest things, make them better with edit_file, and call finish again. If the film is really good as it is, call finish without a change"
 
     private const val NEXT_LOOK = "Here are the frames after your change. Put right only what is still wrong, or call finish without a change"
