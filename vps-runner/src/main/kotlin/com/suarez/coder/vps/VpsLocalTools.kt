@@ -232,7 +232,8 @@ class VpsLocalTools(
     @Volatile
     internal var userWords: String = ""
 
-    internal fun isAskedFor(path: String): Boolean = Downloads.isNamedIn(userWords, path)
+    /** The sounds and pictures of a film are its own, however large they are. */
+    internal fun isAskedFor(path: String): Boolean = studio != null || Downloads.isNamedIn(userWords, path)
 
     /** [newPaths] without what the job only downloaded. */
     internal fun withoutDownloads(newPaths: List<String>): List<String> =
@@ -258,14 +259,19 @@ class VpsLocalTools(
     @Volatile
     internal var toolbox: com.suarez.coder.vps.abilities.Toolbox? = null
 
+    /** Set for a job that makes a film. */
+    @Volatile
+    internal var studio: com.suarez.coder.vps.film.FilmStudio? = null
+
     private fun commandEnvironment(): Map<String, String> {
         val chains = toolchains()
         val kept = toolbox?.let { runCatching { it.environment(chains.getValue("PATH")) }.getOrNull() }.orEmpty()
-        return shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + chains + kept
+        val own = shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + chains + kept
+        return own + studio?.environment(own.getValue("PATH")).orEmpty()
     }
 
     /** Says why [command] may not run because of a path in it. The toolbox is outside the worktree, and still a job's to use. */
-    internal fun pathBlockReason(command: String): String? = shellWorktreeBlockReason(command, root, listOfNotNull(toolbox?.home))
+    internal fun pathBlockReason(command: String): String? = shellWorktreeBlockReason(command, root, listOfNotNull(toolbox?.home, studio?.tools))
 
     private fun toolchains(): Map<String, String> =
         Toolchains.environment(shellEnvironment["PATH"] ?: envProvider("PATH") ?: System.getenv("PATH") ?: "/usr/bin:/bin", env = envProvider)
@@ -418,6 +424,37 @@ class VpsLocalTools(
                 "git worktree add",
             )
             seenOnGitHub = if (isOnGitHub) shaOf("HEAD") else ""
+        }
+    }
+
+    /** A worktree for a film. The repository [repo] lives on this machine alone, and a new film begins with the files in [start]. */
+    internal fun prepareFilmWorktree(
+        repo: String,
+        start: File,
+    ) {
+        val mirror = jobMirror(repo)
+        start.mkdirs()
+        withMirrorLock(mirror) {
+            fun git(vararg args: String): String {
+                val done = commandRunner.run(listOf("git", "--git-dir=${mirror.absolutePath}", "--work-tree=${start.absolutePath}") + args, start)
+                if (done.exitCode != 0) throw IOException("git ${args.first()} başarısız (exit=${done.exitCode}): ${done.output.take(400)}")
+                return done.output.trim()
+            }
+
+            if (!File(mirror, "HEAD").isFile) {
+                checked(listOf("git", "init", "--bare", "-q", mirror.absolutePath), start, "git init")
+                // An earlier version of a film is a set of files that no branch leads to.
+                val settings = mapOf("gc.auto" to "0", "gc.pruneExpire" to "never", "user.name" to COMMITTER_NAME, "user.email" to COMMITTER_EMAIL)
+                settings.forEach { (key, value) -> git("config", key, value) }
+            }
+            git("add", "-A", "-f", ".")
+            val files = git("write-tree")
+            val newest = commandRunner.run(listOf("git", "-C", mirror.absolutePath, "rev-parse", "-q", "--verify", "refs/heads/main^{tree}"), start)
+            if (newest.output.trim() != files) {
+                val before = if (newest.exitCode == 0) arrayOf("-p", "refs/heads/main") else emptyArray()
+                git("update-ref", "refs/heads/main", git("commit-tree", files, *before, "-m", "What a film starts with"))
+            }
+            checked(listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, "main"), start, "git worktree add")
         }
     }
 

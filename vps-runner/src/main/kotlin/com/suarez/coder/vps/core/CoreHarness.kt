@@ -4,6 +4,7 @@ import com.suarez.coder.vps.VpsJobSpec
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.abilities.Abilities
 import com.suarez.coder.vps.colab.ColabTool
+import com.suarez.coder.vps.film.FilmLayer
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.MinimalCodingLoop
 import com.suarez.coder.vps.llm.Picture
@@ -51,6 +52,8 @@ internal class CoreHarness(
         val colab: ColabTool? = null,
         /** What the user wants of every job. */
         val wishes: String = "",
+        /** The rules of the film studio, for a chat that makes a film. They stand in the place of those for code. */
+        val film: String = "",
     )
 
     private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }
@@ -60,6 +63,12 @@ internal class CoreHarness(
         buildList {
             add(LandingLayer(setup.limits, setup.readOnly, setup.talk) { host.spentUsd() ?: it.costUsd })
             add(LoopLayer(host, setup.talk))
+            if (setup.film.isNotEmpty()) {
+                add(BatchLayer(readOnly = false))
+                add(LanguageLayer(setup.task))
+                add(FilmLayer(worktreeRoot, toolbox, host))
+                return@buildList
+            }
             if (!setup.readOnly) add(ArchitectLayer(host, toolbox, setup.limits, ::diffOf, isQuestion = setup.talk && setup.task.trimEnd().endsWith("?")))
             if (!setup.readOnly) add(StartLayer(setup.contract, worktreeRoot, setup.talk))
             add(BatchLayer(setup.readOnly))
@@ -82,8 +91,9 @@ internal class CoreHarness(
 
     /** A new conversation. [context] follows the task, for example the handoff of a model that got stuck. */
     fun newSession(context: String = ""): CoreSession {
-        val sections = setup.sections + (if (setup.wishes.isBlank()) "" else "$WISHES\n${setup.wishes}") + optional { affected.describe() } + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.abilities?.notes.orEmpty() + setup.lessons
-        return CoreSession(CorePrompt.system(setup.readOnly, sections, setup.talk, setup.model), setup.task, withNotes(context), setup.pictures)
+        val sections = setup.sections + (if (setup.wishes.isBlank()) "" else "$WISHES\n${setup.wishes}") + (if (setup.film.isEmpty()) optional { affected.describe() } else "") + layers.map { optional { it.systemNote() } } + (if (setup.web == null) "" else WebTools.NOTE) + setup.abilities?.notes.orEmpty() + setup.lessons
+        val system = if (setup.film.isEmpty()) CorePrompt.system(setup.readOnly, sections, setup.talk, setup.model) else CorePrompt.joined(setup.film, sections)
+        return CoreSession(system, setup.task, withNotes(context), setup.pictures)
     }
 
     /** Goes on with the [earlier] messages of the chat. They stay as they are, the system message too, so the provider still has them in its cache. */

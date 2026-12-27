@@ -54,6 +54,11 @@ When you are done, call finish with the full answer. Text without a tool call do
         model: String = "",
     ): String {
         val rules = if (readOnly) READ else if (talk) TALK.replace(MODEL, model.ifBlank { "not known to you" }) else WORK
-        return (listOf(rules) + sections).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+        return joined(rules, sections)
     }
+
+    fun joined(
+        rules: String,
+        sections: List<String>,
+    ): String = (listOf(rules) + sections).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
 }

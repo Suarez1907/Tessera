@@ -1,6 +1,8 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
+import com.suarez.coder.vps.film.FilmSpec
+import com.suarez.coder.vps.film.FilmStudio
 import com.suarez.coder.vps.routing.LlmRequestParams
 import com.suarez.coder.vps.routing.TaskComplexity
 import org.json.JSONArray
@@ -211,6 +213,8 @@ data class VpsJobSpec(
     val harness: String = "",
     /** The chat this job is a message of; null for a job of its own. Only the core goes on with a chat, the other loops work from [prompt]. */
     val conversation: ConversationSpec? = null,
+    /** Set when the chat makes a film. Its files stand in a repository of this machine. */
+    val film: FilmSpec? = null,
 ) {
     /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */
     fun escalationTiers(): List<VpsModelBinding> =
@@ -319,10 +323,13 @@ data class VpsJobSpec(
                     .ifBlank { o.optString("ghToken").trim() }
             val readOnly = o.optBoolean("readOnly", false) || redLines.optBoolean("readOnly", false)
             val budget = resolveMaxBudgetUsd(o)
+            val film = FilmSpec.fromJson(o.optJSONObject("film"))
+            val conversation = ConversationSpec.fromJson(o.optJSONObject("conversation"))
             return VpsJobSpec(
-                repo = o.optString("repo").trim(),
-                baseBranch = base,
-                newBranch = newBr,
+                repo = if (film == null) o.optString("repo").trim() else FilmStudio.REPO,
+                baseBranch = if (film == null) base else "main",
+                newBranch = if (film == null) newBr else "film/${conversation?.id ?: jobId}",
+                film = film,
                 prompt = o.optString("prompt"),
                 bindings = bindings,
                 githubToken = resolveGithubToken(rawGithubToken, envProvider),
@@ -420,7 +427,7 @@ data class VpsJobSpec(
                 complexityRouting = strictBoolean(o, "complexityRouting"),
                 complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
                 harness = o.optString("harness").trim(),
-                conversation = ConversationSpec.fromJson(o.optJSONObject("conversation")),
+                conversation = conversation,
                 harnessFlags =
                     runCatching {
                         val raw = o.optJSONObject("harnessFlags") ?: return@runCatching emptyMap()

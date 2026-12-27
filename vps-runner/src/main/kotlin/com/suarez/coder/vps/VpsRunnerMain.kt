@@ -46,6 +46,8 @@ fun main() {
     val checkpointStore = com.suarez.coder.vps.checkpoint.JobCheckpointStore(java.io.File(dataDir, "job-checkpoints.json"))
     val abilities = com.suarez.coder.vps.abilities.Abilities(java.io.File(dataDir, "abilities"))
     val colab = com.suarez.coder.vps.colab.Colab(java.io.File(dataDir, "colab"))
+    val studio = com.suarez.coder.vps.film.FilmStudio(java.io.File(dataDir, "studio"))
+    runCatching { studio.putCommands() }.onFailure { System.err.println("[vps-runner] film stüdyosu hazırlanamadı: ${it.message}") }
     // Loading its model takes seconds, and nobody should wait for the server that long.
     val meaning = lazy { MeaningIndex.onThisMachine(java.io.File(dataDir, "meaning-index.bin")) }
     // A stand-in for GitHub, so that a second runner can be tried out without touching real pull requests.
@@ -68,6 +70,7 @@ fun main() {
                 abilities = abilities,
                 colab = colab,
                 meaning = meaning::value,
+                studio = studio,
             ),
         githubApiBase = githubApiBase,
         toolWorkspacesRoot = dataDir,
@@ -76,6 +79,7 @@ fun main() {
         checkpointStore = checkpointStore,
         abilities = abilities,
         colab = colab,
+        studio = studio,
     )
     server.start()
     println("[vps-runner] Tessera Wheel v3 Kotlin/JVM sunucusu hazır: http://$host:${server.port} (auth=açık)")

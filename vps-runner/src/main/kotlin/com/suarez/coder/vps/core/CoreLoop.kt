@@ -137,6 +137,7 @@ internal class CoreLoop(
                 }
                 val rejection = finishRejection(session, reply.text) ?: return finished(session)
                 session.addUserMessage(rejection)
+                showPictures(session, emptyMap())
                 continue
             }
             textOnlyReplies = 0
@@ -279,10 +280,18 @@ internal class CoreLoop(
             }
         }
         session.messages += results
-        if (pictures.isNotEmpty() && !accepted) {
-            session.show(host.forWorker(UserMessage(PictureWords.opened(pictures.keys), pictures.values.toList())))
-        }
+        if (!accepted) showPictures(session, pictures)
         return accepted
+    }
+
+    /** Shows the worker what it [opened] and what the harness wants it to see. */
+    private suspend fun showPictures(
+        session: CoreSession,
+        opened: Map<String, Picture>,
+    ) {
+        val pictures = opened + session.toShow
+        session.toShow.clear()
+        if (pictures.isNotEmpty()) session.show(host.forWorker(UserMessage(PictureWords.opened(pictures.keys), pictures.values.toList())))
     }
 
     /** True when a tool result in [messages] already says all of [text]. */

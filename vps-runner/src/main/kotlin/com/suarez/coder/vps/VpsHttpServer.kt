@@ -27,6 +27,7 @@ import com.suarez.coder.vps.chat.VpsJobLifecycle
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.core.PictureFile
 import com.suarez.coder.vps.evolution.JobLessonLog
+import com.suarez.coder.vps.film.FilmStudio
 import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.UserMessage
 import com.suarez.coder.vps.resume.JobResumeService
@@ -60,6 +61,7 @@ import java.util.concurrent.Executors
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  *  - `POST /v2/jobs/warm`                 → the user is typing; gets the repository and the model's connection ready
+ *  - `GET /v2/films`, `GET /v2/films/{id}/{n}.mp4|jpg`, `DELETE /v2/films/{id}`
  *  - `GET|PUT /v2/abilities`, `DELETE /v2/abilities/tools/{name}`, `POST /v2/abilities/services/{name}`
  *                                         → programs, skills and services that jobs can use
  *  - `GET|PUT|DELETE /v2/colab`, `POST /v2/colab/connect`, `POST /v2/colab/code`, `DELETE /v2/colab/machines/{name}`
@@ -107,6 +109,7 @@ class VpsHttpServer(
         VpsChatWebTools.defaultExecutors(File(toolWorkspacesRoot, "browser-screenshots")),
     private val abilities: Abilities? = null,
     private val colab: Colab? = null,
+    private val studio: FilmStudio? = null,
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
     private val pendingJobStore = VpsPendingJobStore(File(toolWorkspacesRoot, "pending-jobs.json"))
@@ -231,6 +234,7 @@ class VpsHttpServer(
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/abilities") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/colab") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/films") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/queue") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/chat") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
@@ -366,6 +370,10 @@ class VpsHttpServer(
 
             path == "/v2/colab" || path.startsWith("/v2/colab/") -> {
                 routeColab(exchange, path)
+            }
+
+            path == "/v2/films" || path.startsWith("/v2/films/") -> {
+                routeFilms(exchange, path)
             }
 
             path == "/v2/chat/sessions" && exchange.requestMethod == "POST" -> {
@@ -1003,6 +1011,11 @@ class VpsHttpServer(
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", if (spec.repo.isBlank()) "repo alanı zorunlu" else "conversation alanı zorunlu"))
             return
         }
+        if (spec.film != null && (spec.conversation == null || studio?.isReady != true)) {
+            spec.wipeSecrets()
+            sendJson(exchange, if (spec.conversation == null) 400 else 503, JSONObject().put("ok", false).put("error", if (spec.conversation == null) "conversation alanı zorunlu" else "Bu sunucuda film stüdyosu kurulu değil"))
+            return
+        }
         // Same rules as the tool routes: a job's repo and branches are validated before anything touches git.
         if (!VpsLocalTools.isSafeRepository(spec.repo) ||
             (spec.newBranch.isNotBlank() && !VpsLocalTools.isSafeBranch(spec.newBranch)) ||
@@ -1103,6 +1116,36 @@ class VpsHttpServer(
                 sendJson(exchange, 405, JSONObject().put("ok", false).put("error", "Yöntem desteklenmiyor"))
             }
         }
+    }
+
+    /** `/v2/films` lists the films and what the studio has, `/v2/films/{id}/{n}.mp4` and `.jpg` are a version and its poster. */
+    private fun routeFilms(
+        exchange: HttpExchange,
+        path: String,
+    ) {
+        val parts = path.removePrefix("/v2/films").trim('/').split('/').filter { it.isNotEmpty() }
+        val method = exchange.requestMethod
+        when {
+            studio == null -> sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bu sunucuda film stüdyosu yok"))
+            parts.isEmpty() && method == "GET" -> sendJson(exchange, 200, studio.toJson().put("ok", true))
+            parts.size == 1 && method == "DELETE" -> studio.films.delete(parts[0]).let { sendJson(exchange, if (it) 200 else 404, JSONObject().put("ok", it)) }
+            parts.size == 2 && method == "GET" -> {
+                val file = studio.films.file(parts[0], parts[1])
+                if (file == null) sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Film bulunamadı")) else sendFile(exchange, file, if (file.extension == "mp4") "video/mp4" else "image/jpeg")
+            }
+            else -> sendJson(exchange, 405, JSONObject().put("ok", false).put("error", "Yöntem desteklenmiyor"))
+        }
+    }
+
+    private fun sendFile(
+        exchange: HttpExchange,
+        file: File,
+        type: String,
+    ) {
+        exchange.responseHeaders.add("Content-Type", type)
+        exchange.responseHeaders.add("X-Content-Type-Options", "nosniff")
+        exchange.sendResponseHeaders(200, file.length())
+        exchange.responseBody.use { out -> file.inputStream().use { it.copyTo(out) } }
     }
 
     /** The user's Google Colab: signing in, what is left of it, and the machines that jobs have right now. */
@@ -2359,7 +2402,7 @@ class VpsHttpServer(
             if (method == "GET") {
                 if (path in READ_GET_PATHS) return TokenScope.READ
                 if (DETAIL_PATH.matches(path) || EVENTS_PATH.matches(path) || REPORT_PATH.matches(path) ||
-                    PICTURE_PATH.matches(path) || ROOM_MESSAGES_PATH.matches(path)
+                    PICTURE_PATH.matches(path) || ROOM_MESSAGES_PATH.matches(path) || FILM_PATH.matches(path)
                 ) {
                     return TokenScope.READ
                 }
@@ -2381,6 +2424,7 @@ class VpsHttpServer(
                 "/v2/jobs/ci-parity",
                 "/v2/rooms/status",
                 "/v2/queue",
+                "/v2/films",
             )
         private const val MAX_ABILITIES_BYTES = 8 * 1024 * 1024
         private const val MAX_COLAB_BYTES = 8 * 1024
@@ -2391,6 +2435,7 @@ class VpsHttpServer(
         private const val LIVE_HEADER = "X-Tessera-Live"
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
         private val PICTURE_PATH = Regex("^/v2/jobs/([^/]+)/pictures/(\\d{1,3})$")
+        private val FILM_PATH = Regex("^/v2/films/([^/]+)/([^/]+)$")
         private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
         private val RESUME_PATH = Regex("^/v2/jobs/([^/]+)/resume$")
         private val DETAIL_PATH = Regex("^/v2/jobs/([^/]+)$")

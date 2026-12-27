@@ -219,6 +219,9 @@ internal class CoreSession private constructor(
     var lastSummary = ""
     var finishRejections = 0
 
+    /** Pictures that the harness wants the worker to look at, by what they show. The loop shows them after its next words. */
+    val toShow = LinkedHashMap<String, Picture>()
+
     /** What the tools answered in the current turn, for [CoreLayer.afterTurn]. */
     var turnResults: List<CoreToolResult> = emptyList()
 

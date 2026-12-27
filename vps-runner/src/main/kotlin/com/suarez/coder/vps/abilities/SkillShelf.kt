@@ -76,21 +76,6 @@ class SkillShelf(
             .distinctBy { (dir, _) -> dir.name }
             .map { (dir, path) -> Triple(dir.name, descriptionIn(File(worktree, path)), path) }
 
-    /** The `description` of the head of a SKILL.md, which may go over several lines, or else its first line of text. */
-    private fun descriptionIn(file: File): String {
-        val lines = runCatching { file.useLines { it.take(HEAD_LINES).toList() } }.getOrDefault(emptyList())
-        if (lines.firstOrNull()?.trim() == "---") {
-            val head = lines.drop(1).takeWhile { it.trim() != "---" }
-            val at = head.indexOfFirst { it.startsWith("description:") }
-            if (at >= 0) {
-                val first = head[at].substringAfter(':').trim().removePrefix(">-").removePrefix(">").removePrefix("|").trim()
-                val more = head.drop(at + 1).takeWhile { it.startsWith(" ") || it.startsWith("\t") }.map { it.trim() }
-                return (listOf(first) + more).filter { it.isNotEmpty() }.joinToString(" ").removeSurrounding("\"").removeSurrounding("'")
-            }
-        }
-        return lines.map { it.trim().trimStart('#').trim() }.firstOrNull { it.isNotEmpty() && it != "---" }.orEmpty()
-    }
-
     companion object {
         /** Where the agents that people use look for skills in a repository. */
         private val FOLDERS = listOf(".tessera/skills", ".claude/skills", ".agents/skills", ".codex/skills", ".gemini/skills", ".github/skills", ".coder/skills")
@@ -98,6 +83,21 @@ class SkillShelf(
         private const val MAX_LISTED = 60
         private const val MAX_DESCRIPTION = 200
         private const val HEAD_LINES = 60
+
+        /** The `description` of the head of a SKILL.md, which may go over several lines, or else its first line of text. */
+        internal fun descriptionIn(file: File): String {
+            val lines = runCatching { file.useLines { it.take(HEAD_LINES).toList() } }.getOrDefault(emptyList())
+            if (lines.firstOrNull()?.trim() == "---") {
+                val head = lines.drop(1).takeWhile { it.trim() != "---" }
+                val at = head.indexOfFirst { it.startsWith("description:") }
+                if (at >= 0) {
+                    val first = head[at].substringAfter(':').trim().removePrefix(">-").removePrefix(">").removePrefix("|").trim()
+                    val more = head.drop(at + 1).takeWhile { it.startsWith(" ") || it.startsWith("\t") }.map { it.trim() }
+                    return (listOf(first) + more).filter { it.isNotEmpty() }.joinToString(" ").removeSurrounding("\"").removeSurrounding("'")
+                }
+            }
+            return lines.map { it.trim().trimStart('#').trim() }.firstOrNull { it.isNotEmpty() && it != "---" }.orEmpty()
+        }
 
         /** For the system message, before the lines. */
         const val NOTE = "Skills are instructions for certain kinds of work. When the task is of such a kind, read its file with read_file before you start; what else belongs to it stands beside that file."
