@@ -98,13 +98,19 @@ for t in json.load(open('$TOOLS/music/catalog.json'))['tracks']: print(t['sha256
       echo "$sum  $WORK/$file" | sha256sum -c --quiet
       mv "$WORK/$file" "$TOOLS/music/$file"
     done
+  # The same project finds the beats, also those of music that the user brings along.
+  mkdir -p "$TOOLS/music/pulse"
+  curl -fsSL "https://raw.githubusercontent.com/alchaincyf/huashu-motion/$HUASHU_COMMIT/cli/lib/beats.js" -o "$TOOLS/music/pulse/beats.js"
+  echo 'export class OmError extends Error {}' > "$TOOLS/music/pulse/project.js"
+  echo '{"type":"module"}' > "$TOOLS/music/pulse/package.json"
+  STUDIO=$TOOLS python3 "$HERE/../../vps-runner/src/main/resources/studio/film.py" music learn
   about music "$(ls "$TOOLS/music"/*.mp3 | wc -l) müzik parçası: vuruşları ve yükseldiği yerler bilinir, ticari kullanım serbest"
 }
 
 # Mathematics that moves. Its scenes become clips of the film.
 manim() {
   uv venv -q --clear --python 3.12 "$TOOLS/manim"
-  VIRTUAL_ENV=$TOOLS/manim uv pip install -q manim==0.20.1
+  VIRTUAL_ENV=$TOOLS/manim uv pip install -q manim==0.22.1
   about manim "Matematik ve diyagram animasyonları (Manim)"
 }
 

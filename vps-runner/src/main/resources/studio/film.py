@@ -8,6 +8,7 @@
   film voices                     who can speak
   film music [WORDS]              the tracks; film music use ID [--seconds N] [--start S]  cuts one to length, with its beats
   film sfx [use NAME ...]         the sound effects
+  film manim FILE.py SCENE ...    scenes of a Manim file (mathematics, diagrams) as clips for the film
   film blocks WORDS               ready-made parts: transitions, charts, maps, captions, devices; film add NAME puts one in
   film skill [WORDS]              instructions for special kinds of films; film skill get NAME puts one in this folder
 """
@@ -384,12 +385,20 @@ def voices(args=None):
     return listed
 
 
+def refuse_unknown(args, known):
+    """An option that this command does not know would otherwise be taken for a word."""
+    unknown = [a for a in args if re.fullmatch(r"--?[A-Za-z][\w-]*", a)]
+    if unknown:
+        fail(f"There is no {unknown[0]}. The options are: {known}.")
+
+
 def say(args):
-    name = option(args, "-o") or "voice"
+    name = option(args, "-o") or option(args, "--out") or "voice"
     voice_id = option(args, "--voice")
     lang = (option(args, "--lang") or wish().get("lang") or "tr").lower()
     speed = number(option(args, "--speed") or "1") or 1.0
     source = option(args, "--file")
+    refuse_unknown(args, "-o NAME, --voice V, --lang tr, --speed 1.1, --file TEXTFILE")
     text = Path(source).read_text() if source else " ".join(args)
     if not text.strip():
         fail('Say what? film say "Merhaba!" -o intro')
@@ -420,55 +429,90 @@ def music(args):
     try:
         tracks = json.loads((home / "catalog.json").read_text())["tracks"]
     except (OSError, ValueError):
-        fail("No music is installed on this machine.", 3)
+        tracks = []
+    if args and args[0] == "learn":
+        for t in tracks:
+            pulse(home / t["file"], home / f"{t['id']}.beats.json")
+        return
     if args and args[0] == "use":
         return use_track(home, tracks, args[1:])
+    if not tracks:
+        fail("No music is installed on this machine. film music use FILE takes a file of the user.", 3)
     asked = words_of(args)
     fitting = [t for t in tracks if any(w in " ".join([t["id"], t["name"], *t["mood"]]).lower() for w in asked)] or tracks
     for t in fitting:
         print(f"{t['id']}: {', '.join(t['mood'])}; {t['bpm']:g} bpm, {t['duration']:.0f} s")
-    print("film music use ID --seconds N cuts one to length.")
+    print("film music use ID --seconds N cuts one to length. It takes a file of the user as well.")
+
+
+def pulse(path, kept):
+    """Where the beats and bars of a piece are, how loud its parts are and where it lifts. Found once, then read from [kept]."""
+    try:
+        return json.loads(kept.read_text())
+    except (OSError, ValueError):
+        pass
+    finder = TOOLS / "music/pulse/beats.js"
+    if not finder.is_file():
+        fail("The beats of music cannot be found on this machine.", 3)
+    script = "const m = await import(process.argv[1]); const a = m.analyzeFile(process.argv[2]); console.log(JSON.stringify({bpm: a.bpm, sure: a.confidence, beats: a.beats, bars: a.downbeats, parts: a.sections, lifts: a.drops, end: a.end, duration: a.duration}))"
+    found = run(["node", "--input-type=module", "-e", script, finder.resolve(), Path(path).resolve()], env=engine_environment())
+    if found.returncode != 0:
+        fail("The beats of this music were not found:\n" + last_lines(found.stderr, 4))
+    facts = json.loads(found.stdout.strip().splitlines()[-1])
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text(json.dumps(facts))
+    return facts
 
 
 def use_track(home, tracks, args):
     length = number(option(args, "--seconds") or "0") or (shape()["seconds"] if MAIN.is_file() else 0) or wish().get("seconds") or 30
     start = option(args, "--start")
+    refuse_unknown(args, "--seconds N, --start S")
     track = next((t for t in tracks if args and t["id"] == args[0]), None)
-    if track is None:
+    own = Path(args[0]) if args and not track else None
+    if track is None and not (own and own.is_file()):
         fail("There is no such track. film music lists them.")
-    bars = track["downbeats"]
-    end = track.get("musicEnd") or track["duration"]
+    path = own or home / track["file"]
+    name = own.name if own else track["id"]
+    facts = pulse(path, OUT / f"{own.stem}.beats.json" if own else home / f"{track['id']}.beats.json")
+    bars = facts["bars"] or facts["beats"] or [0.0]
+    end = facts["end"] or facts["duration"]
     length = min(length, end - bars[0])
-    first = min(bars, key=lambda b: abs(b - number(start))) if start else best_start(track, length, end)
+    first = min(bars, key=lambda b: abs(b - number(start))) if start else best_start(facts, length, end)
     target = Path("assets/music.mp3")
     target.parent.mkdir(parents=True, exist_ok=True)
     fade = min(1.6, length / 6)
-    cut = run(["ffmpeg", "-y", "-v", "error", "-ss", f"{first:.3f}", "-t", f"{length:.3f}", "-i", home / track["file"], "-af", f"afade=t=in:d=0.02,afade=t=out:st={length - fade:.3f}:d={fade:.3f}", "-b:a", "192k", target])
+    raw = OUT / "music-cut.mp3"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    cut = run(["ffmpeg", "-y", "-v", "error", "-ss", f"{first:.3f}", "-t", f"{length:.3f}", "-i", path, "-vn", "-af", f"afade=t=in:d=0.02,afade=t=out:st={length - fade:.3f}:d={fade:.3f}", "-b:a", "192k", raw])
     if cut.returncode != 0:
         fail("The track could not be cut: " + last_lines(cut.stderr, 4))
-    beats = [round(b - first, 2) for b in track["beats"] if first - 0.02 <= b < first + length]
+    raw.replace(target)
+    beats = [round(b - first, 2) for b in facts["beats"] if first - 0.02 <= b < first + length]
     downbeats = [round(b - first, 2) for b in bars if first - 0.02 <= b < first + length]
-    lifts = [round(s["at"] - first, 2) for s in track.get("lifts", []) if first < s["at"] < first + length - 1]
-    target.with_suffix(".json").write_text(json.dumps({"bpm": track["bpm"], "beats": beats, "bars": downbeats, "lifts": lifts}))
-    print(f"{target}: {length:g} s of {track['id']} from {first:.1f}s on, {track['bpm']:g} bpm, a beat every {60 / track['bpm']:.3f} s.")
+    lifts = sorted(round(s["t"] - first, 2) for s in facts["lifts"] if first < s["t"] < first + length - 1)
+    target.with_suffix(".json").write_text(json.dumps({"bpm": facts["bpm"], "beats": beats, "bars": downbeats, "lifts": lifts}))
+    print(f"{target}: {length:g} s of {name} from {first:.1f}s on, {facts['bpm']:g} bpm, a beat every {60 / facts['bpm']:.3f} s.")
+    if facts["sure"] < 0.3:
+        print("  It has no clear pulse: cut by ear, not by these beats.")
     print("  bars begin at: " + ", ".join(f"{b:g}" for b in downbeats))
     if lifts:
         print("  the music lifts at: " + ", ".join(f"{b:g}" for b in lifts) + ". Put the big moment there.")
     print("  All beats are in assets/music.json. Cut scenes on bars and land hits on beats.")
 
 
-def best_start(track, length, end):
+def best_start(facts, length, end):
     """The bar from which the piece grows towards its last third, where a film has its big moment."""
-    energy = track.get("energy") or []
-    if not energy:
-        return track["downbeats"][0]
+    bars = facts["bars"] or facts["beats"] or [0.0]
+    parts = facts["parts"]
 
-    def mean(a, b):
-        part = energy[int(a):max(int(a) + 1, int(b))]
-        return sum(part) / len(part) if part else 0.0
+    def loudness(a, b):
+        shares = [(max(0.0, min(b, p["end"]) - max(a, p["start"])), p["energy"]) for p in parts]
+        time_ = sum(t for t, _ in shares)
+        return sum(t * e for t, e in shares) / time_ if time_ else 0.0
 
-    choices = [b for b in track["downbeats"] if b + length <= end + 0.5] or [track["downbeats"][0]]
-    return max(choices, key=lambda b: mean(b + length * 0.45, b + length * 0.9) * 1.2 - mean(b, b + length * 0.25) * 0.8 - (0.0 if b == choices[0] else 0.04))
+    choices = [b for b in bars if b + length <= end + 0.5] or [bars[0]]
+    return max(choices, key=lambda b: loudness(b + length * 0.45, b + length * 0.9) * 1.2 - loudness(b, b + length * 0.25) * 0.8 - (0.0 if b == choices[0] else 0.04))
 
 
 def sfx(args):
@@ -476,11 +520,12 @@ def sfx(args):
     sounds = {p.stem: p for p in sorted(home.glob("*.mp3"))}
     if not sounds:
         fail("No sound effects are installed on this machine.", 3)
-    if args and args[0] == "use":
+    names = [a for a in args if a != "use"]
+    if names:
         target = Path("assets/sfx")
         target.mkdir(parents=True, exist_ok=True)
-        unknown = [a for a in args[1:] if a not in sounds]
-        for name in [a for a in args[1:] if a in sounds]:
+        unknown = [a for a in names if a not in sounds]
+        for name in [a for a in names if a in sounds]:
             shutil.copyfile(sounds[name], target / f"{name}.mp3")
             print(f"{target / name}.mp3: {probe(target / f'{name}.mp3')['seconds']:g} s")
         if unknown:
@@ -543,6 +588,31 @@ def add(args):
     print(last_lines(out, 30))
 
 
+def manim(args):
+    """Mathematics that moves, as a clip in the shape of the film."""
+    program = TOOLS / "manim/bin/manim"
+    if not program.is_file():
+        fail("Manim is not installed on this machine.", 3)
+    refuse_unknown(args, "FILE.py SCENE ...")
+    if len(args) < 2 or not Path(args[0]).is_file():
+        fail("film manim FILE.py SCENE ... renders scenes of a Manim file into assets/manim/SCENE.mp4")
+    is_ = shape() if MAIN.is_file() else {}
+    width, height, fps = is_.get("width") or 1920, is_.get("height") or 1080, wish().get("fps") or 30
+    media = (OUT / "manim").resolve()
+    tex = TOOLS / "tex/bin/x86_64-linux"
+    env = dict(os.environ, PATH=f"{tex}{os.pathsep}{os.environ.get('PATH', '')}")
+    made = run([program, "render", "--resolution", f"{width},{height}", "--fps", str(fps), "--media_dir", media, "--progress_bar", "none", "-v", "WARNING", args[0], *args[1:]], env=env)
+    clips = {p.stem: p for p in media.glob("videos/**/*.mp4") if "partial_movie_files" not in p.parts}
+    target = Path("assets/manim")
+    target.mkdir(parents=True, exist_ok=True)
+    missing = [scene for scene in args[1:] if scene not in clips]
+    if made.returncode != 0 or missing:
+        fail("Manim failed" + (f" ({', '.join(missing)})" if missing else "") + ":\n" + last_lines(made.stderr + "\n" + made.stdout, 14))
+    for scene in args[1:]:
+        shutil.copyfile(clips[scene], target / f"{scene}.mp4")
+        print(f"{target / scene}.mp4: {probe(target / f'{scene}.mp4')['seconds']:g} s")
+
+
 def skill_homes():
     shelf = TOOLS.parent / "skills"
     found = []
@@ -569,7 +639,7 @@ def skill(args):
     print("film skill get NAME puts one into this folder.")
 
 
-COMMANDS = {"check": check, "shots": shots, "render": render, "say": say, "voices": voices, "music": music, "sfx": sfx, "blocks": blocks, "add": add, "skill": skill}
+COMMANDS = {"check": check, "shots": shots, "render": render, "say": say, "voices": voices, "music": music, "sfx": sfx, "blocks": blocks, "add": add, "manim": manim, "skill": skill}
 
 
 def main():
