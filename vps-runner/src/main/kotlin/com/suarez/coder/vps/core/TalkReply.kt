@@ -25,6 +25,18 @@ internal object TalkReply {
         return NEXT_STEP.containsMatchIn(lastLine.split(SENTENCE_END).last { it.isNotBlank() })
     }
 
+    /**
+     * The plan in the answer to [CoreLoop.STANDSTILL_WORD]: [text] without its last line, when that line is the word that
+     * the model writes if it is to go on by itself. Null for an answer.
+     */
+    fun planIn(text: String): String? {
+        val lines = text.trimEnd().lines()
+        if (!GO.matches(lines.last())) return null
+        return lines.dropLast(1).joinToString("\n").trimEnd().ifEmpty { null }
+    }
+
+    private val GO = Regex("""\s*[*_`]*GO[*_`]*[.!]?[*_`]*\s*""")
+
     fun isDone(text: String): Boolean = text.trim().length <= MAX_DONE_CHARS && text.contains("done", ignoreCase = true)
 
     private val SENTENCE_END = Regex("""(?<=[.!?])\s+""")

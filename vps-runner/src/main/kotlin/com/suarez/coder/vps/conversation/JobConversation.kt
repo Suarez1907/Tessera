@@ -48,6 +48,8 @@ internal class JobConversation(
     private val resumed: Boolean = false,
     /** The commit of the base branch that the work in the worktree starts from, when git knows it. */
     private val fork: () -> String? = { null },
+    /** The chat makes a film, so its files never go into a pull request. */
+    private val isFilm: Boolean = false,
 ) {
     /** What the job starts with: the [earlier] messages of the chat, empty for a new one, and [context] to stand behind the user's message. */
     class Opening(
@@ -385,7 +387,7 @@ internal class JobConversation(
         val news =
             when {
                 work == null || isBack && files.isEmpty() -> null
-                isBack -> CodeNews("Kod o anki hâliyle geldi: ${files.size} dosya, henüz teslim edilmedi", files.take(MAX_LISTED))
+                isBack -> if (isFilm) CodeNews("Filmin dosyaları o anki hâliyle geldi") else CodeNews("Kod o anki hâliyle geldi: ${files.size} dosya, henüz teslim edilmedi", files.take(MAX_LISTED))
                 else -> CodeNews("Kod ana daldan başlıyor: o anki hâli geri getirilemedi", failed = true)
             }
         return Settled(notes, news)
@@ -474,7 +476,7 @@ internal class JobConversation(
         if (work != null) {
             notes +=
                 if (bringBack(work)) {
-                    "Your last change was not delivered. It is in the worktree again, uncommitted: ${listed(tree.changedFiles())}."
+                    if (isFilm) "The files of the film are in the folder as they were last." else "Your last change was not delivered. It is in the worktree again, uncommitted: ${listed(tree.changedFiles())}."
                 } else {
                     "Your last change was not delivered and is not in the worktree. ${shows(work)}"
                 }
@@ -522,6 +524,7 @@ internal class JobConversation(
         when {
             done.isEmpty() && left.isEmpty() -> null
             done.isEmpty() -> CodeNews("Kod olduğu gibi kaldı: ${left.joinToString("; ")}", failed = true)
+            isFilm -> CodeNews("Filmin dosyaları o anki hâline döndü")
             else -> CodeNews((listOf("Kod o ana döndü") + done + left).joinToString(" · "), details, failed = left.isNotEmpty())
         }
 

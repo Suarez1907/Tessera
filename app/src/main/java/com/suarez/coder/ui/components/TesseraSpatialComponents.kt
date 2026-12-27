@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SmartToy
@@ -798,12 +799,15 @@ fun TesseraScreenHeader(
     }
 }
 
+/** The tabs before it keep the numbers under which Android remembers the open one. */
+const val VIDEO_TAB = 5
+
 /**
  * Yüzen Buzlu Cam Alt Dock:
  * - `16dp` yatay kenar boşluğu
  * - `22dp` yumuşak köşe yuvarlaklığı (tam kapsül değil)
  * - Opak arka plan: altından geçen sayfa yazısı görünmez
- * - 5 sekme (`Sohbet`, `Botlar`, `Kokpit`, `NPU`, `Ayarlar`) için pastel duotone vektör ikonlar
+ * - 6 sekme (`Sohbet`, `Video`, `Botlar`, `Kokpit`, `NPU`, `Ayarlar`) için pastel duotone vektör ikonlar
  */
 @Composable
 fun TesseraFrostedFloatingDock(
@@ -816,6 +820,7 @@ fun TesseraFrostedFloatingDock(
     val haptic = LocalHapticFeedback.current
     val items = listOf(
         DockTabItem(0, "Sohbet", Icons.Outlined.ChatBubbleOutline, TesseraTone.CHAT),
+        DockTabItem(VIDEO_TAB, "Video", Icons.Outlined.Movie, TesseraTone.VIDEO),
         DockTabItem(1, "Botlar", Icons.Outlined.SmartToy, TesseraTone.BOTS),
         DockTabItem(2, "Kokpit", Icons.Outlined.Hub, TesseraTone.COCKPIT),
         DockTabItem(3, "NPU", Icons.Outlined.Memory, TesseraTone.NPU),

@@ -133,6 +133,16 @@ class ChatViewModel(
         )
     }
     val colabCtl by lazy { ColabController(viewModelScope) { if (settings.sandboxUrl.isBlank()) null else buildPersistentRunnerClient(runnerAddress) } }
+    val films by lazy {
+        FilmController(
+            scope = viewModelScope,
+            client = { if (settings.sandboxUrl.isBlank()) null else buildPersistentRunnerClient(runnerAddress) },
+            request = { conversation, wish -> filmRequest(conversation, wish) },
+            store = com.suarez.coder.data.FilmChats(File(app.filesDir, "films.json")),
+            cache = File(app.cacheDir, "films"),
+            onReady = { title, text -> CoderMissionNotification.notifyBriefing(app, "Video hazır: $title", text) },
+        )
+    }
     val mcp by lazy { McpController(viewModelScope, settings, { agent.tools }, { refreshSettings() }) }
     val edgeModels by lazy { EdgeModelController(getApplication(), viewModelScope, settings) { refreshSettings() } }
     val evals by lazy { EvalController(getApplication(), viewModelScope, settings, evoStore) { evoStatus = it } }

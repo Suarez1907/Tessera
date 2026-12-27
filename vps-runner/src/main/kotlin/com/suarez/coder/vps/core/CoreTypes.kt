@@ -36,6 +36,8 @@ internal data class CoreReply(
     val cachedTokens: Long = 0L,
     val costUsd: Double = 0.0,
     val truncated: Boolean = false,
+    /** The tool of a call that the model began to write into its text and never ended, see [WrittenCalls]. It did not run. */
+    val lostCall: String? = null,
 )
 
 /** Why the loop stopped. [wire] is the name used in events and benchmark records. */
@@ -218,6 +220,9 @@ internal class CoreSession private constructor(
     var countedMessages = 0
     var lastSummary = ""
     var finishRejections = 0
+
+    /** Pictures that the harness wants the worker to look at, by what they show. The loop shows them after its next words. */
+    val toShow = LinkedHashMap<String, Picture>()
 
     /** What the tools answered in the current turn, for [CoreLayer.afterTurn]. */
     var turnResults: List<CoreToolResult> = emptyList()

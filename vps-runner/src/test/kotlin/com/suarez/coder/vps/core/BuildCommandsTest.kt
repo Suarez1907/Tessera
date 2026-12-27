@@ -1,10 +1,12 @@
 package com.suarez.coder.vps.core
 
-import com.suarez.coder.vps.core.BuildCommands.Kind
 import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.core.BuildCommands.Kind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BuildCommandsTest {
@@ -75,6 +77,20 @@ class BuildCommandsTest {
         }
     }
 
+    /** Asks only for the verdict and starts nothing. */
+    @Test
+    fun aJobLeavesThePackagesOfTheServerAlone() {
+        for (change in listOf("apt-get update -qq && apt-get install -y -qq libreoffice-impress", "apt remove git", "DEBIAN_FRONTEND=noninteractive apt-get -y install jq", "bash -lc 'apt-get install jq'", "dpkg -i a.deb", "snap install go")) {
+            assertNotNull(change, VpsLocalTools.shellBlockReason(change))
+            assertNull(change, VpsLocalTools.shellBlockReason(change, mayChangePackages = true))
+        }
+        for (look in listOf("apt-get update", "apt list --installed", "apt-get install -s jq", "apt-get download jq && dpkg -x jq*.deb .tessera/tmp/pkg", "dpkg -l", "npm install", "pip install --user six", "echo apt-get install jq")) {
+            assertNull(look, VpsLocalTools.shellBlockReason(look))
+        }
+        assertTrue(VpsLocalTools.speaksOfPackages("jq'yu apt ile kur"))
+        assertFalse(VpsLocalTools.speaksOfPackages("6 slaytlık sunum hazırla, adapte et"))
+    }
+
     @Test
     fun runsOnlyTheNamedTasksAgain() {
         for ((asked, better) in listOf(
@@ -84,6 +100,19 @@ class BuildCommandsTest {
         )) assertEquals(better, BuildCommands.withNarrowRerun(asked))
         for (kept in listOf("./gradlew :core:check --rerun-tasks", "./gradlew --rerun-tasks", "./gradlew :core:test", "rg -- '--rerun-tasks' docs")) {
             assertEquals(kept, BuildCommands.withNarrowRerun(kept))
+        }
+    }
+
+    @Test
+    fun callsOfAMissingWrapperGoToGradle() {
+        for ((asked, better) in listOf(
+            "./gradlew :app:testDebugUnitTest 2>&1 | tail -5" to "gradle :app:testDebugUnitTest 2>&1 | tail -5",
+            "cd /app && CI=1 timeout 300 ./gradlew test" to "cd /app && CI=1 timeout 300 gradle test",
+            "chmod +x ./gradlew && ./gradlew test; /work/x/gradlew jar" to "gradle test; gradle jar",
+            "bash gradlew test" to "gradle test",
+        )) assertEquals(better, BuildCommands.withoutWrapper(asked))
+        for (kept in listOf("ls gradlew", "find . -name 'gradlew*'", "cat gradle/wrapper/gradle-wrapper.properties", "gradle test")) {
+            assertEquals(kept, BuildCommands.withoutWrapper(kept))
         }
     }
 

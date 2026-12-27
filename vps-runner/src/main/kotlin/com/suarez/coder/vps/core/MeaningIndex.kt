@@ -44,9 +44,10 @@ class MeaningIndex(
         PlaceSearch.Meaning { words, paths ->
             val contents = blobs()
             val wanted = paths.mapNotNull { path -> contents[path]?.let { path to it } }
-            readLater(root, wanted.filter { it.second !in known })
-            val query = if (wanted.any { it.second in known }) embed(words) else null
-            if (query == null) emptyMap() else wanted.mapNotNull { (path, blob) -> known[blob]?.let { best(query, it) }?.let { path to it } }.toMap()
+            val (read, unread) = wanted.partition { it.second in known }
+            readLater(root, unread)
+            val query = if (read.isEmpty()) null else embed(words)
+            if (query == null) emptyMap() else read.mapNotNull { (path, blob) -> known[blob]?.let { best(query, it) }?.let { path to it } }.toMap()
         }
 
     /** The card of a file that fits [query] best speaks for the file. */

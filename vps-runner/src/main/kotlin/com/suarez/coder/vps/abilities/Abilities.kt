@@ -15,6 +15,7 @@ class Abilities(
 ) {
     val toolbox = Toolbox(File(dir, "toolbox"))
     val skills = SkillShelf(File(dir, "skills.json"))
+    val library = SkillLibrary(File(dir, "toolbox/skills/library"))
     val services =
         Services(
             File(dir, "services"),
@@ -74,6 +75,7 @@ class Abilities(
                     },
                 ),
             ).put("skills", JSONArray(skills.kept().map { JSONObject().put("name", it.name).put("description", it.description) }))
+            .put("library", library.entries().size)
             .put(
                 "services",
                 JSONArray(

@@ -90,6 +90,49 @@ class AbilitiesJobTest : ChatJobTestBase() {
         )
     }
 
+    /** As runner/library/library.py writes it. */
+    private fun library(vararg skills: Pair<String, String>) {
+        val home = File(kept.toolbox.home, "skills/library").apply { mkdirs() }
+        for ((name, _) in skills) File(home, "$name/SKILL.md").apply { parentFile.mkdirs() }.writeText("# $name\nDo it well.\n")
+        File(home, "index.json").writeText(
+            JSONArray(skills.map { (name, about) -> JSONObject().put("name", name).put("about", about).put("group", "İş").put("source", "a/b").put("bytes", 30) }).toString(),
+        )
+    }
+
+    private val some =
+        arrayOf(
+            "investor-deck" to "Slides of a pitch deck for investors: story, numbers and the ask.",
+            "postgres-patterns" to "PostgreSQL query optimization, indexes and slow queries.",
+            "game-ai" to "Behaviour trees and steering for enemies.",
+        ) + Array(400) { "other-$it" to "Something else entirely about topic number $it of the house." }
+
+    /** The words of the request are looked up in the library, and what fits lies ready before the first call. */
+    @Test
+    fun aRequestComesWithTheSkillsThatFitIt() {
+        library(*some)
+        words = "other: prepare a presentation deck for investors, pitch slides"
+        reply(call("read_file", "path" to ".tessera/tmp/skills/investor-deck/SKILL.md"))
+        reply(text = "Sunum hazır.")
+        say("Yatırımcılar için bir sunum hazırla")
+        val seen = lastSeen().joinToString("\n").replace("\\n", "\n")
+        assertTrue(seen, "\n- investor-deck (.tessera/tmp/skills/investor-deck/SKILL.md): Slides of a pitch deck" in seen && "Do it well." in seen)
+        assertFalse("only what fits", "postgres-patterns" in seen)
+        assertFalse("such work has no place in the code", "The task names no place in the code" in seen)
+        assertEquals(null, pullRequest)
+    }
+
+    @Test
+    fun aRequestThatNoSkillFitsGetsNone() {
+        library(*some)
+        val library = kept.library
+        assertEquals(listOf("postgres-patterns"), library.fitting("My Postgres queries are very slow, optimize the indexes").map { it.name })
+        for (words in listOf("The queue of jobs is lost when the server restarts, persist it", "a deck", "")) assertEquals(words, emptyList<String>(), library.fitting(words).map { it.name })
+        assertEquals("", library.offer(emptyList(), tmp.newFolder("none")))
+        library("knitting" to "Patterns for knitting socks, scarves and hats.")
+        File(kept.toolbox.home, "skills/library/index.json").setLastModified(1_000_000)
+        assertEquals("a new library is read again", listOf("knitting"), library.entries().map { it.name })
+    }
+
     @Test
     fun aSkillCannotWriteOutsideItsFolder() {
         val files = JSONObject().put("SKILL.md", "x").put("../../evil.sh", "x").put("/etc/evil", "x").put("a/../../b", "x")
@@ -116,6 +159,9 @@ class AbilitiesJobTest : ChatJobTestBase() {
                 return OkHttpClient().newCall(request).execute().use { it.code to JSONObject(it.body!!.string()) }
             }
             File(kept.toolbox.home, "greet").apply { mkdirs() }.resolve("ABOUT").writeText("Greets.")
+            library("knitting" to "Patterns for socks")
+            assertEquals("Patterns for socks", ask("GET", "/library").second.getJSONArray("skills").getJSONObject(0).getString("about"))
+            File(kept.toolbox.home, "skills").deleteRecursively()
             val sent =
                 JSONObject()
                     .put("stamp", "v1")

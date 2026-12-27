@@ -340,6 +340,21 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aWrittenCallThatBrokeOffIsAskedForAgain() {
+        val half = "{\"name\":\"edit_file\",\"arguments\":{\"path\":\"index.html\",\"edits\":[{\"new_string\":\"<html>"
+        val host =
+            ScriptedHost(
+                reply(text = half),
+                reply(call("read_file", "path" to "README.md"), text = half),
+                reply(call("finish", "summary" to "ok")),
+            )
+        assertEquals(CoreStop.FINISHED, run(host).stop)
+        assertTrue(host.requests[1].last(), host.requests[1].last().contains("You wrote a call to edit_file into your text"))
+        assertTrue(host.requests[2].last(), host.requests[2].last().contains("You wrote a call to edit_file into your text"))
+        assertFalse("the half does not go along with every later request", host.requests.flatten().any { "<html>" in it })
+    }
+
+    @Test
     fun givesUpAfterTooManyEmptyReplies() {
         val host = ScriptedHost(*Array(CoreLoop.MAX_EMPTY_REPLIES + 1) { reply() })
         assertEquals(CoreStop.EMPTY, run(host).stop)
@@ -420,13 +435,26 @@ class CoreLoopTest {
         ): Pair<ScriptedHost, CoreOutcome> = ScriptedHost(*replies).let { host -> host to runBlocking { loop(host, layers = listOf(Standstill()), talk = talk).run(CoreSession("sys", "where?")) } }
         val (host, out) = ask(look, look, look, reply(text = "stats is null for this match."))
         assertEquals(CoreStop.ANSWERED to "stats is null for this match.", out.stop to out.summary)
-        assertTrue(host.requests.last().last(), "learned nothing new, so this is your last reply" in host.requests.last().last())
+        assertTrue(host.requests.last().last(), "learned nothing new, so no tool runs for this reply" in host.requests.last().last())
         assertTrue(host.events.any { it.first == "status" && "aynı yerde dönüyor" in it.second.getString("message") })
 
         // A model that wants to look on may do so, and is asked again after as many notes.
         val (stubborn, late) = ask(look, look, look, look, look, look, look, reply(text = "Not there."))
         assertEquals(CoreStop.ANSWERED to "Not there.", late.stop to late.summary)
         assertEquals(listOf(4, 8), stubborn.requests.mapIndexedNotNull { i, request -> (i + 1).takeIf { "learned nothing new" in request.last() } })
+
+        // Who asked for a change gets the change: the model writes down what it will do, and does it.
+        val change = reply(call("write_file", "path" to "b.txt", "content" to "x\n"))
+        val (worker, done) = ask(look, look, look, reply(text = "I will write b.txt.\n\n**GO**"), change, reply(call("finish", "summary" to "b.txt is there.")))
+        assertEquals(CoreStop.FINISHED to "b.txt is there.", done.stop to done.summary)
+        assertEquals(listOf("b.txt"), done.changedFiles)
+        assertEquals("the user reads the plan while it is being done", "I will write b.txt.", worker.events.last { it.first == "assistant" }.second.getString("message"))
+        assertTrue(worker.requests[4].last(), "[harness] Go on: make the first of these changes" in worker.requests[4].last())
+        repo.git("clean", "-fdq")
+        // It gets this once. A model that then searches on ends with what it has.
+        val (searcher, given) = ask(look, look, look, reply(text = "I will write b.txt.\nGO"), look, look, look, reply(text = "I will write c.txt.\nGO"))
+        assertEquals(CoreStop.ANSWERED to "I will write c.txt.", given.stop to given.summary)
+        assertEquals(8, searcher.requests.size)
 
         val finish = reply(call("finish", "summary" to "done"))
         val edit = reply(call("write_file", "path" to "a.txt", "content" to "x\n"))

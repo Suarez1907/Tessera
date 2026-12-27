@@ -232,7 +232,8 @@ class VpsLocalTools(
     @Volatile
     internal var userWords: String = ""
 
-    internal fun isAskedFor(path: String): Boolean = Downloads.isNamedIn(userWords, path)
+    /** The sounds and pictures of a film are its own, however large they are. */
+    internal fun isAskedFor(path: String): Boolean = studio != null || Downloads.isNamedIn(userWords, path)
 
     /** [newPaths] without what the job only downloaded. */
     internal fun withoutDownloads(newPaths: List<String>): List<String> =
@@ -258,14 +259,19 @@ class VpsLocalTools(
     @Volatile
     internal var toolbox: com.suarez.coder.vps.abilities.Toolbox? = null
 
+    /** Set for a job that makes a film. */
+    @Volatile
+    internal var studio: com.suarez.coder.vps.film.FilmStudio? = null
+
     private fun commandEnvironment(): Map<String, String> {
         val chains = toolchains()
         val kept = toolbox?.let { runCatching { it.environment(chains.getValue("PATH")) }.getOrNull() }.orEmpty()
-        return shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + chains + kept
+        val own = shellEnvironment + (if (networkClosed) NO_NETWORK else emptyMap()) + shellTmpEnvironment() + chains + kept
+        return own + studio?.environment(own.getValue("PATH")).orEmpty()
     }
 
     /** Says why [command] may not run because of a path in it. The toolbox is outside the worktree, and still a job's to use. */
-    internal fun pathBlockReason(command: String): String? = shellWorktreeBlockReason(command, root, listOfNotNull(toolbox?.home))
+    internal fun pathBlockReason(command: String): String? = shellWorktreeBlockReason(command, root, listOfNotNull(toolbox?.home, studio?.tools))
 
     private fun toolchains(): Map<String, String> =
         Toolchains.environment(shellEnvironment["PATH"] ?: envProvider("PATH") ?: System.getenv("PATH") ?: "/usr/bin:/bin", env = envProvider)
@@ -418,6 +424,37 @@ class VpsLocalTools(
                 "git worktree add",
             )
             seenOnGitHub = if (isOnGitHub) shaOf("HEAD") else ""
+        }
+    }
+
+    /** A worktree for a film. The repository [repo] lives on this machine alone, and a new film begins with the files in [start]. */
+    internal fun prepareFilmWorktree(
+        repo: String,
+        start: File,
+    ) {
+        val mirror = jobMirror(repo)
+        start.mkdirs()
+        withMirrorLock(mirror) {
+            fun git(vararg args: String): String {
+                val done = commandRunner.run(listOf("git", "--git-dir=${mirror.absolutePath}", "--work-tree=${start.absolutePath}") + args, start)
+                if (done.exitCode != 0) throw IOException("git ${args.first()} başarısız (exit=${done.exitCode}): ${done.output.take(400)}")
+                return done.output.trim()
+            }
+
+            if (!File(mirror, "HEAD").isFile) {
+                checked(listOf("git", "init", "--bare", "-q", mirror.absolutePath), start, "git init")
+                // An earlier version of a film is a set of files that no branch leads to.
+                val settings = mapOf("gc.auto" to "0", "gc.pruneExpire" to "never", "user.name" to COMMITTER_NAME, "user.email" to COMMITTER_EMAIL)
+                settings.forEach { (key, value) -> git("config", key, value) }
+            }
+            git("add", "-A", "-f", ".")
+            val files = git("write-tree")
+            val newest = commandRunner.run(listOf("git", "-C", mirror.absolutePath, "rev-parse", "-q", "--verify", "refs/heads/main^{tree}"), start)
+            if (newest.output.trim() != files) {
+                val before = if (newest.exitCode == 0) arrayOf("-p", "refs/heads/main") else emptyArray()
+                git("update-ref", "refs/heads/main", git("commit-tree", files, *before, "-m", "What a film starts with"))
+            }
+            checked(listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, "main"), start, "git worktree add")
         }
     }
 
@@ -1360,7 +1397,7 @@ class VpsLocalTools(
             } else {
                 emptySet()
             }
-        shellBlockReason(cmd, checkedOutBranches)?.let { reason ->
+        shellBlockReason(cmd, checkedOutBranches, speaksOfPackages(userWords))?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         pathBlockReason(cmd)?.let { reason ->
@@ -2238,27 +2275,9 @@ class VpsLocalTools(
                 .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
                 .forEach(paths::add)
         }
-        val status = runAdversarialCommand("untracked/status paths", listOf("git", "status", "--porcelain", "-z"))
-        val entries = status.output.split('\u0000')
-        var index = 0
-        while (index < entries.size) {
-            val entry = entries[index]
-            if (entry.length >= 4) {
-                val statusCode = entry.substring(0, 2)
-                val path = entry.substring(3)
-                val allowMissing = statusCode != "??"
-                if (isReviewableChangedPath(path, allowMissingOnDisk = allowMissing)) {
-                    paths += path
-                }
-                if ((statusCode.contains('R') || statusCode.contains('C')) && index + 1 < entries.size) {
-                    val priorPath = entries[index + 1]
-                    if (isReviewableChangedPath(priorPath, allowMissingOnDisk = true)) {
-                        paths += priorPath
-                    }
-                    index++
-                }
-            }
-            index++
+        for (entry in statusEntries(runAdversarialCommand("untracked/status paths", GIT_STATUS_ARGS).output)) {
+            if (isReviewableChangedPath(entry.path, allowMissingOnDisk = entry.code != "??")) paths += entry.path
+            entry.before?.takeIf { isReviewableChangedPath(it, allowMissingOnDisk = true) }?.let(paths::add)
         }
         return (staged.paths() + paths)
             .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
@@ -2266,20 +2285,39 @@ class VpsLocalTools(
             .sorted()
     }
 
-    /** Returns untracked paths (`??`) reported by `git status`, normalized without quotes or trailing slash. */
+    private class StatusEntry(
+        val code: String,
+        val path: String,
+        /** The name before a rename, null for all else. */
+        val before: String? = null,
+    )
+
+    /**
+     * What `git status` says, the files of a new folder one by one: by itself git names only the folder. A job that wrote a
+     * presentation into a new `docs/` with a script delivered nothing, because its only change was a folder.
+     */
+    private fun statusEntries(output: String): List<StatusEntry> {
+        val isByZero = '\u0000' in output
+        val lines = if (isByZero) output.split('\u0000') else output.lines()
+        val found = ArrayList<StatusEntry>()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i++]
+            if (line.length < 4) continue
+            val code = line.substring(0, 2)
+            val isMoved = 'R' in code || 'C' in code
+            val path = line.substring(3)
+            found += if (isByZero) StatusEntry(code, path, if (isMoved) lines.getOrNull(i++) else null) else StatusEntry(code, path.trim().substringAfterLast(" -> ").removeSurrounding("\""))
+        }
+        return found
+    }
+
+    /** New files (`??`) reported by `git status`. */
     fun untrackedPaths(): Set<String> =
         runCatching {
-            val out = LinkedHashSet<String>()
-            val res = commandRunner.run(listOf("git", "status", "--porcelain", "-z"), root)
+            val res = commandRunner.run(GIT_STATUS_ARGS, root)
             if (res.exitCode != 0) return@runCatching emptySet()
-            val raw = res.output
-            val entries = if (raw.contains('\u0000')) raw.split('\u0000') else raw.lines()
-            for (entry in entries) {
-                if (entry.length < 4 || entry.substring(0, 2) != "??") continue
-                val normalized = normalizeChangedPath(entry.substring(3))
-                if (normalized.isNotBlank()) out += normalized
-            }
-            out
+            statusEntries(res.output).filter { it.code == "??" }.map { normalizeChangedPath(it.path) }.filterTo(LinkedHashSet()) { it.isNotBlank() }
         }.getOrDefault(emptySet())
 
     internal fun isNonRegularOrUnreadableOnDisk(rawPath: String): Boolean {
@@ -2294,24 +2332,13 @@ class VpsLocalTools(
     fun changedPaths(): List<String> {
         val fromGit =
             runCatching {
-                val r = commandRunner.run(listOf("git", "status", "--porcelain"), root)
-                if (r.exitCode != 0) {
-                    emptyList()
-                } else {
-                    r.output
-                        .lineSequence()
-                        .mapNotNull { line ->
-                            if (line.length < 4) return@mapNotNull null
-                            val statusCode = line.substring(0, 2)
-                            val rawPath = line.drop(3).trim().removeSurrounding("\"")
-                            val normalized = rawPath.substringAfterLast(" -> ").trim()
-                            if (normalized.isBlank() || normalized.endsWith("/")) return@mapNotNull null
-                            normalized to (statusCode != "??")
-                        }.filter { (path, allowMissing) -> isReviewableChangedPath(path, allowMissingOnDisk = allowMissing) }
-                        .toList()
-                        .partition { (_, tracked) -> tracked }
-                        .let { (tracked, new) -> tracked.map { it.first } + withoutDownloads(new.map { it.first }) }
-                }
+                val status = commandRunner.run(GIT_STATUS_ARGS, root)
+                if (status.exitCode != 0) return@runCatching emptyList()
+                val (new, tracked) =
+                    statusEntries(status.output)
+                        .filter { isReviewableChangedPath(it.path, allowMissingOnDisk = it.code != "??") }
+                        .partition { it.code == "??" }
+                tracked.map { it.path } + withoutDownloads(new.map { it.path })
             }.getOrDefault(emptyList())
         return (staged.paths() + fromGit)
             .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
@@ -3924,6 +3951,8 @@ class VpsLocalTools(
         internal val GIT_ADD_ALL_ARGS: List<String> = listOf("git", "add", "-A")
         // Kotlin 2.x leaves daemon session files in `.kotlin/` (and Gradle in nested `.gradle/`); a repo whose
         // .gitignore predates that got them committed into a job's PR (seen in a field run). Nested copies count too.
+        internal val GIT_STATUS_ARGS: List<String> = listOf("git", "status", "--porcelain", "-uall", "-z")
+
         internal val GIT_UNSTAGE_EXCLUDED_ARGS: List<String> =
             listOf(
                 "git", "reset", "-q", "--", ".local", ".gradle", "build", ".idea", ".kotlin",
@@ -4316,6 +4345,28 @@ class VpsLocalTools(
                 asWritten.any { it == "--break-system-packages" || it.startsWith("PIP_BREAK_SYSTEM_PACKAGES=") } &&
                 tokens.none { PIP_PLACE.containsMatchIn(it) }
 
+        /**
+         * True for a command that adds or removes packages of the server itself. Seen in a job that made slides:
+         * `apt-get install -y libreoffice-impress`, 106 packages on a machine that other programs share.
+         * Looking, `apt-get download` and unpacking with `dpkg -x` change nothing there.
+         */
+        private fun changesServerPackages(tokens: List<String>): Boolean {
+            val rest = tokens.drop(1)
+            return when (tokens.first().substringAfterLast('/').lowercase()) {
+                "apt", "apt-get", "aptitude", "snap" -> rest.any { it in PACKAGE_CHANGES } && rest.none { it in DRY_RUNS }
+                "dpkg" -> rest.any { it in DPKG_CHANGES }
+                else -> false
+            }
+        }
+
+        private val PACKAGE_CHANGES = setOf("install", "reinstall", "remove", "purge", "autoremove", "autopurge", "upgrade", "full-upgrade", "dist-upgrade", "safe-upgrade", "build-dep", "refresh")
+        private val DRY_RUNS = setOf("-s", "--simulate", "--dry-run", "--just-print", "--download-only", "-d")
+        private val DPKG_CHANGES = setOf("-i", "--install", "-r", "--remove", "-P", "--purge", "--unpack", "--configure")
+        private val PACKAGES_BY_NAME = Regex("""\b(?:apt|apt-get|aptitude|dpkg|snap)\b""", RegexOption.IGNORE_CASE)
+
+        /** True when the user speaks of the server's packages themselves, as in "apt ile kur". */
+        internal fun speaksOfPackages(words: String): Boolean = PACKAGES_BY_NAME.containsMatchIn(words)
+
         private val SERVER_PYTHON = Regex("""(?:/usr/(?:local/)?bin/)?(?:pip|python)[\d.]*""")
         private val PIP_PLACE = Regex("""^(?:--user|-t|--target|--prefix|--root)(?:=|$)""")
 
@@ -4328,6 +4379,7 @@ class VpsLocalTools(
         fun shellBlockReason(
             command: String,
             checkedOutBranches: Collection<String> = emptySet(),
+            mayChangePackages: Boolean = false,
         ): String? {
             val collapsed =
                 command
@@ -4384,6 +4436,8 @@ class VpsLocalTools(
                     return "$exe bu makinedeki başka işlerin süreçlerini de öldürür; süresi dolan komut zaten başlattıklarıyla birlikte durdurulur, kendi başlattığın süreci numarasıyla durdur (kill <pid>)"
                 } else if (changesServerPython(tokens, rawTokens)) {
                     return "bu, sunucunun kendi Python'unu değiştirir ve başka programları bozabilir; --user ekle: paketler yalnızca bu işin klasörüne kurulur ve python3 onları bulur"
+                } else if (!mayChangePackages && changesServerPackages(tokens)) {
+                    return "bu, sunucunun kendi paketlerini değiştirir ve makineyi paylaşan başka programları bozabilir. Önce `command -v` ile hazır olana bak; yoksa paketi yalnız bu işe aç: apt-get download <paket> && dpkg -x <paket>*.deb .tessera/tmp/pkg. Kullanıcı sunucuya kurulmasını isterse \"apt ile kur\" yazması yeter"
                 } else if ((exe == "gradlew" || exe == "gradle") && tokens.any { it == "--stop" }) {
                     return "gradle --stop başka işlerin derleme sunucusunu da kapatır; buna gerek yok"
                 } else if (exe == "gh") {
@@ -4397,7 +4451,7 @@ class VpsLocalTools(
                 } else if ((exe == "bash" || exe == "sh" || exe == "zsh") && tokens.size >= 3) {
                     val cIdx = tokens.indexOfFirst { it == "-c" || it == "-lc" || it == "-cl" }
                     if (cIdx >= 0 && cIdx + 1 < tokens.size) {
-                        shellBlockReason(tokens[cIdx + 1], checkedOutBranches)?.let { return it }
+                        shellBlockReason(tokens[cIdx + 1], checkedOutBranches, mayChangePackages)?.let { return it }
                     }
                 }
             }

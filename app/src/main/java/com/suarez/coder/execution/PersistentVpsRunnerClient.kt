@@ -185,6 +185,8 @@ class PersistentVpsRunnerClient(
         val tuning: JSONObject? = null,
         /** The chat this message belongs to. Null for a job that stands alone, such as one of a bot. */
         val conversation: Conversation? = null,
+        /** Set when the chat makes a film out of code. It has no repository then. */
+        val film: FilmWish? = null,
     )
 
     /**
@@ -452,8 +454,8 @@ class PersistentVpsRunnerClient(
     )
 
     fun buildCreateJobPayload(req: CreateJobRequest): JSONObject {
-        require(req.repo.isNotBlank()) { "Depo boş olamaz." }
-        require(req.baseBranch.isNotBlank()) { "Temel dal boş olamaz." }
+        require(req.repo.isNotBlank() || req.film != null) { "Depo boş olamaz." }
+        require(req.baseBranch.isNotBlank() || req.film != null) { "Temel dal boş olamaz." }
         require(req.prompt.isNotBlank()) { "Görev boş olamaz." }
         require(req.maxBudgetUsd.isFinite() && req.maxBudgetUsd >= 0.0) { "Geçersiz bütçe." }
         val safeRedLines = enforceRedLines(req.redLines)
@@ -526,6 +528,7 @@ class PersistentVpsRunnerClient(
             if (req.evalVerifyCommand.isNotBlank()) payload.put("evalVerifyCommand", req.evalVerifyCommand.trim())
         }
         req.conversation?.let { payload.put("conversation", it.toJson()) }
+        req.film?.let { payload.put("film", it.toJson()) }
         req.tuning?.let { t -> t.keys().forEach { k -> payload.put(k, t.get(k)) } }
         return payload
     }
@@ -1202,6 +1205,57 @@ class PersistentVpsRunnerClient(
         }
     }
 
+    /** Brings what stands at [path] to [target], which is only there once all of it is. */
+    internal suspend fun download(
+        path: String,
+        target: File,
+        onPercent: (Int) -> Unit,
+    ) {
+        val req = Request.Builder().url(cleanBaseUrl + path).withAuth().build()
+        val client = http.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false).build()
+        val call = client.newCall(req)
+        coroutineScope {
+            val work = async(Dispatchers.IO) { call.saveTo(target, onPercent) }
+            try {
+                work.await()
+            } catch (e: CancellationException) {
+                call.cancel()
+                throw e
+            }
+        }
+    }
+
+    private fun Call.saveTo(
+        target: File,
+        onPercent: (Int) -> Unit,
+    ) {
+        target.parentFile?.mkdirs()
+        val part = File.createTempFile("film", ".part", target.parentFile)
+        try {
+            execute().use { res ->
+                if (!res.isSuccessful) throw PersistentRunnerException(res.code, "Sunucu ${res.code} döndürdü")
+                val body = res.body ?: throw PersistentRunnerException(res.code, "Sunucudan boş cevap geldi")
+                val all = body.contentLength()
+                var done = 0L
+                part.outputStream().use { out ->
+                    val from = body.byteStream()
+                    val bytes = ByteArray(DOWNLOAD_BUFFER)
+                    while (true) {
+                        val n = from.read(bytes)
+                        if (n < 0) break
+                        out.write(bytes, 0, n)
+                        done += n
+                        if (all > 0) onPercent((done * 100 / all).toInt())
+                    }
+                }
+                if (all > 0 && done != all) throw IOException("İndirme yarıda kaldı")
+            }
+            if (!part.renameTo(target)) throw IOException("Dosya yazılamadı: ${target.name}")
+        } finally {
+            part.delete()
+        }
+    }
+
     suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
 
     suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
@@ -1753,6 +1807,7 @@ class PersistentVpsRunnerClient(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
+        private const val DOWNLOAD_BUFFER = 64 * 1024
         const val CONTROL_TIMEOUT_MS = 10_000L
         private const val MAX_PICTURE_BYTES = 3_000_000L
 

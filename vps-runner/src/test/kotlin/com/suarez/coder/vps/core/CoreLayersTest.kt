@@ -459,6 +459,7 @@ class CoreLayersTest {
     fun aLineInEnglishIsAnsweredWithTheUsersLanguage() =
         runBlocking {
             val session = repo.session()
+            var words = ""
 
             suspend fun note(
                 layer: LanguageLayer,
@@ -466,14 +467,18 @@ class CoreLayersTest {
             ): Boolean {
                 session.messages += JSONObject().put("role", "assistant").put("content", said)
                 session.messages += JSONObject().put("role", "tool").put("content", "This is the output of a tool and it is in English.")
-                return layer.afterTurn(session).isNotEmpty()
+                words = layer.afterTurn(session)
+                return words.isNotEmpty()
             }
             val turkish = LanguageLayer("Sepete indirim kuponu ekle, `the total of all` metni kalsın.")
             assertFalse(note(turkish, "Testleri çalıştırayım: `let me run all of the tests` için cargo test -q"))
             assertFalse("nothing said", note(turkish, ""))
             assertTrue(note(turkish, "I'll start by exploring the repository structure to understand the codebase."))
             assertTrue(note(turkish, "Let me verify the resulting file structure and update the other places that construct `Sepet`."))
-            assertFalse("it does not nag", note(turkish, "Now let me run the full test suite."))
+            assertTrue("a Turkish user's note is Turkish: $words", "Türkçe yaz" in words)
+            assertEquals("it does not nag", 4, (1..20).count { note(turkish, "Now let me run the full test suite.") })
+            assertTrue(note(LanguageLayer("Agrega un cupón al carrito y escribe las pruebas."), "Let me look at the cart and the tests."))
+            assertTrue(words, "the language of their message" in words)
             assertFalse(note(LanguageLayer("Add a coupon to the cart and write the tests for it."), "Let me look at the cart and the tests."))
         }
 

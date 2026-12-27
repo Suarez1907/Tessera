@@ -442,7 +442,7 @@ internal class BatchLayer(
  * the system message, but now and then a model starts in English and then keeps to its own lines.
  */
 internal class LanguageLayer(
-    task: String,
+    private val task: String,
 ) : CoreLayer {
     override val id = "language"
     override val cost = LayerCost.FREE
@@ -453,11 +453,17 @@ internal class LanguageLayer(
         val said = session.messages.lastOrNull { it.optString("role") == "assistant" }?.opt("content") as? String ?: return ""
         if (!isEnglish(said)) return ""
         left--
-        return "What you just wrote is English. The user reads every line of yours, so write in the language of their message from now on, the finish summary too."
+        return if (TURKISH.containsMatchIn(task)) IN_TURKISH else IN_ENGLISH
     }
 
     companion object {
-        private const val MAX_NOTES = 2
+        /** A note holds for a line or two with a small model, and costs forty tokens. */
+        private const val MAX_NOTES = 6
+        private val TURKISH = Regex("[ğışĞİŞ]")
+        private const val IN_ENGLISH = "What you just wrote is English. The user reads every line of yours, so write in the language of their message from now on, the finish summary too."
+
+        // A model goes on in the language that it has just read.
+        private const val IN_TURKISH = "Son yazdığın satır İngilizce. Kullanıcı Türkçe yazıyor ve her satırını okuyor. Bundan sonra araç çağrılarından önceki kısa notları ve bitiş özetini de Türkçe yaz."
         private const val MIN_WORDS = 3
         private const val ONE_IN = 6
         private val CODE = Regex("```.*?(```|$)|`[^`]*`|\\S*[/_.]\\S+", RegexOption.DOT_MATCHES_ALL)

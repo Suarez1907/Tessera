@@ -1,0 +1,447 @@
+{
+ "sources": [
+  {
+   "repo": "anthropics/skills",
+   "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+   "title": "Belgeler ve genel işler",
+   "paths": [
+    "skills/*"
+   ],
+   "skip": [
+    "academy-guide",
+    "brand-guidelines",
+    "discernment-nudge"
+   ],
+   "license": "Apache-2.0",
+   "notes": {
+    "pptx": "`officejs build.js` is Node with pptxgenjs, react-icons, react and sharp at hand: install nothing. `pylab scripts/NAME.py` runs the Python of this skill, with python-pptx and lxml. `soffice` is there too. Put the PDF and the pictures of the slides into `.tessera/tmp`, not beside the deck, and look at them once when the deck is complete.",
+    "docx": "`officejs build.js` is Node with docx at hand: install nothing. `pylab scripts/NAME.py` runs the Python of this skill, with python-docx and lxml. `soffice` and `pdftoppm` are there too. Put the PDF and the pictures of the pages into `.tessera/tmp`.",
+    "xlsx": "`pylab script.py` is Python with openpyxl and pandas at hand: install nothing. `soffice` and `markitdown` are there too.",
+    "pdf": "`pylab script.py` is Python with pypdf, pdfplumber and reportlab at hand: install nothing. `pdftotext`, `pdftoppm` and `tesseract` are there too."
+   }
+  },
+  {
+   "repo": "addyosmani/agent-skills",
+   "commit": "702dac3bb2282d8c88c003acb15070e21331cd08",
+   "title": "Yazılım mühendisliği",
+   "paths": [
+    "skills/*"
+   ],
+   "skip": [
+    "using-agent-skills"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "pbakaus/impeccable",
+   "commit": "6e7765487e0753ba4ac7fd9cd8af6b6086e7d78a",
+   "title": "Arayüz tasarımı",
+   "paths": [
+    "plugin/skills/impeccable"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+   "commit": "6ee57c6a2942d0ab868b022229f5a20c306e9f9a",
+   "title": "Arayüz tasarımı",
+   "paths": [
+    ".claude/skills/*"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "Leonxlnx/taste-skill",
+   "commit": "033b4aa63209158a6a8dd90c8a20bc2e782efbca",
+   "title": "Arayüz tasarımı",
+   "paths": [
+    "skills/taste-skill",
+    "skills/taste-copywriting"
+   ],
+   "license": "MIT",
+   "without": [
+    "assets/photos/img",
+    "assets/icons/demo",
+    "assets/exemplars",
+    "assets/layout/img",
+    "assets/scenes/_demo",
+    "assets/moments/_demo",
+    "assets/moves/demo"
+   ]
+  },
+  {
+   "repo": "Nutlope/hallmark",
+   "commit": "04977e15f3dfd6ee4b74c887dac3eb52665d6c92",
+   "title": "Arayüz tasarımı",
+   "paths": [
+    "**"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "dickwu/apple-design-skill",
+   "commit": "1a49b2289d23e34be196334786c8d176827586a5",
+   "title": "Arayüz tasarımı",
+   "paths": [
+    "plugin/skills/apple-design"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "VoltAgent/awesome-design-md",
+   "commit": "990a5dcc995de6690a4af28ad65c2cad0b2eb475",
+   "title": "Arayüz tasarımı",
+   "paths": [
+    "design-md"
+   ],
+   "license": "MIT",
+   "made": "brand-looks"
+  },
+  {
+   "repo": "GoogleChrome/modern-web-guidance-src",
+   "commit": "c51a67c728c91a5ae30a541af1c99cfc36ed8673",
+   "title": "Web ve mobil",
+   "paths": [
+    "guides/modern-web-guidance",
+    "skills-src/chrome-extensions"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "hsynozdamar-byte/claude-skills-edited",
+   "commit": "87bb414848cf64dd06dbe5dc50ca269164db08b3",
+   "title": "Ürün, büyüme ve arayüz",
+   "paths": [
+    "skills/*"
+   ],
+   "skip": [
+    "claude-handoff",
+    "find-skills"
+   ],
+   "license": "MIT or Apache-2.0, see SOURCE.md"
+  },
+  {
+   "repo": "mjmirza/app-store-compliance",
+   "commit": "72edc225b1d535de043de2b6475857edc93998cf",
+   "title": "Web ve mobil",
+   "paths": [
+    "skills/*"
+   ],
+   "license": "OpenRoots Agent License 2.3"
+  },
+  {
+   "repo": "google-gemini/gemini-skills",
+   "commit": "f4f25e3c8b55af599231b0a00f97dfd56d031cb2",
+   "title": "Yapay zekâ",
+   "paths": [
+    "skills/*"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "google-gemini/demolab",
+   "commit": "19edd061dae1c4d792928177b7b8a16f0de8e7b6",
+   "title": "Yapay zekâ",
+   "paths": [
+    "skills/*"
+   ],
+   "skip": [
+    "deep-research"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "supermemoryai/supermemory",
+   "commit": "060dec7515145d3ad9ae16bdbd8db61f2329ab2e",
+   "title": "Yapay zekâ",
+   "paths": [
+    "skills/supermemory"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "a2ui-project/a2ui",
+   "commit": "dcc9f1820f6daacb2b8cd78ef2aa630c7f517651",
+   "title": "Yapay zekâ",
+   "paths": [
+    "skills/*"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "NVIDIA/auto-ontology",
+   "commit": "70e75e5b3ea1ee206a9c6e32518574e14f301016",
+   "title": "Yapay zekâ",
+   "paths": [
+    "skills/*"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "meta/astryx",
+   "commit": "4b448dfac8d11c6d63106f70193194f2e4032494",
+   "title": "Arayüz tasarımı",
+   "paths": [
+    "plugins/astryx/skills/astryx"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "NVlabs/nanolize",
+   "commit": "940679f08ea7666a84a7cdf4b09557a5a0502dd7",
+   "title": "Yazılım mühendisliği",
+   "paths": [
+    "nano-skill",
+    "nanolize/skills/simplify-code"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "RitOnchain/100x-claude-engineer",
+   "commit": "08032dd33c1d34a14095edff2a7f8b1a4604cc1b",
+   "title": "Yazılım mühendisliği",
+   "paths": [
+    "skills/unslop"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "RinDig/icm-architect",
+   "commit": "8bc2f5610d3843b3ffa31a142effe6b6337fef3c",
+   "title": "Bilgi ve notlar",
+   "paths": [
+    "."
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "obsidianmd/obsidian-skills",
+   "commit": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
+   "title": "Bilgi ve notlar",
+   "paths": [
+    "plugins/obsidian/skills/*"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "GoogleCloudPlatform/knowledge-compiler",
+   "commit": "ab93cc8bf74396617c6583db1dbce7b59e856f36",
+   "title": "Bilgi ve notlar",
+   "paths": [
+    "skills/*"
+   ],
+   "skip": [
+    "distill-session",
+    "wikiskill"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "KnowifyLab/Understand-Anything",
+   "commit": "865ea118445ac0455f96ad2b2af037663e428c1b",
+   "title": "Bilgi ve notlar",
+   "paths": [
+    "understand-anything-plugin/skills/understand-explain",
+    "understand-anything-plugin/skills/understand-diff",
+    "understand-anything-plugin/skills/understand-onboard"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "mvanhorn/last30days-skill",
+   "commit": "d95277f2d684b4004383158cd71772e82dfd5cdb",
+   "title": "Araştırma",
+   "paths": [
+    "skills/last30days"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "K-Dense-AI/scientific-agent-skills",
+   "commit": "e4e38c16181e688f379e7fbe287a9fae882b447d",
+   "title": "Bilim ve veri",
+   "paths": [
+    "skills/*"
+   ],
+   "skip": [
+    "pi-agent",
+    "rowan",
+    "deepspot-m",
+    "what-if-oracle"
+   ],
+   "license": "MIT",
+   "checked": {
+    "markitdown": [
+     "speaks past the user"
+    ]
+   }
+  },
+  {
+   "repo": "anthropics/financial-services",
+   "commit": "18162e3e891fc005e5e44523e392e73a1a202da8",
+   "title": "Finans",
+   "paths": [
+    "plugins/vertical-plugins/**",
+    "plugins/agent-plugins/**"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "tradermonty/claude-trading-skills",
+   "commit": "d8c2aa3ec1bde321327e7516e9962a1da006e7ae",
+   "title": "Finans",
+   "paths": [
+    "skills/*"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "Jakeschincariol/day-trader-skill",
+   "commit": "3d0f4ef6986f4984b7c6bd46f7ff4f87744c3abd",
+   "title": "Finans",
+   "paths": [
+    "**"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "anthropics/knowledge-work-plugins",
+   "commit": "cda82fc853026cda5cfac488ea6d931cf5c89859",
+   "title": "İş ve ofis",
+   "paths": [
+    "*/skills/*"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "gamedev-skills/awesome-gamedev-agent-skills",
+   "commit": "2edd54a2af7234030770e862b155057df79988be",
+   "title": "Oyun",
+   "paths": [
+    "skills/**"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "OpenDCAI/GameFactory-3A",
+   "commit": "792c791101a4d03092bead9714197f47358ba39c",
+   "title": "Oyun",
+   "paths": [
+    "agent_skills/game-feel",
+    "agent_skills/engine_context/create-vfx-effects",
+    "agent_skills/extensions/real2sim",
+    "agent_skills/asset_qa/cg_video/game-cg-director"
+   ],
+   "license": "Apache-2.0"
+  },
+  {
+   "repo": "gokayfem/reference-to-game",
+   "commit": "6a00e491f578bbfcbdba45f0c7bddf4693016e61",
+   "title": "Oyun",
+   "paths": [
+    "skills/reference-to-game"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "arjun988/blender-skills",
+   "commit": "357fc8f940ecebb71ded65d114c1f4b8ee115c26",
+   "title": "Blender ve 3B",
+   "paths": [
+    ".claude/skills/*"
+   ],
+   "license": "MIT",
+   "prefix": "blender-"
+  },
+  {
+   "repo": "EL4CTEO/blender-skills",
+   "commit": "d26a1324ab74b5e1b952b1f7d5e776231d3aae8e",
+   "title": "Blender ve 3B",
+   "paths": [
+    "skills/*"
+   ],
+   "license": "MIT"
+  },
+  {
+   "repo": "affaan-m/ECC",
+   "commit": "88e768f5966094ce7ee163d205ce61c0a566ae31",
+   "title": "Yazılım dilleri ve çatıları",
+   "paths": [
+    "skills/*"
+   ],
+   "skip": [
+    "agent-payment-x402",
+    "agent-sort",
+    "autonomous-loops",
+    "benchmark-optimization-loop",
+    "ck",
+    "codehealth-mcp",
+    "config-gc",
+    "config-health",
+    "configure-ecc",
+    "context-budget",
+    "continuous-agent-loop",
+    "continuous-learning",
+    "continuous-learning-v2",
+    "council-multi-model",
+    "deepseek-harness-setup",
+    "dev-team",
+    "devfleet",
+    "dmux-workflows",
+    "dynamic-workflow-mode",
+    "ecc-contribution-review",
+    "ecc-guide",
+    "ecc-recipes",
+    "ecc-tools-cost-audit",
+    "exa-search",
+    "fal-ai-media",
+    "gateguard",
+    "hermes-imports",
+    "hookify-rules",
+    "ito-baskets",
+    "ito-compute",
+    "ito-inference",
+    "ito-training",
+    "loop-design-check",
+    "nanoclaw-repl",
+    "nasiko-control-plane",
+    "openclaw-persona-forge",
+    "orch-add-feature",
+    "orch-build-mvp",
+    "orch-change-feature",
+    "orch-fix-defect",
+    "orch-pipeline",
+    "orch-refine-code",
+    "plan-orchestrate",
+    "plankton-code-quality",
+    "ralphinho-rfc-pipeline",
+    "remotion-video-creation",
+    "roundhouse-x402",
+    "santa-method",
+    "skill-comply",
+    "skill-host-compat",
+    "skill-scout",
+    "skill-stocktake",
+    "strategic-compact",
+    "team-agent-orchestration",
+    "team-builder",
+    "terminal-opener",
+    "token-budget-advisor",
+    "token-card",
+    "unified-memory",
+    "verification-loop",
+    "videodb",
+    "workspace-surface-audit"
+   ],
+   "license": "MIT",
+   "checked": {
+    "story-lifecycle": [
+     "speaks past the user"
+    ],
+    "perl-security": [
+     "deletes outside its folder"
+    ]
+   }
+  }
+ ]
+}

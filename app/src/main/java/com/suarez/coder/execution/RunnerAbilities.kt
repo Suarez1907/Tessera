@@ -12,7 +12,17 @@ data class RunnerAbilities(
     val tools: List<Tool>,
     val skills: List<String>,
     val services: List<Service>,
+    /** How many skills jobs can search. */
+    val librarySize: Int = 0,
 ) {
+    /** A skill of the library. What it says is in English, as most of them are written for all the world. */
+    data class LibrarySkill(
+        val name: String,
+        val about: String,
+        val group: String,
+        val source: String,
+    )
+
     /** A program that a job installed for all later ones. */
     data class Tool(
         val name: String,
@@ -43,7 +53,11 @@ data class RunnerAbilities(
                     o.optJSONArray("services").objects().map {
                         Service(it.optString("name"), it.optJSONArray("tools").objects().map { tool -> tool.optString("name") }, it.optString("error"), it.optInt("withheld"))
                     },
+                librarySize = o.optInt("library"),
             )
+
+        fun libraryFrom(o: JSONObject): List<LibrarySkill> =
+            o.optJSONArray("skills").objects().map { LibrarySkill(it.optString("name"), it.optString("about"), it.optString("group"), it.optString("source")) }
 
         private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
@@ -104,6 +118,9 @@ suspend fun PersistentVpsRunnerClient.abilities(): RunnerAbilities? {
     if (code == NOT_FOUND) return null
     return RunnerAbilities.fromJson(answer.takeIf { code == OK } ?: throw PersistentVpsRunnerClient.PersistentRunnerException(code, answer.optString("error").ifBlank { "Sunucu $code döndürdü" }))
 }
+
+/** The skills that jobs can search. */
+suspend fun PersistentVpsRunnerClient.skillLibrary(): List<RunnerAbilities.LibrarySkill> = RunnerAbilities.libraryFrom(ask("GET", "/v2/abilities/library").second)
 
 suspend fun PersistentVpsRunnerClient.share(abilities: AbilitiesToShare): Boolean = ask("PUT", "/v2/abilities", abilities.toJson()).first == OK
 

@@ -106,8 +106,14 @@ private const val NEW_SKILL = "---\nname: yeni-beceri\ndescription: Ne zaman ve 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SkillsPage(vm: ChatViewModel) {
+fun SkillsPage(
+    vm: ChatViewModel,
+    /** Goes to the chat, where the wish already stands in the message box. */
+    onTryInChat: (String) -> Unit = {},
+) {
+    val onServer = vm.abilitiesCtl
     LaunchedEffect(Unit) {
+        onServer.refresh()
         vm.refreshSkills(fetchRepo = true)
         vm.refreshCloudTools()
     }
@@ -149,6 +155,7 @@ fun SkillsPage(vm: ChatViewModel) {
         style = MaterialTheme.typography.bodySmall,
         color = weak,
     )
+    onServer.there?.librarySize?.takeIf { it > 0 }?.let { SkillLibrarySection(it, onServer.library, onOpen = onServer::openLibrary, onTryInChat = onTryInChat) }
     CloudTools(vm)
 
     editing?.let { (md, fallback) ->

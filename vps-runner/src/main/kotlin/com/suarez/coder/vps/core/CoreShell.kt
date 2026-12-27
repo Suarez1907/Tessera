@@ -49,7 +49,7 @@ internal class CoreShell(
         val asked = BuildCommands.withoutNoDaemon(BuildCommands.withoutSudo(rawCommand.trim()))
         val command = if (rerunsSingleTasks) BuildCommands.withNarrowRerun(asked) else asked
         if (command.isEmpty()) return Run(2, "ERROR: command must not be empty.")
-        VpsLocalTools.shellBlockReason(command)?.let { return Run(126, "exit=126\nBLOCKED: $it") }
+        VpsLocalTools.shellBlockReason(command, mayChangePackages = VpsLocalTools.speaksOfPackages(tools.userWords))?.let { return Run(126, "exit=126\nBLOCKED: $it") }
         tools.pathBlockReason(command)?.let {
             val moved = SharedTmp.moved(command, ownTmp)
             if (moved != command && tools.pathBlockReason(moved) == null) {

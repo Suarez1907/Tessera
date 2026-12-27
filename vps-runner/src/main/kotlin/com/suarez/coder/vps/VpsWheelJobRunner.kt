@@ -107,6 +107,10 @@ import com.suarez.coder.vps.decision.Decision2Config
 import com.suarez.coder.vps.decision.TaskComplexityTierRouter
 import com.suarez.coder.vps.decision.TaskTier
 import com.suarez.coder.vps.decision.TierSource
+import com.suarez.coder.vps.film.FilmDesk
+import com.suarez.coder.vps.film.FilmPrompt
+import com.suarez.coder.vps.film.FilmSpec
+import com.suarez.coder.vps.film.FilmStudio
 import com.suarez.coder.vps.evolution.LessonPrompt
 import com.suarez.coder.vps.harness.CheapTierGate
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
@@ -145,6 +149,7 @@ import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
 import com.suarez.coder.vps.verify.GradleBaselineVerifier
 import com.suarez.coder.vps.verify.GradleTestTaskPolicy
+import com.suarez.coder.vps.verify.MachineFault
 import com.suarez.coder.vps.verify.PromptTestTargets
 import com.suarez.coder.vps.verify.RootCauseFeedback
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
@@ -270,6 +275,8 @@ class VpsWheelJobRunner(
     private val colab: Colab? = null,
     /** What the files of the repositories are about. Null on a machine without the model for it. */
     private val meaning: () -> MeaningIndex? = { null },
+    /** Where films are made. Null on a runner that makes none. */
+    private val studio: FilmStudio? = null,
 ) : VpsJobEngine {
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
@@ -838,7 +845,7 @@ class VpsWheelJobRunner(
                     envProvider = envProvider,
                     lspClient = HotSandboxLspClient.fromEnv(envProvider, spec.repo, spec.baseBranch, httpClient),
                 )
-        private val coreChosen = CoreHarness.isEnabled(spec, envProvider, coreByDefault)
+        private val coreChosen = spec.film != null || CoreHarness.isEnabled(spec, envProvider, coreByDefault)
 
         /** What the core changed in the worktree of this job. */
         private val change = changeIn(workdir, tools)
@@ -850,7 +857,7 @@ class VpsWheelJobRunner(
         private val chat =
             spec.conversation?.takeIf { coreChosen && !spec.evalOnly && !spec.readOnly }?.let { conversation ->
                 val git = gitOf(tools)
-                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = git).apply { wanted = tools::isAskedFor }, git, OnGitHub(), ::withoutSecrets, watchdogClock, resumed = spec.resumeHeadSha.isNotBlank(), change::fork)
+                JobConversation(conversation, spec.repo, conversations, TreeState(workdir, git = git).apply { wanted = tools::isAskedFor }, git, OnGitHub(), ::withoutSecrets, watchdogClock, resumed = spec.resumeHeadSha.isNotBlank() && spec.film == null, change::fork, isFilm = spec.film != null)
             }
 
         private inner class OnGitHub : ChatPullRequests {
@@ -882,22 +889,23 @@ class VpsWheelJobRunner(
         }
 
         /** [task] in the words of the code, for a search. Asked for while the worktree is made. */
-        private var requestWords: Deferred<String>? = null
+        private var requestWords: Deferred<RequestWords.Words?>? = null
 
         private suspend fun askForWords() {
             val worker = roles.outer
-            if (!coreSwitches(worker).isOn("places", LayerCost.FREE) || spec.conversation?.goesBackOnly == true || !RequestWords.isWorthASearch(task)) return
+            // A film has skills of its own and no code to look through.
+            if (spec.film != null || !coreSwitches(worker).isOn("places", LayerCost.FREE) || spec.conversation?.goesBackOnly == true || !RequestWords.isWorthASearch(task)) return
             val question = RequestWords.question(task, goesOn = chat?.goesOn == true)
             requestWords =
                 CoroutineScope(currentCoroutineContext()).async(Dispatchers.IO) {
-                    if (question == null) return@async task
+                    if (question == null) return@async RequestWords.Words(task)
                     try {
-                        withTimeoutOrNull(RequestWords.LIMIT_MS) { inWordsOfTheCode(question, worker) }.orEmpty()
+                        withTimeoutOrNull(RequestWords.LIMIT_MS) { inWordsOfTheCode(question, worker) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
                         // The search only helps. What is wrong with the model shows at the first real call.
-                        ""
+                        null
                     }
                 }
         }
@@ -905,7 +913,7 @@ class VpsWheelJobRunner(
         private suspend fun inWordsOfTheCode(
             question: List<JSONObject>,
             worker: VpsModelBinding,
-        ): String {
+        ): RequestWords.Words? {
             val resp =
                 callLlmMessages(
                     watchdog = watchdog,
@@ -923,9 +931,7 @@ class VpsWheelJobRunner(
 
         /** Where in the code [task] belongs, when it does not say so itself; blank when nothing fits. */
         private suspend fun placesOfTheTask(): String {
-            val words = requestWords?.await().orEmpty()
-            requestWords = null
-            if (words.isEmpty()) return ""
+            val words = requestWords?.await()?.takeIf { it.areOfCode }?.text ?: return ""
             val startedAt = watchdogClock()
             val git = { args: List<String> -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }
             val tree = TreeState(workdir, git = git)
@@ -943,6 +949,17 @@ class VpsWheelJobRunner(
                     .put("durationMs", watchdogClock() - startedAt)
                     .put("message", "İsteğin koddaki yeri arandı: ${names.take(3).joinToString(", ") { it.substringAfterLast('/') }}"),
             )
+            return text
+        }
+
+        /** The skills of the library that are about the kind of work of [task], ready to be read; blank when none is. */
+        private suspend fun skillsForTheTask(): String {
+            val library = abilities?.library?.takeUnless { spec.evalOnly } ?: return ""
+            val words = requestWords?.await()?.text ?: return ""
+            val fitting = runCatching { library.fitting(words) }.getOrDefault(emptyList())
+            val text = library.offer(fitting, workdir)
+            if (text.isEmpty()) return ""
+            ctx.emit("skills_offered", JSONObject().put("names", JSONArray(fitting.map { it.name })).put("message", "Kitaplıktan uygun beceri: ${fitting.joinToString(", ") { it.name }}"))
             return text
         }
 
@@ -1314,6 +1331,10 @@ class VpsWheelJobRunner(
                 chat?.begin()?.let {
                     spec.newBranch = it
                     if (newestSeen.isNotBlank() && !chat.takesBack) lookAtCi(newestSeen)
+                }
+                if (spec.film != null) {
+                    executeFilm(spec.film)
+                    return
                 }
                 if (coreChosen) askForWords()
                 tools.prepareWorktree(
@@ -4053,6 +4074,16 @@ class VpsWheelJobRunner(
                 } else {
                     false to ""
                 }
+            if (hasGradle && godot == null && rawGradle.exitCode != 0 && !baselinePassed) {
+                MachineFault.of(rawGradle.output, workdir)?.let { fault ->
+                    machineFault = fault
+                    ctx.emit("verify", JSONObject().put("task", finalGradleTask).put("round", turn).put("skipped", true).put("message", "Son kontrol burada çalışamadı: ${fault.words}. Sonuç GitHub CI'dan okunacak"))
+                    handoffLedger.recordVerifiedFact("Son kontrol sunucuda çalışamadı (${fault.words}); doğrulama CI'da")
+                    verified = true
+                    gradleSummary = "SKIPPED — ${fault.words}; doğrulama CI'da."
+                    return TurnResult.NEXT
+                }
+            }
             if (godot != null || hasGradle) {
                 emitVerifierResult(
                     tool = if (godot != null) "godot" else "gradle",
@@ -4943,20 +4974,7 @@ class VpsWheelJobRunner(
             val diffStat = heldDiff.ifBlank { "(git diff --stat boş)" }
             val touchedForReport =
                 (allTouchedFiles + runCatching { tools.changedPaths() }.getOrDefault(emptyList())).distinct().sorted()
-            val newFilesForReport =
-                runCatching {
-                    val r = tools.runCommand(listOf("git", "status", "--porcelain"))
-                    if (r.exitCode != 0) {
-                        emptyList()
-                    } else {
-                        r.output
-                            .lineSequence()
-                            .mapNotNull { line ->
-                                if (line.startsWith("??") && line.length > 3) line.drop(3).trim().removeSurrounding("\"") else null
-                            }.toList()
-                            .let(tools::withoutDownloads)
-                    }
-                }.getOrDefault(emptyList())
+            val newFilesForReport = tools.withoutDownloads(tools.untrackedPaths().toList())
             val workerFinalSummary =
                 (listOf(selfReview) + workerSummaries.reversed()).firstOrNull { it.isNotBlank() }.orEmpty()
             val whatWasDone =
@@ -5272,6 +5290,7 @@ class VpsWheelJobRunner(
             /** What the user reads as the reply, when the message needed one and no change. */
             answer: String? = null,
             closedPr: String? = null,
+            film: JSONObject? = null,
         ) {
             val telPayload =
                 buildTelemetryPayload(
@@ -5317,6 +5336,7 @@ class VpsWheelJobRunner(
                     .put("prUrl", closedPr ?: heldPrUrl ?: JSONObject.NULL)
                     .put("prClosed", closedPr != null)
                     .put("branch", spec.newBranch)
+                    .putOpt("film", film)
                     .put("durationMs", elapsedMs)
                     .put("estimatedUsd", telemetry.estimatedUsd)
                     .put("modelBreakdown", telemetry.modelBreakdownJson()),
@@ -5543,7 +5563,7 @@ class VpsWheelJobRunner(
                 // Someone who asks a question hardly ever wants a build.
                 val expectsWork = !task.trimEnd().endsWith("?")
                 if (heavy) ctx.takeSlot() else if (!expectsWork || !ctx.takeFreeSlot()) return
-                warmUpForCore()
+                if (spec.film == null) warmUpForCore()
             }
 
             override fun emit(
@@ -5823,7 +5843,7 @@ class VpsWheelJobRunner(
                 host = JobCoreHost(gear)
                 core = newCore(host)
                 val standing = if (inPullRequest.isEmpty() || spec.resumeHeadSha.isNotBlank()) "" else howThePullRequestStands()
-                val context = listOf(placesOfTheTask(), picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
+                val context = listOf(placesOfTheTask(), skillsForTheTask(), picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
                 session =
                     if (opening == null || opening.earlier.isEmpty()) {
                         core.newSession(context.joinToString("\n\n"))
@@ -5956,7 +5976,9 @@ class VpsWheelJobRunner(
                         val ranOut = broken || outcome.stop == CoreStop.TURNS
                         // Without a change there is nothing to build.
                         if (ranOut && outcome.changedFiles.isEmpty() && heldPrUrl == null) throw StopException(if (broken) broke else whyNotDelivered(outcome))
+                        machineFault = null
                         finalVerify(mailbox)
+                        machineFault?.let { selfReview += "\n\nSon kontrol sunucuda çalışamadı: ${it.words}. Bu, kodun hatası değil; değişikliği GitHub CI denetliyor." }
                         // Nobody said that this change is finished, and no build or test speaks for it. The chat keeps it, and the user hears how far it is.
                         if (ranOut && chat != null && heldPrUrl == null && (!verified || gradleSummary.startsWith("SKIPPED"))) {
                             verified = false
@@ -6000,6 +6022,153 @@ class VpsWheelJobRunner(
             return true
         }
 
+        // ---- Films (film/FilmStudio): the same loop, with a film as what it delivers ----
+
+        /** Makes a film or changes one. Its files stand in a repository of this machine, and the finished film is the delivery. */
+        private suspend fun executeFilm(wish: FilmSpec) {
+            val studio = studio?.takeIf { it.isReady } ?: throw StopException("Bu sunucuda film stüdyosu kurulu değil.")
+            val talk = chat ?: throw StopException("Film isteği bir sohbete ait değil.")
+            val id = spec.conversation!!.id
+            tools.studio = studio
+            tools.prepareFilmWorktree(spec.repo, studio.start)
+            if (spec.conversation.goesBackOnly) {
+                goBackOnly()
+                return
+            }
+            val opening = talk.open(idOf(roles.outer), CoreLimits.cacheLifetimeMsOf(roles.outer))
+            opening.news?.let(::tellOfCode)
+            change.begin()
+            val host = JobCoreHost(coreGear())
+            val desk = FilmDesk(workdir)
+            val core = filmCore(host, studio)
+            val files = core.toolbox.tree
+            val earlier = studio.films.film(id)?.versions?.firstOrNull { it.n == wish.from }
+            val isBack = earlier != null && files.restore(earlier.tree) != null
+            val context =
+                listOf(
+                    opening.context,
+                    if (isBack) "[studio] The user goes on from version ${earlier!!.n} of the film. The files are those of that version again; what came after it is gone." else "",
+                    desk.lay(wish, pictures),
+                    picturesInWords(host.worker),
+                ).filter { it.isNotBlank() }.joinToString("\n\n")
+            val session = if (opening.earlier.isEmpty()) core.newSession(context) else core.continueSession(opening.earlier, opening.contextTokens, context)
+            host.session = session
+            mainSession = session
+            coreRuns = true
+            ctx.emit("harness_mode", JSONObject().put("mode", CoreHarness.NAME).put("model", roles.outer.model).put("layers", JSONArray(core.layers.map { it.id })).put("message", "Film stüdyosu · ${roles.outer.model}"))
+
+            fun keep() {
+                runCatching { talk.save(session.messages, session.contextTokens, idOf(host.worker), delivered()) }
+                    .onFailure { ctx.emit("status", JSONObject().put("message", "Sohbet kaydedilemedi (${it.javaClass.simpleName}); sonraki mesaj yazışmanın metninden sürecek")) }
+            }
+
+            /** What the user wrote while the work was going on belongs to the same film. */
+            suspend fun hearsMore(outcome: CoreOutcome): Boolean {
+                val late = host.userMessages()
+                if (late.isEmpty()) return false
+                ctx.emit("assistant", JSONObject().put("message", outcome.summary))
+                late.forEach(session::hear)
+                return true
+            }
+            try {
+                var repairs = 0
+                while (true) {
+                    val outcome = core.work(session)
+                    change.takeIn()
+                    turn = session.turns
+                    toolStep = session.toolCalls
+                    if (hearsMore(outcome)) continue
+                    val tree = if (outcome.changedFiles.isEmpty()) null else files.snapshot()
+                    val isNew = tree != null && tree != studio.films.film(id)?.newest?.tree
+                    if (outcome.stop == CoreStop.EMPTY) throw StopException(whyNotDelivered(outcome))
+                    if (outcome.stop == CoreStop.ANSWERED || outcome.stop == CoreStop.FINISHED && !isNew) {
+                        keep()
+                        answerInChat(outcome)
+                        return
+                    }
+                    val isOutOfRoom = outcome.stop == CoreStop.BUDGET || outcome.stop == CoreStop.TURNS
+                    val failure = if (isNew) renderFilm(desk) else "Filmde değişen bir şey yok."
+                    if (failure != null && !isOutOfRoom && repairs++ < MAX_FILM_REPAIRS) {
+                        session.addUserMessage("[harness] The film passed the check but could not be rendered. Find the cause, put it right and call finish again:\n$failure")
+                        continue
+                    }
+                    if (failure != null && !isOutOfRoom) throw StopException("Film çıkarılamadı: ${failure.lines().last { it.isNotBlank() }.take(200)}")
+                    val film = if (failure != null) null else studio.films.publish(id, desk.out, tree!!, spec.conversation.message, ctx.jobId, telemetry.estimatedUsd).let { it.toJson().put("version", it.newest!!.toJson()) }
+                    film?.let { ctx.emit("film_ready", JSONObject().put("film", it).put("message", "Film hazır: ${it.optString("title")}")) }
+                    if (hearsMore(outcome)) continue
+                    val words = if (isOutOfRoom) listOfNotNull(core.partingWord(session), unfinishedFilmNote(outcome, isShown = film != null)).joinToString("\n\n") else outcome.summary
+                    keep()
+                    answerInChat(outcome.copy(summary = words), film = film)
+                    return
+                }
+            } catch (t: Throwable) {
+                keep()
+                throw t
+            }
+        }
+
+        private fun filmCore(
+            host: JobCoreHost,
+            studio: FilmStudio,
+        ): CoreHarness {
+            val worker = host.worker
+            val setup =
+                CoreHarness.Setup(
+                    task = task,
+                    talk = true,
+                    model = worker.model,
+                    limits = coreLimits(worker, (spec.maxWorkerTurns ?: MAX_FILM_TURNS).coerceIn(1, 200)),
+                    switches = coreSwitches(worker),
+                    base = change::start,
+                    reveal = ::revealSecret,
+                    pictures = if (VisionModels.canSee(worker.model)) pictures else emptyList(),
+                    web = webTools,
+                    pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
+                    wishes = spec.instructions,
+                    film = FilmPrompt.system(worker.model, studio.skillLines(), studio.namedSkills()),
+                )
+            return CoreHarness(workdir, tools, setup, host)
+        }
+
+        /** Renders what stands in the worktree. Returns what went wrong, or null when the film is there. */
+        private suspend fun renderFilm(desk: FilmDesk): String? {
+            ctx.takeSlot()
+
+            fun tell(percent: Int) = ctx.emit("film_step", JSONObject().put("step", "render").put("percent", percent).put("message", "Film çıkarılıyor · %$percent"))
+            tell(0)
+            val run =
+                coroutineScope {
+                    val reporter =
+                        launch(Dispatchers.IO) {
+                            var told = 0
+                            while (isActive) {
+                                delay(FILM_PROGRESS_MS)
+                                watchdog.recordExternalWait("film_render")
+                                desk.progress().takeIf { it in told + FILM_PROGRESS_STEP..99 }?.let {
+                                    told = it
+                                    tell(it)
+                                }
+                            }
+                        }
+                    try {
+                        // Cancelling the job ends the thread's wait, and with it the renderer.
+                        runInterruptible(Dispatchers.IO) { tools.runRawShell("film render", MAX_FILM_RENDER_SEC) }
+                    } finally {
+                        reporter.cancel()
+                    }
+                }
+            watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "film_render")
+            return if (run.exitCode == 0 && desk.made() != null) null else run.output.trim().takeLast(2_000).ifEmpty { "film render ended with ${run.exitCode}." }
+        }
+
+        private fun unfinishedFilmNote(
+            outcome: CoreOutcome,
+            isShown: Boolean,
+        ): String {
+            val limit = if (outcome.stop == CoreStop.BUDGET) "%.2f \$ bütçesi".format(Locale.US, spec.maxBudgetUsd) else "${outcome.turns} adımlık sınırı"
+            return "Bu mesajın $limit burada doldu. ${if (isShown) "Film son hâliyle yukarıda" else "Film henüz çıkarılmadı, dosyaları bu sohbette duruyor"}. “Devam et” yazarsan kaldığı yerden sürer."
+        }
+
         /** [limit] is what ran out, for example "0.50 $ bütçesi". */
         private fun unfinishedNote(
             limit: String,
@@ -6010,6 +6179,9 @@ class VpsWheelJobRunner(
 
         /** Why the core's work did not get as far as a delivery, for the user. */
         private var coreGaveUp: String? = null
+
+        /** Set when the last check could not run because of this machine. */
+        private var machineFault: MachineFault? = null
 
         private fun whyNotDelivered(outcome: CoreOutcome): String =
             when {
@@ -6064,10 +6236,11 @@ class VpsWheelJobRunner(
         private fun answerInChat(
             outcome: CoreOutcome,
             closedPr: String? = null,
+            film: JSONObject? = null,
         ) {
             val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
             val answer = tools.redactSensitiveText(outcome.summary, sensitiveValues)
-            completeLoopJob(CoreHarness.NAME, elapsedMs, answer, outcome.turns, outcome.toolCalls, CoreStop.ANSWERED.wire, emptyList(), answer = answer, closedPr = closedPr)
+            completeLoopJob(CoreHarness.NAME, elapsedMs, answer, outcome.turns, outcome.toolCalls, CoreStop.ANSWERED.wire, emptyList(), answer = answer, closedPr = closedPr, film = film)
             // Nothing in the worktree is needed any more: a change that was not delivered stands in the stored chat.
             runCatching { tools.cleanupJobWorktree(spec.repo) }
         }
@@ -9747,6 +9920,13 @@ class VpsWheelJobRunner(
 
         /** A swarm branch does a part of the job, so it gets half the turns of a whole one. */
         private const val MAX_CORE_BRANCH_TURNS = 60
+
+        /** A film takes about ten replies. */
+        private const val MAX_FILM_TURNS = 50
+        private const val MAX_FILM_REPAIRS = 2
+        private const val MAX_FILM_RENDER_SEC = 1_800
+        private const val FILM_PROGRESS_MS = 1_000L
+        private const val FILM_PROGRESS_STEP = 10
 
         /** Core passes in a row that may end with a red check and no change before delivery gives up. */
         private const val MAX_IDLE_CORE_PASSES = 2

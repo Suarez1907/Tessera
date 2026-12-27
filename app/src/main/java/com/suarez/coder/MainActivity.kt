@@ -65,6 +65,8 @@ import com.suarez.coder.ui.LocalIsDark
 import com.suarez.coder.ui.OnDeviceNpuScreen
 import com.suarez.coder.ui.SettingsScreen
 import com.suarez.coder.ui.components.TesseraFrostedFloatingDock
+import com.suarez.coder.ui.components.VIDEO_TAB
+import com.suarez.coder.ui.film.VideoScreen
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
 import com.suarez.coder.ui.theme.SapphirePalette
@@ -107,10 +109,11 @@ class MainActivity : ComponentActivity() {
                     val density = LocalDensity.current
                     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
                     val isDrawerOpen = drawer.currentValue == DrawerValue.Open || drawer.targetValue == DrawerValue.Open
-                    val showDock = !isImeVisible && !isDrawerOpen
+                    val isInFilm = selectedTab == VIDEO_TAB && vm.films.open != null
+                    val showDock = !isImeVisible && !isDrawerOpen && !isInFilm
 
                     BackHandler(enabled = selectedTab == 0 && vm.konseyOpen) { vm.closeKonsey() }
-                    BackHandler(enabled = selectedTab != 0) { selectedTab = 0 }
+                    BackHandler(enabled = selectedTab != 0 && !isInFilm) { selectedTab = 0 }
 
                     // ModalNavigationDrawer wraps the entire Scaffold + floating dock so the dock never leaks underneath.
                     ModalNavigationDrawer(
@@ -166,7 +169,7 @@ class MainActivity : ComponentActivity() {
                                         transitionSpec = { TesseraMotion.tabTransitionSpec },
                                         label = "tesseraRootTab",
                                     ) { tab ->
-                                        // 0=Sohbet, 1=Botlar, 2=Kokpit, 3=NPU, 4=Ayarlar
+                                        // 0=Sohbet, 1=Botlar, 2=Kokpit, 3=NPU, 4=Ayarlar, VIDEO_TAB=Video
                                         when (tab) {
                                             0 -> if (vm.konseyOpen) {
                                                 KonseyScreen(
@@ -200,6 +203,7 @@ class MainActivity : ComponentActivity() {
                                                 vm = vm,
                                                 onOpenSettings = { selectedTab = 4 },
                                             )
+                                            VIDEO_TAB -> VideoScreen(vm.films, dockVisible = showDock)
                                             3 -> OnDeviceNpuScreen(
                                                 vm = vm,
                                                 onOpenSettings = { selectedTab = 4 },

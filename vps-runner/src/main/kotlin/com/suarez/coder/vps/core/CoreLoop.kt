@@ -48,11 +48,13 @@ internal class CoreLoop(
         var emptyReplies = 0
         var textOnlyReplies = 0
         var announced: Announced? = null
+        var hasPlanned = false
         while (true) {
             host.checkpoint()
             host.userMessages().forEach {
                 session.hear(it)
                 announced = null
+                hasPlanned = false
                 standstillsBefore = session.standstills
             }
 
@@ -62,7 +64,14 @@ internal class CoreLoop(
             }
             if (talk && session.standstills - standstillsBefore >= MAX_STANDSTILLS && changedNothing()) {
                 host.emit("status", JSONObject().put("message", "Arama aynı yerde dönüyor (adım ${session.turns}); işçiden bulduklarını yazması istendi"))
-                lastWord(session, STANDSTILL_WORD)?.let { return it }
+                lastWord(session, STANDSTILL_WORD)?.let { word ->
+                    val plan = TalkReply.planIn(word.summary) ?: return word
+                    if (hasPlanned) return answered(session, plan)
+                    // The user asked for a change and the model knows which one, so it goes on by itself, once.
+                    hasPlanned = true
+                    say(session, plan)
+                    session.addUserMessage(GO_ON)
+                }
                 standstillsBefore = session.standstills
             }
             compactor.compactIfNeeded(session, host::emit)
@@ -90,15 +99,16 @@ internal class CoreLoop(
                 }
             if (reply != null) account(session, reply, startedNs)
 
-            if (reply == null || (reply.text.isBlank() && reply.toolCalls.isEmpty())) {
+            val lost = reply?.lostCall
+            if (reply == null || (reply.toolCalls.isEmpty() && (reply.text.isBlank() || lost != null))) {
                 emptyReplies++
                 // A reply that is only reasoning goes back as it came, so the model can continue the thought.
                 val thought = reply?.takeIf { !dropReasoning && hasReasoning(it.rawMessage) }
                 val cut = reply?.truncated == true
-                emitRetry(session, if (cut && thought != null) "core_cut_thought" else "core_empty_response", emptyReplies)
+                emitRetry(session, if (lost != null) "core_lost_call" else if (cut && thought != null) "core_cut_thought" else "core_empty_response", emptyReplies)
                 if (emptyReplies > MAX_EMPTY_REPLIES) return forcedStop(session, CoreStop.EMPTY)
                 if (thought != null) session.messages += historyMessage(thought)
-                session.addUserMessage(if (!cut) EMPTY_REPLY_NUDGE else if (thought != null) CUT_THOUGHT_NUDGE else CUT_REPLY_NUDGE)
+                session.addUserMessage(if (lost != null) lostCallNudge(lost) else if (!cut) EMPTY_REPLY_NUDGE else if (thought != null) CUT_THOUGHT_NUDGE else CUT_REPLY_NUDGE)
                 continue
             }
             emptyReplies = 0
@@ -128,10 +138,12 @@ internal class CoreLoop(
                 }
                 val rejection = finishRejection(session, reply.text) ?: return finished(session)
                 session.addUserMessage(rejection)
+                showPictures(session, emptyMap())
                 continue
             }
             textOnlyReplies = 0
             if (runTools(session, reply)) return finished(session)
+            if (lost != null) session.addUserMessage(lostCallNudge(lost))
         }
     }
 
@@ -270,10 +282,18 @@ internal class CoreLoop(
             }
         }
         session.messages += results
-        if (pictures.isNotEmpty() && !accepted) {
-            session.show(host.forWorker(UserMessage(PictureWords.opened(pictures.keys), pictures.values.toList())))
-        }
+        if (!accepted) showPictures(session, pictures)
         return accepted
+    }
+
+    /** Shows the worker what it [opened] and what the harness wants it to see. */
+    private suspend fun showPictures(
+        session: CoreSession,
+        opened: Map<String, Picture>,
+    ) {
+        val pictures = opened + session.toShow
+        session.toShow.clear()
+        if (pictures.isNotEmpty()) session.show(host.forWorker(UserMessage(PictureWords.opened(pictures.keys), pictures.values.toList())))
     }
 
     /** True when a tool result in [messages] already says all of [text]. */
@@ -519,14 +539,19 @@ internal class CoreLoop(
                 "with files and lines, and what you could not look up. If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
 
         /**
-         * After this many notes of [LoopLayer] a chat that changed nothing ends with what was found. In the recorded jobs, those that got to
-         * their end had one such note at most, and those that went in circles had five to eight and no end.
+         * After this many notes of [LoopLayer] a chat that changed nothing ends with what was found, or, when a change was asked for, with a plan
+         * that it then follows. In the recorded jobs, those that got to their end had one such note at most, and those that went in circles had
+         * five to eight and no end. One user had to write "do all that you suggest" to a model that had searched for 50 replies; it then
+         * changed three files without another search.
          */
         const val MAX_STANDSTILLS = 3
         const val STANDSTILL_WORD =
-            "[harness] You have looked at the same things again and again and learned nothing new, so this is your last reply to this message and no tool runs any more. Answer the user now, in their language and as text: what you found, " +
-                "with files or addresses, what is not there, and what you would try next, such as another example when a field was empty in the one you opened. " +
-                "If they asked for a change, say that nothing is changed yet and what you would change. They can write again to go on."
+            "[harness] You have looked at the same things again and again and learned nothing new, so no tool runs for this reply. Write to the user now, in their language and as text.\n" +
+                "If they asked a question, answer it: what you found, with files or addresses, what is not there, and what you would try next, such as another example when a field was empty in the one you opened.\n" +
+                "If they asked for a change, or told you what does not work, say what you will change, file by file and in the order you will do it, and write the word GO alone on the last line. You then make these changes yourself. " +
+                "Leave GO out only when you cannot start without an answer from them."
+        const val GO_ON =
+            "[harness] Go on: make the first of these changes in your next reply, then the others, and check them. What you could not find out belongs in the summary at the end."
 
         const val PARTING_WORD =
             "[harness] The budget of this message (its money or its number of steps) is used up, so this is your last reply and no tool runs any more. Your change is not delivered yet. It is kept in this chat, and the user can write again to go on " +
@@ -534,6 +559,9 @@ internal class CoreLoop(
 
         const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
         private const val IN_PARTS = "Write a long file in parts: create it with the first part, then add the rest with edit_file."
+
+        fun lostCallNudge(tool: String) = "You wrote a call to $tool into your text, where it broke off, so it did not run and nothing of it is there. Make it as a real tool call. $IN_PARTS"
+
         const val CUT_REPLY_NUDGE = "Your reply hit the output limit before it reached a tool call. Think less and call one tool now. $IN_PARTS"
         const val CUT_THOUGHT_NUDGE =
             "Your reply was cut off before it reached a tool call. Your thoughts so far are kept. Act on them now with the next tool calls, " +
