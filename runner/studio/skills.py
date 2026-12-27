@@ -88,7 +88,6 @@ def for_the_studio(page):
     controls = re.search(r"/\* -+ kontrol.*?(?=\n</script>)", page, re.S)
     if not (stages and seconds and controls):
         raise SystemExit("A starter of bang-motion is not built as expected.")
-    page = page.replace("SECONDS", seconds.group(1), 1)
     ending = """/* The engine asks for a moment, and the world is drawn for it. */
 tl.pause(0);
 addEventListener('hf-seek',e=>{tl.time(Math.min(e.detail.time,DUR),false);applyCam();});
@@ -97,7 +96,7 @@ window.__timelines=window.__timelines||{};
 window.__timelines.main=tl;"""
     if "function applyCam" not in page and "applyCam=" not in page:
         ending = ending.replace("applyCam();", "").replace("document.fonts.ready.then(()=>applyCam());\n", "")
-    return page[:controls.start()] + ending + page[controls.end():]
+    return (page[:controls.start()] + ending + page[controls.end():]).replace("SECONDS", seconds.group(1), 1)
 
 
 def manim(folder):
