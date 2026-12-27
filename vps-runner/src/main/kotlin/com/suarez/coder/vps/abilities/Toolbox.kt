@@ -2,6 +2,7 @@ package com.suarez.coder.vps.abilities
 
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Programs that a worker installed and that stay for later jobs, whatever repository those are about. Each one has a folder
@@ -28,8 +29,15 @@ class Toolbox(
         }
     }
 
-    /** How much room [name] takes. Reads the whole folder, so it is for people who look at the list and not for every job. */
-    fun bytesOf(name: String): Long = File(home, name).walkBottomUp().filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }.sumOf { it.length() }
+    private val sizes = ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    /** How much room [name] takes. Reads the whole folder when it is new, so it is for people who look at the list and not for every job. */
+    fun bytesOf(name: String): Long {
+        val dir = File(home, name)
+        val at = maxOf(dir.lastModified(), File(dir, ABOUT).lastModified())
+        sizes[name]?.takeIf { it.first == at }?.let { return it.second }
+        return dir.walkBottomUp().filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }.sumOf { it.length() }.also { sizes[name] = at to it }
+    }
 
     /** Takes [name] and its commands away. False when there is no such tool. */
     fun remove(name: String): Boolean {

@@ -62,7 +62,7 @@ import java.util.concurrent.Executors
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  *  - `POST /v2/jobs/warm`                 → the user is typing; gets the repository and the model's connection ready
  *  - `GET /v2/films`, `GET /v2/films/{id}/{n}.mp4|jpg`, `DELETE /v2/films/{id}`
- *  - `GET|PUT /v2/abilities`, `DELETE /v2/abilities/tools/{name}`, `POST /v2/abilities/services/{name}`
+ *  - `GET|PUT /v2/abilities`, `GET /v2/abilities/library`, `DELETE /v2/abilities/tools/{name}`, `POST /v2/abilities/services/{name}`
  *                                         → programs, skills and services that jobs can use
  *  - `GET|PUT|DELETE /v2/colab`, `POST /v2/colab/connect`, `POST /v2/colab/code`, `DELETE /v2/colab/machines/{name}`
  *                                         → the user's Google Colab: signing in, what is left, and the machines of jobs
@@ -1092,6 +1092,10 @@ class VpsHttpServer(
 
             name.isEmpty() && exchange.requestMethod == "GET" -> {
                 sendJson(exchange, 200, abilities.toJson().put("ok", true))
+            }
+
+            name == "library" && exchange.requestMethod == "GET" -> {
+                sendJson(exchange, 200, abilities.library.toJson().put("ok", true))
             }
 
             name.isEmpty() && exchange.requestMethod == "PUT" -> {

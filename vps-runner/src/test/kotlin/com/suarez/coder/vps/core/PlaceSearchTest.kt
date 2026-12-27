@@ -98,9 +98,12 @@ class PlaceSearchTest {
         assertEquals("<message>\nKuyruktaki işler kayboluyor\n</message>", asked[1].getString("content"))
         assertFalse("running chat" in asked[0].getString("content"))
         assertTrue("running chat" in RequestWords.question("Kuyruktaki işler kayboluyor", goesOn = true)!![0].getString("content"))
-        assertEquals("", RequestWords.read(" - \n"))
-        assertEquals("Jobs in the queue get lost", RequestWords.read("Jobs in the queue\nget lost\n"))
-        assertEquals("", RequestWords.read("Depo yapısı görünmediği için kesin dosya ve fonksiyon adı veremem; `council` modüllerini paylaşın."))
-        assertTrue(RequestWords.read("Bahçıvan (Gardener) should not crash when an error occurs, exception handling").startsWith("Bahçıvan"))
+        assertEquals(null, RequestWords.read(" - \n"))
+        val words = RequestWords.read("Jobs in the queue\nget lost\n")!!
+        assertEquals("Jobs in the queue get lost" to true, words.text to words.areOfCode)
+        val other = RequestWords.read("Other: a presentation for investors")!!
+        assertEquals("a presentation for investors" to false, other.text to other.areOfCode)
+        assertEquals(null, RequestWords.read("Depo yapısı görünmediği için kesin dosya ve fonksiyon adı veremem; `council` modüllerini paylaşın."))
+        assertTrue(RequestWords.read("Bahçıvan (Gardener) should not crash when an error occurs, exception handling")!!.text.startsWith("Bahçıvan"))
     }
 }

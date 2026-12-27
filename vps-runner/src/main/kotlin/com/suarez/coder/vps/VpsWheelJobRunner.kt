@@ -889,22 +889,23 @@ class VpsWheelJobRunner(
         }
 
         /** [task] in the words of the code, for a search. Asked for while the worktree is made. */
-        private var requestWords: Deferred<String>? = null
+        private var requestWords: Deferred<RequestWords.Words?>? = null
 
         private suspend fun askForWords() {
             val worker = roles.outer
-            if (!coreSwitches(worker).isOn("places", LayerCost.FREE) || spec.conversation?.goesBackOnly == true || !RequestWords.isWorthASearch(task)) return
+            // A film has skills of its own and no code to look through.
+            if (spec.film != null || !coreSwitches(worker).isOn("places", LayerCost.FREE) || spec.conversation?.goesBackOnly == true || !RequestWords.isWorthASearch(task)) return
             val question = RequestWords.question(task, goesOn = chat?.goesOn == true)
             requestWords =
                 CoroutineScope(currentCoroutineContext()).async(Dispatchers.IO) {
-                    if (question == null) return@async task
+                    if (question == null) return@async RequestWords.Words(task)
                     try {
-                        withTimeoutOrNull(RequestWords.LIMIT_MS) { inWordsOfTheCode(question, worker) }.orEmpty()
+                        withTimeoutOrNull(RequestWords.LIMIT_MS) { inWordsOfTheCode(question, worker) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
                         // The search only helps. What is wrong with the model shows at the first real call.
-                        ""
+                        null
                     }
                 }
         }
@@ -912,7 +913,7 @@ class VpsWheelJobRunner(
         private suspend fun inWordsOfTheCode(
             question: List<JSONObject>,
             worker: VpsModelBinding,
-        ): String {
+        ): RequestWords.Words? {
             val resp =
                 callLlmMessages(
                     watchdog = watchdog,
@@ -930,9 +931,7 @@ class VpsWheelJobRunner(
 
         /** Where in the code [task] belongs, when it does not say so itself; blank when nothing fits. */
         private suspend fun placesOfTheTask(): String {
-            val words = requestWords?.await().orEmpty()
-            requestWords = null
-            if (words.isEmpty()) return ""
+            val words = requestWords?.await()?.takeIf { it.areOfCode }?.text ?: return ""
             val startedAt = watchdogClock()
             val git = { args: List<String> -> tools.runCommandInFull(args).let { TreeState.Result(it.exitCode, it.output) } }
             val tree = TreeState(workdir, git = git)
@@ -950,6 +949,17 @@ class VpsWheelJobRunner(
                     .put("durationMs", watchdogClock() - startedAt)
                     .put("message", "İsteğin koddaki yeri arandı: ${names.take(3).joinToString(", ") { it.substringAfterLast('/') }}"),
             )
+            return text
+        }
+
+        /** The skills of the library that are about the kind of work of [task], ready to be read; blank when none is. */
+        private suspend fun skillsForTheTask(): String {
+            val library = abilities?.library?.takeUnless { spec.evalOnly } ?: return ""
+            val words = requestWords?.await()?.text ?: return ""
+            val fitting = runCatching { library.fitting(words) }.getOrDefault(emptyList())
+            val text = library.offer(fitting, workdir)
+            if (text.isEmpty()) return ""
+            ctx.emit("skills_offered", JSONObject().put("names", JSONArray(fitting.map { it.name })).put("message", "Kitaplıktan uygun beceri: ${fitting.joinToString(", ") { it.name }}"))
             return text
         }
 
@@ -5846,7 +5856,7 @@ class VpsWheelJobRunner(
                 host = JobCoreHost(gear)
                 core = newCore(host)
                 val standing = if (inPullRequest.isEmpty() || spec.resumeHeadSha.isNotBlank()) "" else howThePullRequestStands()
-                val context = listOf(placesOfTheTask(), picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
+                val context = listOf(placesOfTheTask(), skillsForTheTask(), picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
                 session =
                     if (opening == null || opening.earlier.isEmpty()) {
                         core.newSession(context.joinToString("\n\n"))
