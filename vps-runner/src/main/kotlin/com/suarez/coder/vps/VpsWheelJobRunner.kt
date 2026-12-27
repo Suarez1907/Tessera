@@ -107,10 +107,12 @@ import com.suarez.coder.vps.decision.Decision2Config
 import com.suarez.coder.vps.decision.TaskComplexityTierRouter
 import com.suarez.coder.vps.decision.TaskTier
 import com.suarez.coder.vps.decision.TierSource
+import com.suarez.coder.vps.film.FilmCamera
 import com.suarez.coder.vps.film.FilmDesk
 import com.suarez.coder.vps.film.FilmPrompt
 import com.suarez.coder.vps.film.FilmSpec
 import com.suarez.coder.vps.film.FilmStudio
+import com.suarez.coder.vps.film.VideoModel
 import com.suarez.coder.vps.evolution.LessonPrompt
 import com.suarez.coder.vps.harness.CheapTierGate
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
@@ -685,6 +687,18 @@ class VpsWheelJobRunner(
                 entry.outputTokens += outTok
                 entry.estimatedUsd += callUsd
             }
+        }
+
+        /** What a clip of a video model cost. It has no tokens, so it saved none either. */
+        fun recordFootage(
+            model: String,
+            usd: Double,
+        ) = synchronized(counterLock) {
+            estimatedUsd += usd
+            uncachedUsd += usd
+            val entry = modelUsageByKey.getOrPut(FilmCamera.ROLE to model) { ModelUsageEntry(FilmCamera.ROLE, model) }
+            entry.calls++
+            entry.estimatedUsd += usd
         }
 
         /**
@@ -6035,20 +6049,23 @@ class VpsWheelJobRunner(
                 goBackOnly()
                 return
             }
+            val camera = cameraFor(wish, studio)
             val opening = talk.open(idOf(roles.outer), CoreLimits.cacheLifetimeMsOf(roles.outer))
             opening.news?.let(::tellOfCode)
             change.begin()
             val host = JobCoreHost(coreGear())
             val desk = FilmDesk(workdir)
-            val core = filmCore(host, studio)
+            val core = filmCore(host, studio, camera)
             val files = core.toolbox.tree
+            // Footage is large and belongs to the film, which goes to no place but this machine.
+            files.wanted = { it.startsWith("assets/") }
             val earlier = studio.films.film(id)?.versions?.firstOrNull { it.n == wish.from }
             val isBack = earlier != null && files.restore(earlier.tree) != null
             val context =
                 listOf(
                     opening.context,
                     if (isBack) "[studio] The user goes on from version ${earlier!!.n} of the film. The files are those of that version again; what came after it is gone." else "",
-                    desk.lay(wish, pictures),
+                    desk.lay(wish, pictures, studio.clips.of(id)),
                     picturesInWords(host.worker),
                 ).filter { it.isNotBlank() }.joinToString("\n\n")
             val session = if (opening.earlier.isEmpty()) core.newSession(context) else core.continueSession(opening.earlier, opening.contextTokens, context)
@@ -6103,13 +6120,40 @@ class VpsWheelJobRunner(
                 }
             } catch (t: Throwable) {
                 keep()
-                throw t
+                throw if (t is VideoModel.NoAccess) StopException(t.message!!) else t
             }
+        }
+
+        /** Null for a film that is drawn. A key that Google refuses ends the job here, before the worker has cost anything. */
+        private suspend fun cameraFor(
+            wish: FilmSpec,
+            studio: FilmStudio,
+        ): FilmCamera? {
+            if (wish.footage == null) return null
+            val google = spec.bindings.firstOrNull { it.role == FilmCamera.ROLE && it.apiKey.isNotBlank() } ?: throw StopException("Gerçekçi çekim için Gemini anahtarı gerekiyor. Ayarlar'dan ekle ya da görüntü olarak çizimi seç.")
+            val model = VideoModel(google.baseUrl, google.apiKey, httpClient)
+            try {
+                runInterruptible(Dispatchers.IO) { model.checkKey() }
+            } catch (e: VideoModel.NoAccess) {
+                throw StopException(e.message!!)
+            }
+            runCatching { studio.clips.forgetOld() }
+            return FilmCamera(
+                folder = workdir,
+                wish = wish,
+                model = model,
+                takes = studio.clips.takesOf(spec.conversation!!.id),
+                studio = { command -> tools.runRawShell(command, MAX_FILM_JOIN_SEC).let { it.exitCode to it.output } },
+                paid = { _, usd -> telemetry.recordFootage(VideoModel.MODEL, usd) },
+                progress = { done, all -> ctx.emit("film_step", JSONObject().put("step", "shoot").put("done", done).put("all", all).put("message", if (done < all) "Sahneler çekiliyor · $done/$all" else "Sahneler birleştiriliyor")) },
+                waiting = { watchdog.recordExternalWait("film_footage") },
+            )
         }
 
         private fun filmCore(
             host: JobCoreHost,
             studio: FilmStudio,
+            camera: FilmCamera?,
         ): CoreHarness {
             val worker = host.worker
             val setup =
@@ -6126,6 +6170,7 @@ class VpsWheelJobRunner(
                     pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
                     wishes = spec.instructions,
                     film = FilmPrompt.system(worker.model, studio.skillLines(), studio.namedSkills()),
+                    camera = camera,
                 )
             return CoreHarness(workdir, tools, setup, host)
         }
@@ -9925,6 +9970,7 @@ class VpsWheelJobRunner(
         private const val MAX_FILM_TURNS = 50
         private const val MAX_FILM_REPAIRS = 2
         private const val MAX_FILM_RENDER_SEC = 1_800
+        private const val MAX_FILM_JOIN_SEC = 600
         private const val FILM_PROGRESS_MS = 1_000L
         private const val FILM_PROGRESS_STEP = 10
 

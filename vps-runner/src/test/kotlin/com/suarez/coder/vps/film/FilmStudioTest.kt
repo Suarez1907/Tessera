@@ -10,6 +10,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -72,6 +73,36 @@ class FilmStudioTest {
     }
 
     @Test
+    fun clipsKeepTheOrderTheyCameIn() {
+        val clips = FilmClips(tmp.newFolder("footage")) { now }
+
+        fun add(content: String) = clips.add("film-1", content.byteInputStream(Charsets.ISO_8859_1)).name
+        assertEquals("clip-1.mp4", add(MP4))
+        assertEquals("clip-2.mov", add("0000ftypqt  0000"))
+        assertEquals("clip-3.webm", add("\u001A\u0045\u00DF\u00A3 and the rest of it"))
+        assertTrue(clips.remove("film-1", "clip-1.mp4"))
+        assertFalse(clips.remove("film-1", "../film-1/clips/clip-2.mov"))
+        assertEquals("a number is not used twice while a later clip is there", "clip-4.mp4", add(MP4))
+        repeat(7) { add(MP4) }
+        assertEquals("ten comes after nine", listOf("clip-9.mp4", "clip-10.mp4", "clip-11.mp4"), clips.of("film-1").map { it.name }.takeLast(3))
+        assertThrows(java.io.IOException::class.java) { add("<html>not a video</html>") }
+        assertThrows(IllegalArgumentException::class.java) { clips.of("..") }
+        assertEquals("nothing is left of what was refused", clips.of("film-1").size, clips.of("film-1").first().parentFile.list()!!.size)
+    }
+
+    @Test
+    fun footageOfOldFilmsGoes() {
+        val home = tmp.newFolder("footage")
+        val clips = FilmClips(home) { now }
+        val old = clips.add("film-old", MP4.byteInputStream())
+        clips.add("film-new", MP4.byteInputStream())
+        now = System.currentTimeMillis()
+        old.setLastModified(now - 31L * 24 * 60 * 60 * 1000)
+        clips.forgetOld()
+        assertEquals(listOf("film-new"), home.list()!!.toList())
+    }
+
+    @Test
     fun theServerShowsTheFilms() {
         val studio = FilmStudio(home)
         File(home, "tools/hyperframes/node_modules/hyperframes/dist").mkdirs()
@@ -112,7 +143,19 @@ class FilmStudioTest {
             assertEquals(404, ask("/v2/films/chat-1/2.mp4").use { it.code })
             assertEquals("someone who may only read deletes nothing", 401, ask("/v2/films/chat-1", "DELETE").use { it.code })
             assertEquals(400, ask("/v2/jobs", "POST", "admin", """{"film":{},"prompt":"Bir film yap"}""").use { it.code })
+            assertTrue("the app offers footage only when the server says so", list.getBoolean("footage"))
+            assertEquals("someone who may only read adds nothing", 401, ask("/v2/films/chat-1/clips", "POST", body = MP4).use { it.code })
+            ask("/v2/films/chat-1/clips", "POST", "admin", MP4).close()
+            val clips = ask("/v2/films/chat-1/clips", "POST", "admin", MP4).use { JSONObject(it.body!!.string()).getJSONArray("clips") }
+            assertEquals(listOf("clip-1.mp4", "clip-2.mp4"), clips.map { (it as JSONObject).getString("name") })
+            ask("/v2/films/chat-1/clips", "POST", "admin", "just some words").use {
+                assertEquals(400, it.code)
+                assertTrue(JSONObject(it.body!!.string()).getString("error").startsWith("Bu dosya bir video değil."))
+            }
+            assertEquals(200, ask("/v2/films/chat-1/clips/clip-1.mp4", "DELETE", "admin").use { it.code })
+            assertEquals(1, ask("/v2/films/chat-1/clips").use { JSONObject(it.body!!.string()).getJSONArray("clips").length() })
             assertEquals(200, ask("/v2/films/chat-1", "DELETE", "admin").use { it.code })
+            assertTrue("its clips go with it", studio.clips.of("chat-1").isEmpty())
             assertEquals(404, ask("/v2/films/chat-1/1.mp4").use { it.code })
         } finally {
             server.stop()
@@ -132,5 +175,10 @@ class FilmStudioTest {
         val text = help.inputStream.bufferedReader().readText()
         assertEquals(text, 0, help.waitFor())
         for (command in Regex("film (check|shots|render|say|voices|music|sfx|blocks|add|skill)").findAll(FilmPrompt.system("x", listOf("- maps: x"))).map { it.value }.toSet()) assertTrue(command, command in text)
+    }
+
+    private companion object {
+        /** The first bytes of an MP4 file. */
+        const val MP4 = "0000ftypisom0000"
     }
 }

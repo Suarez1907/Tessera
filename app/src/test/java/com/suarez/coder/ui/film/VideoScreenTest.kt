@@ -62,12 +62,13 @@ class VideoScreenTest {
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse =
                     when ("${request.method} ${request.path}") {
-                        "GET /v2/films" -> MockResponse().setBody(FILMS)
+                        "GET /v2/films" -> MockResponse().setBody(if (hasFootage) FILMS.replaceFirst("{", "{\"footage\":true,") else FILMS)
                         "POST /v2/jobs" -> {
                             jobs += JSONObject(request.body.readUtf8())
                             MockResponse().setBody("""{"jobId":"job-1","status":"queued"}""")
                         }
                         "GET /v2/jobs/job-1/events" -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+                        "GET /v2/films/film-flow/clips" -> MockResponse().setBody("""{"ok":true,"clips":[{"name":"clip-1.mp4"},{"name":"clip-2.mp4"}]}""")
                         else -> MockResponse().setResponseCode(404)
                     }
             }
@@ -85,6 +86,9 @@ class VideoScreenTest {
             listOf(ModelRef(Provider.AZURE_AI, "MAI-Thinking-1"), ModelRef(Provider.AWS_BEDROCK, "global.amazon.ergo-1.0"))
         })
 
+    private var canFilm = true
+    private var hasFootage = true
+
     private fun open(vararg chats: FilmChat): FilmController {
         val store = FilmChats(folder.root.resolve("films.json")).apply { save(chats.toList()) }
         val client = PersistentVpsRunnerClient(server.url("/").toString(), "token")
@@ -95,6 +99,7 @@ class VideoScreenTest {
                 request = { conversation, wish -> PersistentVpsRunnerClient.CreateJobRequest(repo = "", baseBranch = "", prompt = conversation.message, conversation = conversation, film = wish) },
                 models = models,
                 store = store,
+                canFilm = { canFilm },
                 cache = folder.root.resolve("cache"),
             )
         compose.setContent { CoderTheme("light") { VideoScreen(films) } }
@@ -122,7 +127,7 @@ class VideoScreenTest {
         compose.onNodeWithText("Reels / Shorts").performScrollTo().performClick()
         compose.onNodeWithTag("film_input").assertTextContains("dikey bir video", substring = true)
         assertTrue("the idea brings its options along", shows("Dikey") && shows("15 sn") && shows("Anlatımlı"))
-        compose.onNodeWithTag("film_choice_Süre").performClick()
+        compose.onNodeWithTag("film_choice_Süre").performScrollTo().performClick()
         compose.onNodeWithText("30 sn").performClick()
         compose.onNodeWithContentDescription("Videoyu yap").performClick()
         until { jobs.isNotEmpty() }
@@ -176,6 +181,54 @@ class VideoScreenTest {
         until { jobs.isNotEmpty() }
         assertEquals("Suyu anlat", jobs.single().getJSONObject("conversation").getString("message"))
         assertFalse("the trouble is gone", shows("kabul etmedi"))
+    }
+
+    @Test
+    fun whatARealLookingFilmCostsIsSaidBeforeItIsChosen() {
+        open()
+        compose.onNodeWithTag("film_input").performTextInput("1 dakikalık belgesel")
+        compose.onNodeWithTag("film_choice_Görüntü").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(shows("720p · 60 sn ≈ 4,17 $") && shows("360p · 60 sn ≈ 1,39 $") && shows("1080p · 60 sn ≈ 6,26 $"))
+        assertTrue(shows("Gemini API anahtarından ödenir"))
+        compose.onNodeWithText("Gerçekçi çekim").performClick()
+        compose.onNodeWithContentDescription("Videoyu yap").performClick()
+        until { jobs.isNotEmpty() }
+        val film = jobs.single().getJSONObject("film")
+        assertEquals(60, film.getInt("seconds"))
+        assertEquals("720p", film.getJSONObject("footage").getString("resolution"))
+    }
+
+    @Test
+    fun withoutAGeminiKeyOnlyWhatIsPossibleCanBeChosen() {
+        canFilm = false
+        open()
+        compose.onNodeWithTag("film_choice_Görüntü").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("film_choice_Görüntü_REAL").assertIsNotEnabled()
+        assertTrue(shows("Gemini anahtarı ekle"))
+        compose.onNodeWithTag("film_choice_Görüntü_FLOW").performClick()
+        assertTrue(shows("Google Flow ile"))
+    }
+
+    @Test
+    fun anOlderRunnerOffersNoFootage() {
+        hasFootage = false
+        open()
+        assertTrue(shows("Biçim"))
+        assertFalse(shows("Görüntü"))
+    }
+
+    @Test
+    fun clipsFromFlowAreJoinedWithOneTap() {
+        val films = open(FilmChat("film-flow", FilmWish(look = FilmWish.Look.FLOW), listOf(FilmChat.Line(true, "Bir tekne"), FilmChat.Line(false, "1. çekim"))))
+        films.open = "film-flow"
+        until { films.clipsOf("film-flow").size == 2 }
+        assertTrue(shows("1. klip") && shows("2. klip") && shows("Klip ekle"))
+        compose.onNodeWithTag("film_join").performScrollTo().performClick()
+        until { jobs.isNotEmpty() }
+        assertEquals("Klipler hazır, bu sırayla birleştir ve filmi tamamla.", jobs.single().getJSONObject("conversation").getString("message"))
+        assertEquals("user", jobs.single().getJSONObject("film").getJSONObject("footage").getString("by"))
     }
 
     @Test

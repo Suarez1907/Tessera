@@ -107,7 +107,7 @@ private fun FilmHome(
         item(span = StaggeredGridItemSpan.FullLine) {
             Column(Modifier.padding(top = 12.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Video", style = TesseraTypographyTokens.ScreenTitle, color = MaterialTheme.colorScheme.onSurface)
-                Text("Anlat, Tessera koddan yapsın: animasyon, tanıtım, konu anlatımı, veri videosu.", style = MaterialTheme.typography.bodyMedium, color = coder.muted)
+                Text("Anlat, Tessera yapsın: animasyon, gerçekçi sahne, tanıtım, konu anlatımı, veri videosu.", style = MaterialTheme.typography.bodyMedium, color = coder.muted)
             }
         }
         films.problem?.let { item(span = StaggeredGridItemSpan.FullLine) { Trouble(it) } }
@@ -128,7 +128,9 @@ private fun FilmHome(
                     minLines = 3,
                 ) {
                     FilmModelChoice(films.models)
-                    FilmChoices(wish) { wish = it }
+                    FilmChoices(wish, onWish = { wish = it }) {
+                        if (films.there?.hasFootage == true) FilmLookChoice(wish.copy(seconds = maxOf(wish.seconds, FilmWish.secondsIn(text))), films.canFilm()) { wish = wish.copy(look = it) }
+                    }
                 }
             }
         }

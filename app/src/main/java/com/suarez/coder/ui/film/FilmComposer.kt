@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,6 +65,7 @@ import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /** Where a film, or a change to one, is asked for in words. [choices] stand beside the button that sends it. */
 @Composable
@@ -153,10 +156,32 @@ private fun Attached(
 internal fun FilmChoices(
     wish: FilmWish,
     onWish: (FilmWish) -> Unit,
+    look: @Composable () -> Unit = {},
 ) {
+    look()
     Choice(Icons.Outlined.AspectRatio, "Biçim", SHAPES, wish.shape) { onWish(wish.copy(shape = it)) }
     Choice(Icons.Outlined.Schedule, "Süre", LENGTHS, wish.seconds) { onWish(wish.copy(seconds = it)) }
     Choice(Icons.Outlined.GraphicEq, "Ses", SOUNDS, wish.sound) { onWish(wish.copy(sound = it)) }
+}
+
+/** What the picture is made of, and what that costs for the length that was chosen. */
+@Composable
+internal fun FilmLookChoice(
+    wish: FilmWish,
+    /** False while the user has no Gemini key. */
+    canFilm: Boolean,
+    onLook: (FilmWish.Look) -> Unit,
+) {
+    val all = FilmWish.Look.entries.map { Triple(it, LOOKS.getValue(it).first, if (it.isPaid) "${LOOKS.getValue(it).second} · ${priceOf(it, wish.seconds)}" else LOOKS.getValue(it).second) }
+    Choice(Icons.Outlined.Videocam, "Görüntü", all, wish.look, isOffered = { canFilm || !it.isPaid }, note = if (canFilm) PAID_BY else NO_KEY, onChoose = onLook)
+}
+
+internal fun priceOf(
+    look: FilmWish.Look,
+    seconds: Int,
+): String {
+    val length = if (seconds > 0) seconds else PRICED_SECONDS
+    return "$length sn ≈ " + String.format(Locale.forLanguageTag("tr"), "%.2f $", look.usdFor(length))
 }
 
 /** What is [chosen] out of [all]. The first one leaves it to Tessera, and then only the [name] stands there. */
@@ -166,6 +191,9 @@ private fun <T> Choice(
     name: String,
     all: List<Triple<T, String, String>>,
     chosen: T,
+    isOffered: (T) -> Boolean = { true },
+    /** Stands below everything that can be chosen. */
+    note: String = "",
     onChoose: (T) -> Unit,
 ) {
     var isOpen by remember { mutableStateOf(false) }
@@ -185,10 +213,17 @@ private fun <T> Choice(
         }
         DropdownMenu(expanded = isOpen, onDismissRequest = { isOpen = false }) {
             all.forEach { (value, label, about) ->
+                val isThere = isOffered(value)
                 DropdownMenuItem(
+                    enabled = isThere,
+                    modifier = Modifier.testTag("film_choice_${name}_$value"),
                     text = {
                         Column {
-                            Text(label, style = MaterialTheme.typography.bodyLarge, color = if (value == chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (!isThere) coder.muted else if (value == chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
                             if (about.isNotEmpty()) Text(about, style = MaterialTheme.typography.bodySmall, color = coder.muted)
                         }
                     },
@@ -198,6 +233,7 @@ private fun <T> Choice(
                     },
                 )
             }
+            if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall, color = coder.muted, modifier = Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 8.dp))
         }
     }
 }
@@ -205,6 +241,19 @@ private fun <T> Choice(
 private const val MAX_LINES = 8
 private const val THUMB_SAMPLE = 6
 private const val LEFT_OPEN = "Tessera seçsin"
+
+/** The length whose price is shown while the user leaves the length open. */
+private const val PRICED_SECONDS = 30
+private const val PAID_BY = "Gerçekçi çekim, Gemini API anahtarından ödenir. Yeniden çekilen sahnelerle en çok dörtte biri kadar artabilir. Flow kredisi API'de geçmez; onun için son seçeneği kullan."
+private const val NO_KEY = "Gerçekçi çekim için Ayarlar'dan ödemesi açık bir Gemini anahtarı ekle. Flow kredisi API'de geçmez; onun için son seçeneği kullan."
+private val LOOKS =
+    mapOf(
+        FilmWish.Look.DRAWN to ("Çizim ve animasyon" to "Tessera koddan yapar"),
+        FilmWish.Look.REAL to ("Gerçekçi çekim" to "720p"),
+        FilmWish.Look.REAL_DRAFT to ("Gerçekçi, taslak" to "360p"),
+        FilmWish.Look.REAL_BEST to ("Gerçekçi, en net" to "1080p"),
+        FilmWish.Look.FLOW to ("Google Flow ile" to "Flow kredinle sen çekersin, Tessera planlar ve birleştirir"),
+    )
 
 private val SHAPES =
     listOf(

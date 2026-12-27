@@ -9,6 +9,8 @@ import com.suarez.coder.vps.WriteFileShrinkGuard
 import com.suarez.coder.vps.abilities.ServiceTools
 import com.suarez.coder.vps.colab.ColabMachine
 import com.suarez.coder.vps.colab.ColabTool
+import com.suarez.coder.vps.film.FilmCamera
+import com.suarez.coder.vps.film.VideoModel
 import com.suarez.coder.vps.llm.Picture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -41,6 +43,8 @@ internal class CoreToolbox(
     private val services: ServiceTools? = null,
     /** Null when the user has not signed in to Google Colab. */
     private val colab: ColabTool? = null,
+    /** Null when the job makes no film with real-looking footage. */
+    private val camera: FilmCamera? = null,
 ) {
     data class ToolResult(
         val text: String,
@@ -56,7 +60,7 @@ internal class CoreToolbox(
     private val sites = SiteLooks(pages?.takeIf { web != null && !readOnly }?.let { it::dataOf })
     private val source = SourceSearch(VpsLocalTools.RIPGREP_AVAILABLE) { args -> tools.runCommand(args).let { TreeState.Result(it.exitCode, it.output) } }
 
-    val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null, colab != null && !readOnly)
+    val definitions: JSONArray = definitions(readOnly, web != null, pages != null && !readOnly, services != null, colab != null && !readOnly, camera != null)
     val names: Set<String> = (0 until definitions.length()).mapTo(LinkedHashSet()) { definitions.getJSONObject(it).getJSONObject("function").getString("name") }
 
     /** The text of a `write_file` call that named no path. Writing a long file again would cost the model a whole reply. */
@@ -100,6 +104,7 @@ internal class CoreToolbox(
                 WebTools.FETCH -> call.args.optString("url").trim()
                 ServiceTools.NAME -> call.args.optString("tool").trim()
                 ColabTool.NAME -> listOf(call.args.optString("machine").trim(), call.args.optString("command").trim()).filter { it.isNotEmpty() }.joinToString(" · ")
+                FilmCamera.NAME -> listOf(call.args.optString("name").trim(), "${call.args.optJSONArray("shots")?.length() ?: 0} çekim").filter { it.isNotEmpty() }.joinToString(" · ")
                 VIEW_PAGE -> call.args.optString("target").trim() + (intArg(call.args, "width")?.let { " · $it px" } ?: "")
                 else -> path.ifEmpty { editsOf(call.args).map { it.optString("path").trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ") }
             }
@@ -127,9 +132,13 @@ internal class CoreToolbox(
                 VIEW_PAGE -> viewPage(call.args).also { if (sites.opened(call.args.optString("target"))) session.work.siteLooks++ }
                 ServiceTools.NAME -> services?.use(call.args) ?: ToolResult("ERROR: no service is connected.")
                 ColabTool.NAME -> ToolResult(runOnColab(call.args, session))
+                FilmCamera.NAME -> ToolResult(camera?.use(call.args)?.also { sync(session) } ?: "ERROR: this film is drawn, not filmed.")
                 else -> ToolResult("ERROR: there is no tool '${call.name}'. Tools: ${toolNames()}.")
             }
         } catch (e: InterruptedException) {
+            throw e
+        } catch (e: VideoModel.NoAccess) {
+            // Nothing that the worker could do differently would help.
             throw e
         } catch (e: Exception) {
             ToolResult("ERROR (${call.name}): ${e.message ?: e.javaClass.simpleName}", failedEditPath = if (isEdit) call.args.optString("path") else null)
@@ -592,6 +601,7 @@ internal class CoreToolbox(
             pages: Boolean = false,
             services: Boolean = false,
             colab: Boolean = false,
+            camera: Boolean = false,
         ): JSONArray {
             val out = JSONArray()
             out.put(
@@ -720,6 +730,24 @@ internal class CoreToolbox(
                         "fetch" to paths("Files, folders or globs to bring into the worktree when the command has ended"),
                         "minutes" to number("How long to wait for the end, default ${ColabTool.DEFAULT_MINUTES.toInt()}, max ${ColabTool.MAX_MINUTES.toInt()}. The command goes on after that"),
                         "stop" to JSONObject().put("type", "boolean").put("description", "Ends the command that still runs"),
+                    ),
+                )
+            }
+            if (camera) {
+                val shot =
+                    arrayOf(
+                        "prompt" to text("What is seen, what happens, how the camera moves, light and sounds, in English"),
+                        "seconds" to number("Length, ${VideoModel.MIN_SECONDS} to ${VideoModel.MAX_SECONDS}; 8 to 10 is best"),
+                        "start" to text("\"continue\" (default) begins with the last frame of the shot before, \"cut\" begins anew, a picture of the film such as assets/user-1.jpg begins with that picture"),
+                    )
+                out.put(
+                    tool(
+                        FilmCamera.NAME,
+                        FilmCamera.DESCRIPTION,
+                        listOf("name", "shots"),
+                        "name" to text("Name of the file, e.g. scene"),
+                        "look" to text("What stays the same in every shot: person, clothes, place, light, lens. It is added to each prompt"),
+                        "shots" to JSONObject().put("type", "array").put("items", schema(listOf("prompt", "seconds"), *shot)),
                     ),
                 )
             }

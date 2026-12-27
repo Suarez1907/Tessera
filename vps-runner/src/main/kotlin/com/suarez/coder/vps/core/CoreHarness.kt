@@ -4,6 +4,7 @@ import com.suarez.coder.vps.VpsJobSpec
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.abilities.Abilities
 import com.suarez.coder.vps.colab.ColabTool
+import com.suarez.coder.vps.film.FilmCamera
 import com.suarez.coder.vps.film.FilmLayer
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.MinimalCodingLoop
@@ -17,7 +18,7 @@ internal class CoreHarness(
     private val tools: VpsLocalTools,
     private val setup: Setup,
     private val host: CoreHost,
-    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages, services = setup.abilities?.services, colab = setup.colab),
+    val toolbox: CoreToolbox = CoreToolbox(worktreeRoot, tools, setup.readOnly, setup.base, reveal = setup.reveal, web = setup.web, pages = setup.pages, services = setup.abilities?.services, colab = setup.colab, camera = setup.camera),
 ) {
     data class Setup(
         val task: String,
@@ -54,6 +55,8 @@ internal class CoreHarness(
         val wishes: String = "",
         /** The rules of the film studio, for a chat that makes a film. They stand in the place of those for code. */
         val film: String = "",
+        /** Null when the film is drawn. */
+        val camera: FilmCamera? = null,
     )
 
     private val affected = AffectedTests(worktreeRoot, if (tools.gradleExecutable == null) null else "gradle", setup.base) { tools.runCommandInFull(it).output }

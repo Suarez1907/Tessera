@@ -27,6 +27,7 @@ import com.suarez.coder.vps.chat.VpsJobLifecycle
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.core.PictureFile
 import com.suarez.coder.vps.evolution.JobLessonLog
+import com.suarez.coder.vps.film.FilmClips
 import com.suarez.coder.vps.film.FilmStudio
 import com.suarez.coder.vps.llm.Picture
 import com.suarez.coder.vps.llm.UserMessage
@@ -1132,12 +1133,40 @@ class VpsHttpServer(
         when {
             studio == null -> sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bu sunucuda film stüdyosu yok"))
             parts.isEmpty() && method == "GET" -> sendJson(exchange, 200, studio.toJson().put("ok", true))
-            parts.size == 1 && method == "DELETE" -> studio.films.delete(parts[0]).let { sendJson(exchange, if (it) 200 else 404, JSONObject().put("ok", it)) }
+            parts.size == 2 && parts[1] == "clips" -> routeClips(exchange, studio.clips, parts[0])
+            parts.size == 3 && parts[1] == "clips" && method == "DELETE" -> studio.clips.remove(parts[0], parts[2]).let { sendJson(exchange, if (it) 200 else 404, JSONObject().put("ok", it)) }
+            parts.size == 1 && method == "DELETE" -> {
+                val isGone = studio.films.delete(parts[0])
+                // Clips may be there before the first version of their film.
+                val clips = studio.clips
+                runCatching { clips.delete(parts[0]) }
+                sendJson(exchange, if (isGone) 200 else 404, JSONObject().put("ok", isGone))
+            }
             parts.size == 2 && method == "GET" -> {
                 val file = studio.films.file(parts[0], parts[1])
                 if (file == null) sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Film bulunamadı")) else sendFile(exchange, file, if (file.extension == "mp4") "video/mp4" else "image/jpeg")
             }
             else -> sendJson(exchange, 405, JSONObject().put("ok", false).put("error", "Yöntem desteklenmiyor"))
+        }
+    }
+
+    /** The clips that the user made elsewhere: GET lists them, POST adds the one in the body. */
+    private fun routeClips(
+        exchange: HttpExchange,
+        clips: FilmClips,
+        film: String,
+    ) {
+        try {
+            when (exchange.requestMethod) {
+                "GET" -> Unit
+                "POST" -> exchange.requestBody.use { clips.add(film, it) }
+                else -> return sendJson(exchange, 405, JSONObject().put("ok", false).put("error", "Yöntem desteklenmiyor"))
+            }
+            sendJson(exchange, 200, JSONObject().put("ok", true).put("clips", JSONArray(clips.of(film).map { JSONObject().put("name", it.name).put("bytes", it.length()) })))
+        } catch (e: IllegalArgumentException) {
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Film bulunamadı"))
+        } catch (e: IOException) {
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", e.message ?: "Klip alınamadı"))
         }
     }
 
@@ -2414,7 +2443,7 @@ class VpsHttpServer(
             }
             if (method == "POST") {
                 if (path in JOB_POST_PATHS) return TokenScope.JOBS
-                if (CONTROL_PATH.matches(path) || MESSAGES_PATH.matches(path) || RESUME_PATH.matches(path)) return TokenScope.JOBS
+                if (CONTROL_PATH.matches(path) || MESSAGES_PATH.matches(path) || RESUME_PATH.matches(path) || CLIPS_PATH.matches(path)) return TokenScope.JOBS
             }
             return TokenScope.ADMIN
         }
@@ -2439,6 +2468,7 @@ class VpsHttpServer(
         private const val LIVE_HEADER = "X-Tessera-Live"
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
         private val PICTURE_PATH = Regex("^/v2/jobs/([^/]+)/pictures/(\\d{1,3})$")
+        private val CLIPS_PATH = Regex("^/v2/films/([^/]+)/clips$")
         private val FILM_PATH = Regex("^/v2/films/([^/]+)/([^/]+)$")
         private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
         private val RESUME_PATH = Regex("^/v2/jobs/([^/]+)/resume$")

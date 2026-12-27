@@ -146,6 +146,7 @@ class ChatViewModel(
                     usable = { Provider.entries.filter { settings.keyFor(it).isNotBlank() }.flatMap { p -> modelOptionsFor(p).map { ModelRef(p, it) } } },
                     about = ::priceLabel,
                 ),
+            canFilm = { settings.keyFor(Provider.GEMINI).isNotBlank() },
             store = com.suarez.coder.data.FilmChats(File(app.filesDir, "films.json")),
             cache = File(app.cacheDir, "films"),
             onReady = { title, text -> CoderMissionNotification.notifyBriefing(app, "Video hazır: $title", text) },

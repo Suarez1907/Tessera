@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.vps.conversation.ConversationSpec
+import com.suarez.coder.vps.film.FilmCamera
 import com.suarez.coder.vps.film.FilmSpec
 import com.suarez.coder.vps.film.FilmStudio
 import com.suarez.coder.vps.routing.LlmRequestParams
@@ -357,7 +358,8 @@ data class VpsJobSpec(
                         .coerceIn(0, MAX_REBASE_RETRIES),
                 readOnly = readOnly,
                 branchPrefix = o.optString("branchPrefix").trim(),
-                maxBudgetUsd = budget,
+                // The footage has a limit of its own, which the user saw when choosing it.
+                maxBudgetUsd = if (budget > 0.0 && film != null) budget + FilmCamera.usdOf(film) else budget,
                 pushWipCheckpoint =
                     if (readOnly) {
                         false

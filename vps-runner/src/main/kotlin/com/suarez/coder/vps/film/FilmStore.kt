@@ -135,7 +135,7 @@ class FilmStore(
         Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 
-    private companion object {
+    internal companion object {
         const val ABOUT = "film.json"
 
         /** A film has some megabytes, and the machine is not large. */

@@ -674,7 +674,7 @@ internal fun ChatViewModel.filmRequest(
         repo = "",
         baseBranch = "",
         prompt = conversation.message,
-        modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings, activeSingleModelOverride(agent), worker = films.models.chosen),
+        modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings, activeSingleModelOverride(agent), worker = films.models.chosen) + listOfNotNull(footageBinding(wish)),
         maxBudgetUsd = vpsJobBudgetUsd(settings.budgetUsd),
         freeTierMode = settings.freeTierModeEnabled,
         freeTierPool = PersistentVpsRunnerClient.freeTierPoolPayloads(settings),
@@ -684,6 +684,15 @@ internal fun ChatViewModel.filmRequest(
         conversation = conversation,
         film = wish,
     )
+
+/** The video model films with the user's Gemini key, whatever model directs. Null for a film that needs none. */
+private fun ChatViewModel.footageBinding(wish: com.suarez.coder.execution.FilmWish): PersistentVpsRunnerClient.ModelBindingPayload? {
+    val key = settings.keyFor(Provider.GEMINI)
+    if (!wish.look.isPaid || key.isBlank()) return null
+    return PersistentVpsRunnerClient.ModelBindingPayload(role = "footage", provider = "gemini", model = VIDEO_MODEL, baseUrl = settings.baseUrlFor(Provider.GEMINI), apiKey = key, locked = true)
+}
+
+private const val VIDEO_MODEL = "gemini-omni-1.2-flash"
 
 internal fun ChatViewModel.buildPersistentRunnerClient(baseUrl: String): PersistentVpsRunnerClient {
     val factory = ChatViewModel.testPersistentRunnerFactoryOverride ?: persistentRunnerClientFactory

@@ -17,6 +17,7 @@ class FilmStudio(
 ) {
     val tools = File(home, "tools")
     val films = FilmStore(File(home, "films"))
+    val clips = FilmClips(File(home, "footage"))
 
     /** The files of a new film, such as the animation library. */
     val start = File(home, "start")
@@ -51,6 +52,8 @@ class FilmStudio(
     fun toJson(): JSONObject =
         JSONObject()
             .put("ready", isReady)
+            // An app that knows it offers real-looking films and takes the user's own clips.
+            .put("footage", true)
             .put("films", JSONArray(films.films().map { it.toJson() }))
             .put("tools", JSONArray(Toolbox(tools).tools().filter { it.about.isNotEmpty() }.map { JSONObject().put("name", it.name).put("about", it.about) }))
             // The model reads the description of a skill, the user what ABOUT says in their language.
