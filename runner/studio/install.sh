@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Fills the film studio of a runner: everything that `film` (vps-runner/src/main/resources/studio) calls.
-#   install.sh [HOME_OF_THE_STUDIO] [part ...]     parts: engine start voice music manim; without any, all of them
+#   install.sh [HOME_OF_THE_STUDIO] [part ...]     parts: engine start voice music manim tex doodle skills; without any, all of them
 # It needs ffmpeg, git, curl, uv and a headless Chromium of Playwright. Every version is fixed, and a part that is there is done again only when it is named.
 set -euo pipefail
 
 STUDIO=${1:-/opt/workspaces/tool-endpoints/studio}
 shift || true
 PARTS=("$@")
-[ ${#PARTS[@]} -gt 0 ] || PARTS=(engine start voice music manim)
+[ ${#PARTS[@]} -gt 0 ] || PARTS=(engine start voice music manim tex doodle skills)
 TOOLS=$STUDIO/tools
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -17,7 +17,9 @@ HYPERFRAMES_COMMIT=392cfa1f6d150d3f35f7a774ed763e73b2c5b2dc
 GSAP=3.15.1
 THREE=0.188.0
 TORCH=2.16.0
+TINYTEX=2026.12.04
 HUASHU_COMMIT=eae3d7ff7195b03eba2c386e9c5f163696abc28e
+ANIDOODLE_COMMIT=4c782c89199ed27ab6394b9b1a744eb61e9fc159
 MUSIC=https://github.com/alchaincyf/huashu-motion/releases/download/music-v1
 
 WORK=$(mktemp -d)
@@ -110,13 +112,50 @@ for t in json.load(open('$TOOLS/music/catalog.json'))['tracks']: print(t['sha256
 # Mathematics that moves. Its scenes become clips of the film.
 manim() {
   uv venv -q --clear --python 3.12 "$TOOLS/manim"
-  VIRTUAL_ENV=$TOOLS/manim uv pip install -q manim==0.22.1
+  VIRTUAL_ENV=$TOOLS/manim uv pip install -q manim==0.22.1 scipy==1.17.1
   about manim "Matematik ve diyagram animasyonları (Manim)"
+}
+
+# Formulas for Manim: a small TeX Live with the packages that its scenes use.
+tex() {
+  curl -fsSL "https://github.com/rstudio/tinytex-releases/releases/download/v$TINYTEX/TinyTeX-1-linux-x86_64-v$TINYTEX.tar.xz" -o "$WORK/tex.tar.xz"
+  rm -rf "$TOOLS/tex" "$WORK/tex" && mkdir "$WORK/tex"
+  tar -xJf "$WORK/tex.tar.xz" -C "$WORK/tex"
+  mv "$(dirname "$(find "$WORK/tex" -maxdepth 3 -type d -name texmf-dist)")" "$TOOLS/tex"
+  "$TOOLS"/tex/bin/*/tlmgr install amsmath babel-english babel-turkish cm-super ctex doublestroke dvisvgm everysel fundus-calligra jknapltx \
+    mathastext microtype physics preview ragged2e relsize rsfs setspace standalone tipa wasy wasysym xcolor xkeyval > "$WORK/tlmgr.log" || (tail -5 "$WORK/tlmgr.log" && return 1)
+}
+
+# The drawing engine of anidoodle. Every film gets a copy of its sources; the libraries stay here.
+doodle() {
+  checkout alexgreensh/anidoodle "$ANIDOODLE_COMMIT" "$WORK/anidoodle" '/skills/anidoodle/engine/' '/LICENSE'
+  rm -rf "$TOOLS/doodle"
+  mv "$WORK/anidoodle/skills/anidoodle/engine" "$TOOLS/doodle"
+  cp "$WORK/anidoodle/LICENSE" "$TOOLS/doodle/"
+  (cd "$TOOLS/doodle" && PATH=$TOOLS/hyperframes/node/bin:$PATH HOME=$TOOLS/hyperframes/home npm install --omit=optional --no-audit --no-fund --loglevel=error)
+  about doodle "Elle çizilmiş gibi canlanan 32 çizim tarzı (anidoodle)"
+}
+
+# Instructions for special kinds of films, each with what is different in this studio.
+skills() {
+  local from=$WORK/skills
+  mkdir -p "$from"
+  checkout heygen-com/hyperframes "$HYPERFRAMES_COMMIT" "$from/hyperframes" '/skills/hyperframes/references/' '/LICENSE'
+  checkout alchaincyf/huashu-motion "$HUASHU_COMMIT" "$from/huashu" '/skills/huashu-motion/references/' '/LICENSE'
+  checkout alexgreensh/anidoodle "$ANIDOODLE_COMMIT" "$from/anidoodle" '/skills/anidoodle/SKILL.md' '/skills/anidoodle/references/' '/skills/anidoodle/styles/' '/LICENSE'
+  checkout xikhar/papercraft d47993ebd53cb26e9ea9ad8af4a145ef8bfe033b "$from/papercraft" '/skills/papercraft/SKILL.md' '/skills/papercraft/references/' '/skills/papercraft/assets/lib/' '/LICENSE'
+  checkout bangtutorial/bang-motion 2383b228dca8497b6d046f7c215ceeb969b79c8a "$from/bang" '/references/' '/assets/*.html' '/LICENSE'
+  checkout browser-use/video-use 43cfc566833548093455c9d4a46bd69913b7e552 "$from/video-use" '/skills/manim-video/' '/LICENSE'
+  checkout NVlabs/nanolize 940679f08ea7666a84a7cdf4b09557a5a0502dd7 "$from/nanolize" '/nano-code2video/skill/' '/LICENSE'
+  checkout kajisho5/ffmpeg-skill 0fb5316d31e568f06b5c96856d1f892d503e3449 "$from/ffmpeg" '/skills/' '/LICENSE'
+  checkout lemomo-ai/lemo-opuscar 439b98af08b04400f8fd8a8dd19cd773c0c96532 "$from/lemo" '/styles/*/STYLE.md' '/styles/*/style.json' '/LICENSE'
+  checkout feitangyuan/onetake 10ca725efa17697e31fd48394df0921b18509d97 "$from/onetake" '/references/' '/lib/' '/LICENSE'
+  python3 -I "$HERE/skills.py" "$from" "$STUDIO/skills"
 }
 
 for part in "${PARTS[@]}"; do
   case $part in
-    engine | start | voice | music | manim) echo "== $part" && "$part" ;;
+    engine | start | voice | music | manim | tex | doodle | skills) echo "== $part" && "$part" ;;
     *) echo "There is no part $part." >&2 && exit 2 ;;
   esac
 done

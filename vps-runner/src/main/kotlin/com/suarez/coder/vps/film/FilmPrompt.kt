@@ -41,7 +41,7 @@ internal object FilmPrompt {
         - One paused timeline, every tween with its time in seconds as last argument, registered at the very end. Animate children, never opacity or display of a .clip itself. Animate x, y, scale, rotation and opacity, not left, top, width or height, and give what GSAP moves no CSS transform. Use fromTo for entrances. A later fromTo on the same element needs immediateRender: false.
         - No timers, no requestAnimationFrame, no Date.now(), no Math.random() (write a small seeded generator), no repeat: -1, no CSS transitions, no addresses of the internet in the page. Canvas and three.js draw in window.addEventListener("hf-seek", e => draw(e.detail.time)), and once for time 0.
         - vendor/ has gsap.min.js, SplitText, DrawSVGPlugin, MorphSVGPlugin, MotionPathPlugin, CustomEase, TextPlugin (all .min.js, call gsap.registerPlugin) and three.module.js. Pictures and sounds of the film belong in assets/.
-        - Fonts that are there by name: Outfit, Poppins, Montserrat, Nunito, Oswald, League Gothic, Archivo Black, Playfair Display, EB Garamond, Lato, Roboto, Inter, Space Mono, IBM Plex Mono. Pick two at most that fit the subject. No emoji: draw icons as SVG.
+        - Fonts that are there by name: Outfit, Poppins, Montserrat, Nunito, Oswald, League Gothic, Archivo Black, Playfair Display, EB Garamond, Lato, Roboto, Inter, Space Mono, IBM Plex Mono. film font "Caveat" 700 brings any other one of Google Fonts. Pick two at most that fit the subject. No emoji: draw icons as SVG.
 
         # The film command (run_shell)
         - film say "TEXT" -o NAME [--voice V] [--lang tr] speaks a text into assets/voice/NAME.mp3 and prints when each sentence begins; NAME.json beside it has the time of every word. film voices lists who can speak. Write numbers and abbreviations as they are spoken.
@@ -70,11 +70,15 @@ internal object FilmPrompt {
 
     private const val SKILLS = "# Skills\nInstructions for special kinds of films. When the film is of such a kind, run film skill get NAME first and read its SKILL.md:\n"
 
-    /** [skills] are the lines of [FilmStudio.skillLines]. */
+    /** [skills] are the lines of [FilmStudio.skillLines], [named] the skills that the user has to ask for. */
     fun system(
         model: String,
         skills: List<String>,
-    ): String = RULES.replace(MODEL, model.ifBlank { "not known to you" }) + if (skills.isEmpty()) "" else "\n\n$SKILLS${skills.joinToString("\n")}"
+        named: List<String> = emptyList(),
+    ): String =
+        RULES.replace(MODEL, model.ifBlank { "not known to you" }) +
+            (if (skills.isEmpty()) "" else "\n\n$SKILLS${skills.joinToString("\n")}") +
+            (if (named.isEmpty()) "" else "\nOnly when the user asks for them by name: ${named.joinToString(", ")}.")
 
     /** What stands beside the first frames that the model gets to see of its work. */
     fun review(

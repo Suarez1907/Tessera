@@ -9,6 +9,9 @@
   film music [WORDS]              the tracks; film music use ID [--seconds N] [--start S]  cuts one to length, with its beats
   film sfx [use NAME ...]         the sound effects
   film manim FILE.py SCENE ...    scenes of a Manim file (mathematics, diagrams) as clips for the film
+  film doodle scaffold|still|render NAME ...    clips drawn by the engine of anidoodle (its skill tells how)
+  film python FILE.py ...         a script with numpy, scipy, Pillow and cairo, for pictures that are computed
+  film font "NAME" [WEIGHT ...]   brings a font of Google Fonts into the film
   film blocks WORDS               ready-made parts: transitions, charts, maps, captions, devices; film add NAME puts one in
   film skill [WORDS]              instructions for special kinds of films; film skill get NAME puts one in this folder
 """
@@ -613,6 +616,100 @@ def manim(args):
         print(f"{target / scene}.mp4: {probe(target / f'{scene}.mp4')['seconds']:g} s")
 
 
+def python(args):
+    """Runs a script of the film with the libraries that Manim brings along."""
+    program = TOOLS / "manim/bin/python"
+    if not program.is_file():
+        fail("Python for films is not installed on this machine.", 3)
+    if not args:
+        fail("film python FILE.py ... runs a script with numpy, scipy, Pillow and cairo")
+    sys.stdout.flush()
+    sys.exit(subprocess.run([str(program), *args]).returncode)
+
+
+DOODLES = ("scaffold", "still", "render", "gate")
+
+
+def doodle(args):
+    """The drawing engine of anidoodle works in doodle/, beside the film that shows its clips."""
+    engine_home = TOOLS / "doodle"
+    if not (engine_home / "node_modules").is_dir():
+        fail("The drawing engine is not installed on this machine.", 3)
+    if len(args) < 2 or args[0] not in DOODLES:
+        fail("film doodle scaffold NAME --format 16x9 --duration 12, then film doodle still NAME --frame 40 --out out/look.png, then film doodle render NAME")
+    task, name, more = args[0], args[1], args[2:]
+    home = Path("doodle")
+    env = engine_environment()
+    chrome = browser()
+    if "chromium_headless_shell-" in chrome:
+        env["PLAYWRIGHT_BROWSERS_PATH"] = chrome.split("/chromium_headless_shell-")[0]
+    if task == "scaffold":
+        made = run(["node", engine_home / "tools/scaffold.mjs", home, "--film", name, *more], env=env)
+    elif not home.is_dir():
+        fail(f"film doodle scaffold {name} comes first.")
+    else:
+        made = None
+    if home.is_dir():
+        libraries = home / "node_modules"
+        if not libraries.exists():
+            libraries.unlink(missing_ok=True)
+            libraries.symlink_to(engine_home / "node_modules")
+        if ".gitignore" not in [p.name for p in home.iterdir()]:
+            (home / ".gitignore").write_text("node_modules\nout\n")
+    if made is None:
+        if task == "render" and "--out" not in more:
+            Path("assets/doodle").mkdir(parents=True, exist_ok=True)
+            more = [*more, "--out", str(Path(f"assets/doodle/{name}.mp4").resolve())]
+        made = run(["node", f"tools/{task}.mjs", name, *more], env=env, cwd=home)
+    print(last_lines(made.stdout + "\n" + made.stderr, 14))
+    if made.returncode == 0 and task == "scaffold":
+        print(f"The scene is in {home}/src/films/. " + ", ".join(sorted(str(p) for p in home.glob(f"src/films/**/*{name}*"))[:4]))
+    sys.exit(made.returncode)
+
+
+FONTS = "https://api.fontsource.org/v1/fonts/"
+FONT_FILES = "https://cdn.jsdelivr.net/fontsource/fonts/"
+
+
+def font(args):
+    """A font of Google Fonts as files of the film, with the letters of all languages that use the Latin alphabet."""
+    import urllib.error
+    import urllib.request
+
+    def fetched(address):
+        with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "film-studio"}), timeout=30) as answer:
+            return answer.read()
+
+    weights = [a for a in args if a.isdigit()]
+    family = " ".join(a for a in args if not a.isdigit()).strip()
+    key = re.sub(r"[^a-z0-9]+", "-", family.lower()).strip("-")
+    if not key:
+        fail('film font "NAME" [WEIGHT ...], for example film font "Caveat" 700')
+    try:
+        about = json.loads(fetched(FONTS + key))
+    except (OSError, ValueError) as error:
+        gone = isinstance(error, urllib.error.HTTPError) and error.code == 404
+        fail(f"Google Fonts has no font named {family}." if gone else f"The font could not be fetched: {error}")
+    there = [str(w) for w in about["weights"]]
+    chosen = [w for w in weights if w in there] or [w for w in ("400", "700") if w in there] or there[:1]
+    subsets = [x for x in ("latin", "latin-ext", "cyrillic", "greek", "arabic") if x in about["subsets"]] or [about["defSubset"]]
+    home = Path("assets/fonts")
+    home.mkdir(parents=True, exist_ok=True)
+    rules = []
+    for weight in chosen:
+        for subset in subsets:
+            name = f"{key}-{subset}-{weight}.woff2"
+            try:
+                (home / name).write_bytes(fetched(f"{FONT_FILES}{key}@latest/{subset}-{weight}-normal.woff2"))
+            except OSError as error:
+                fail(f"The font could not be fetched: {error}")
+            reach = about.get("unicodeRange", {}).get(subset)
+            rules.append(f'@font-face {{ font-family: "{about["family"]}"; font-weight: {weight}; src: url("{name}") format("woff2");' + (f" unicode-range: {reach};" if reach else "") + " }")
+    sheet = home / f"{key}.css"
+    sheet.write_text("\n".join(rules) + "\n")
+    print(f'<link rel="stylesheet" href="{sheet}"> in the head of the film, then font-family: "{about["family"]}", weight {" or ".join(chosen)} (there are {", ".join(there)}). Licence {about.get("license", "unknown")}.')
+
+
 def skill_homes():
     shelf = TOOLS.parent / "skills"
     found = []
@@ -630,7 +727,7 @@ def skill(args):
         if entry is None:
             fail("There is no such skill. film skill lists them.")
         target = Path(".tessera/tmp/skills") / entry[0]
-        shutil.copytree(entry[3], target, dirs_exist_ok=True)
+        shutil.copytree(entry[3], target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("ABOUT"))
         print(f"{target}/SKILL.md: read it with read_file. What belongs to it stands beside it.")
         return
     found = (ranked(words_of(args), entries) if args else entries) or entries
@@ -639,7 +736,7 @@ def skill(args):
     print("film skill get NAME puts one into this folder.")
 
 
-COMMANDS = {"check": check, "shots": shots, "render": render, "say": say, "voices": voices, "music": music, "sfx": sfx, "blocks": blocks, "add": add, "manim": manim, "skill": skill}
+COMMANDS = {"check": check, "shots": shots, "render": render, "say": say, "voices": voices, "music": music, "sfx": sfx, "blocks": blocks, "add": add, "manim": manim, "doodle": doodle, "python": python, "font": font, "skill": skill}
 
 
 def main():

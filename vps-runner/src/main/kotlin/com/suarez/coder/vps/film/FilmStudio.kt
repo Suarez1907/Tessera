@@ -38,7 +38,12 @@ class FilmStudio(
     fun environment(path: String): Map<String, String> = mapOf("STUDIO" to tools.path, "PATH" to path + File.pathSeparator + bin.path)
 
     /** One line for each skill, for the model. */
-    fun skillLines(): List<String> = skillFolders().map { "- ${it.name}: ${SkillShelf.descriptionIn(File(it, SKILL)).take(MAX_LINE)}" }
+    fun skillLines(): List<String> = skillFolders().filterNot(::isNamedOnly).map { "- ${it.name}: ${SkillShelf.descriptionIn(File(it, SKILL)).take(MAX_LINE)}" }
+
+    /** Skills whose licence or purpose asks for a decision of the user, by name. */
+    fun namedSkills(): List<String> = skillFolders().filter(::isNamedOnly).map { it.name }
+
+    private fun isNamedOnly(folder: File): Boolean = File(folder, SKILL).useLines { lines -> lines.take(MAX_HEAD_LINES).any { it.trim() == "named-only: true" } }
 
     private fun skillFolders(): List<File> = skills.listFiles { f -> File(f, SKILL).isFile }.orEmpty().sortedBy { it.name }
 
@@ -64,6 +69,7 @@ class FilmStudio(
         const val REPO = "studio/tessera-films"
         private const val SKILL = "SKILL.md"
         private const val MAX_LINE = 220
+        private const val MAX_HEAD_LINES = 12
         private val COMMANDS = listOf("film.py", "speak.py")
     }
 }

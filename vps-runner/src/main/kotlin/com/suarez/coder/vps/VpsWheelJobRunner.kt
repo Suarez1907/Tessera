@@ -6128,7 +6128,7 @@ class VpsWheelJobRunner(
                     web = webTools,
                     pages = if (tools.hasBrowser) PageView(workdir, tools, outside = webTools != null) else null,
                     wishes = spec.instructions,
-                    film = FilmPrompt.system(worker.model, studio.skillLines()),
+                    film = FilmPrompt.system(worker.model, studio.skillLines(), studio.namedSkills()),
                 )
             return CoreHarness(workdir, tools, setup, host)
         }
