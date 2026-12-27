@@ -10,6 +10,7 @@ import com.suarez.coder.execution.abilities
 import com.suarez.coder.execution.askService
 import com.suarez.coder.execution.removeTool
 import com.suarez.coder.execution.share
+import com.suarez.coder.execution.skillLibrary
 import com.suarez.coder.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,15 @@ class AbilitiesController(
         private set
     var isBusy by mutableStateOf(false)
         private set
+
+    /** The skills that jobs can search. Null until somebody has asked to see them. */
+    var library by mutableStateOf<List<RunnerAbilities.LibrarySkill>?>(null)
+        private set
+
+    fun openLibrary() {
+        val runner = client() ?: return
+        if (library.isNullOrEmpty()) scope.launch { library = runCatchingCancellable { withContext(Dispatchers.IO) { runner.skillLibrary() } }.getOrDefault(emptyList()) }
+    }
 
     /** Sends the runner what is kept here when it [has] something else. Null is a runner that cannot take any. */
     suspend fun shareIfNew(has: String?) {

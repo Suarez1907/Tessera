@@ -7,11 +7,12 @@ set -euo pipefail
 TOOLBOX=${1:-/opt/workspaces/tool-endpoints/abilities/toolbox}
 shift || true
 PARTS=("$@")
-[ ${#PARTS[@]} -gt 0 ] || PARTS=(node markitdown scrapling crawl4ai pylab sculta rea fast-anything astryx repowise blender godot)
+[ ${#PARTS[@]} -gt 0 ] || PARTS=(node markitdown scrapling crawl4ai pylab sculta rea fast-anything astryx repowise office blender godot)
 
 NODE=24.24.0
 BLENDER=5.2.6
 GODOT=4.8-stable
+LIBREOFFICE=26.2.7
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -77,9 +78,10 @@ pylab() {
     xgboost==3.5.0 lightgbm==4.7.0 optuna==5.1.0 arch==9.0.0 hmmlearn==0.3.3 ruptures==1.1.10 \
     yfinance==1.9.0 ta==0.11.0 pandas-ta-classic==0.9.0 riskfolio-lib==8.0.2 backtesting==0.6.6 vectorbt mplfinance==0.12.10b0 six ccxt==4.5.99 edgartools==6.8.0 fredapi==0.5.2 \
     financedatabase==2.5.2 smartmoneyconcepts==0.0.27 pyfolio-reloaded==0.10.3 finnhub-python==2.4.30 alpaca-py==0.45.0 alpha-vantage==3.0.0 databento==0.94.0 massive==2.15.0 \
+    python-pptx python-docx pypdf pdfplumber reportlab pillow lxml defusedxml \
     trimesh==5.2.6 manifold3d==4.0.0 fast-simplification==0.2.0
   command_of pylab pylab <<< 'MPLBACKEND=${MPLBACKEND:-Agg} exec "$HERE/venv/bin/python" "$@"'
-  about pylab <<< 'Hazır kitaplıklı Python: pandas, polars, duckdb, scikit-learn, xgboost, lightgbm, optuna, statsmodels, arch, matplotlib, plotly; finans: yfinance, ccxt, edgartools, ta, vectorbt, backtesting, riskfolio, mplfinance; 3B: trimesh.
+  about pylab <<< 'Hazır kitaplıklı Python: pandas, polars, duckdb, scikit-learn, xgboost, lightgbm, optuna, statsmodels, arch, matplotlib, plotly; finans: yfinance, ccxt, edgartools, ta, vectorbt, backtesting, riskfolio, mplfinance; belge: python-pptx, python-docx, pypdf, pdfplumber, reportlab; 3B: trimesh.
 Örnek: pylab analiz.py'
 }
 
@@ -116,6 +118,26 @@ repowise() {
   command_of repowise repowise <<< 'HOME=$HERE/home exec "$HERE/venv/bin/repowise" "$@"'
   about repowise <<< 'Bir deponun sağlığını ölçer: riskli dosyalar, ölü kod, birlikte değişen dosyalar. Dizinini depoya yazar, sonunda .repowise klasörünü sil.
 Örnek: repowise --help'
+}
+
+# What the skills for documents call: LibreOffice without a screen, and the JavaScript that writes slides and documents.
+office() {
+  local folder=https://download.documentfoundation.org/libreoffice/stable/$LIBREOFFICE/deb/x86_64
+  local file=LibreOffice_${LIBREOFFICE}_Linux_x86-64_deb.tar.gz
+  curl -fsSL "$folder/$file" -o "$WORK/$file"
+  curl -fsSL "$folder/$file.sha256" | (cd "$WORK" && sha256sum -c --quiet)
+  mkdir -p "$WORK/office" "$TOOLBOX/office"
+  tar -xzf "$WORK/$file" -C "$WORK/office" --strip-components=2 --wildcards '*/DEBS/*.deb'
+  rm -rf "$TOOLBOX/office/program"
+  for deb in "$WORK"/office/*.deb; do
+    case $deb in *kde*|*gnome*|*desktop-integration*|*freedesktop*|*debian-menus*) ;; *) dpkg-deb -x "$deb" "$WORK/office/tree" ;; esac
+  done
+  mv "$WORK"/office/tree/opt/libreoffice* "$TOOLBOX/office/program"
+  node_tool office pptxgenjs docx react react-dom react-icons sharp
+  command_of office soffice <<< 'exec "$HERE/program/program/soffice" --headless --norestore "-env:UserInstallation=file://${TMPDIR:-/tmp}/office-$$" "$@"'
+  command_of office officejs <<< 'NODE_PATH=$HERE/node_modules exec node "$@"'
+  about office <<< 'LibreOffice ekransız (soffice): sunum, belge ve tabloyu PDF yapar, formülleri hesaplar. officejs: pptxgenjs, docx, react-icons ve sharp hazır Node; npm install gerekmez.
+Örnek: officejs sunum.js; soffice --convert-to pdf sunum.pptx; resimleri için pdftoppm -r 60 -png sunum.pdf slayt'
 }
 
 blender() {

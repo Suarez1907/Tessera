@@ -304,7 +304,7 @@ fun SettingsScreen(
                                 Page.PROVIDERS -> ProvidersPage(vm)
                                 Page.ROLE_ROUTING -> Unit
                                 Page.JOBS -> JobsPage(vm)
-                                Page.SKILLS -> SkillsPage(vm)
+                                Page.SKILLS -> SkillsPage(vm, onWriteInChat)
                                 Page.SERVICES -> ServicesPage(vm)
                                 Page.TOOLBOX -> ToolboxPage(vm, onWriteInChat)
                                 Page.COLAB -> ColabPage(vm, onWriteInChat)

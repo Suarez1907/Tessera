@@ -120,4 +120,41 @@ class SettingsAbilitiesTest {
         compose.onNodeWithText("Kendi aracım (adresini yaz)").performScrollTo().performClick()
         assertTrue(said.single().endsWith("https://"))
     }
+
+    @Test
+    fun theLibraryIsAskedForWhenItIsOpenedAndCanBeSearched() {
+        var asked = 0
+        val said = mutableListOf<String>()
+        var skills by mutableStateOf<List<RunnerAbilities.LibrarySkill>?>(null)
+        compose.setContent {
+            CoderTheme("light") {
+                Column(Modifier.verticalScroll(rememberScrollState())) { SkillLibrarySection(1115, skills, onOpen = { asked++ }, onTryInChat = { said += it }) }
+            }
+        }
+        assertTrue(shows("1115 beceri daha"))
+        assertEquals("nothing is loaded for somebody who does not look", 0, asked)
+        compose.onNodeWithText("Kitaplığa göz at").performClick()
+        compose.waitForIdle()
+        assertEquals(1, asked)
+
+        fun skill(
+            name: String,
+            about: String,
+            group: String,
+        ) = RunnerAbilities.LibrarySkill(name, about, group, "a/b")
+        skills = listOf(skill("invoices", "Reads tables out of a PDF", "İş")) + List(20) { skill("topic-$it", "Something else", "Bilim") } + skill("pdf", "Fills forms", "Belgeler")
+        compose.waitForIdle()
+        assertTrue("first what kinds there are", shows("Bilim · 20") && !shows("topic-1"))
+        compose.onNodeWithText("Bilim · 20").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(shows("topic-1") && shows("8 beceri daha"))
+        compose.onNodeWithText("Bilim · 20").performScrollTo().performClick()
+        compose.onNodeWithTag("library_search").performScrollTo().performTextInput("PDF")
+        compose.waitForIdle()
+        assertTrue(shows("invoices") && !shows("topic-1"))
+        assertEquals("a name says more than a description", listOf("pdf", "invoices"), librarySearch(skills!!, "pdf", null).map { it.name })
+        assertEquals(listOf("invoices"), librarySearch(skills!!, "pdf", "İş").map { it.name })
+        compose.onNodeWithText("invoices").performScrollTo().performClick()
+        assertEquals("invoices becerisini kullanarak şunu yap: ", said.single())
+    }
 }
