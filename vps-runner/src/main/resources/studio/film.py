@@ -94,6 +94,9 @@ def engine_environment():
     home.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, HOME=str(home), HYPERFRAMES_NO_TELEMETRY="1", DO_NOT_TRACK="1", HF_CLI_TELEMETRY_DISABLED="1",
                HYPERFRAMES_NO_UPDATE_CHECK="1", HYPERFRAMES_SKIP_UPDATE_CHECK="1", HYPERFRAMES_NO_AUTO_INSTALL="1", HYPERFRAMES_NO_OPTIONAL_INSTALL="1")
+    # Of itself the engine gives a film of more than 1000 frames one worker on four cores. Two make a film of a minute in 70 s
+    # instead of 126 s, and a scene that is costly to draw still gets one.
+    env.setdefault("PRODUCER_CORES_PER_WORKER", "2")
     own_node = ENGINE / "node/bin"
     if own_node.is_dir():
         env["PATH"] = f"{own_node}{os.pathsep}{env.get('PATH', '')}"
