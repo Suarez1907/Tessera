@@ -1,10 +1,12 @@
 package com.suarez.coder.vps.core
 
-import com.suarez.coder.vps.core.BuildCommands.Kind
 import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.core.BuildCommands.Kind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BuildCommandsTest {
@@ -73,6 +75,20 @@ class BuildCommandsTest {
         for (hidden in listOf("sudo systemctl stop x", "ls && sudo systemctl stop x", "sudo sudo systemctl stop x")) {
             assertNotNull(hidden, VpsLocalTools.shellBlockReason(BuildCommands.withoutSudo(hidden)))
         }
+    }
+
+    /** Asks only for the verdict and starts nothing. */
+    @Test
+    fun aJobLeavesThePackagesOfTheServerAlone() {
+        for (change in listOf("apt-get update -qq && apt-get install -y -qq libreoffice-impress", "apt remove git", "DEBIAN_FRONTEND=noninteractive apt-get -y install jq", "bash -lc 'apt-get install jq'", "dpkg -i a.deb", "snap install go")) {
+            assertNotNull(change, VpsLocalTools.shellBlockReason(change))
+            assertNull(change, VpsLocalTools.shellBlockReason(change, mayChangePackages = true))
+        }
+        for (look in listOf("apt-get update", "apt list --installed", "apt-get install -s jq", "apt-get download jq && dpkg -x jq*.deb .tessera/tmp/pkg", "dpkg -l", "npm install", "pip install --user six", "echo apt-get install jq")) {
+            assertNull(look, VpsLocalTools.shellBlockReason(look))
+        }
+        assertTrue(VpsLocalTools.speaksOfPackages("jq'yu apt ile kur"))
+        assertFalse(VpsLocalTools.speaksOfPackages("6 slaytlık sunum hazırla, adapte et"))
     }
 
     @Test

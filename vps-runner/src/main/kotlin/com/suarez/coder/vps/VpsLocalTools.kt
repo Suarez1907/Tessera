@@ -1397,7 +1397,7 @@ class VpsLocalTools(
             } else {
                 emptySet()
             }
-        shellBlockReason(cmd, checkedOutBranches)?.let { reason ->
+        shellBlockReason(cmd, checkedOutBranches, speaksOfPackages(userWords))?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         pathBlockReason(cmd)?.let { reason ->
@@ -4353,6 +4353,28 @@ class VpsLocalTools(
                 asWritten.any { it == "--break-system-packages" || it.startsWith("PIP_BREAK_SYSTEM_PACKAGES=") } &&
                 tokens.none { PIP_PLACE.containsMatchIn(it) }
 
+        /**
+         * True for a command that adds or removes packages of the server itself. Seen in a job that made slides:
+         * `apt-get install -y libreoffice-impress`, 106 packages on a machine that other programs share.
+         * Looking, `apt-get download` and unpacking with `dpkg -x` change nothing there.
+         */
+        private fun changesServerPackages(tokens: List<String>): Boolean {
+            val rest = tokens.drop(1)
+            return when (tokens.first().substringAfterLast('/').lowercase()) {
+                "apt", "apt-get", "aptitude", "snap" -> rest.any { it in PACKAGE_CHANGES } && rest.none { it in DRY_RUNS }
+                "dpkg" -> rest.any { it in DPKG_CHANGES }
+                else -> false
+            }
+        }
+
+        private val PACKAGE_CHANGES = setOf("install", "reinstall", "remove", "purge", "autoremove", "autopurge", "upgrade", "full-upgrade", "dist-upgrade", "safe-upgrade", "build-dep", "refresh")
+        private val DRY_RUNS = setOf("-s", "--simulate", "--dry-run", "--just-print", "--download-only", "-d")
+        private val DPKG_CHANGES = setOf("-i", "--install", "-r", "--remove", "-P", "--purge", "--unpack", "--configure")
+        private val PACKAGES_BY_NAME = Regex("""\b(?:apt|apt-get|aptitude|dpkg|snap)\b""", RegexOption.IGNORE_CASE)
+
+        /** True when the user speaks of the server's packages themselves, as in "apt ile kur". */
+        internal fun speaksOfPackages(words: String): Boolean = PACKAGES_BY_NAME.containsMatchIn(words)
+
         private val SERVER_PYTHON = Regex("""(?:/usr/(?:local/)?bin/)?(?:pip|python)[\d.]*""")
         private val PIP_PLACE = Regex("""^(?:--user|-t|--target|--prefix|--root)(?:=|$)""")
 
@@ -4365,6 +4387,7 @@ class VpsLocalTools(
         fun shellBlockReason(
             command: String,
             checkedOutBranches: Collection<String> = emptySet(),
+            mayChangePackages: Boolean = false,
         ): String? {
             val collapsed =
                 command
@@ -4421,6 +4444,8 @@ class VpsLocalTools(
                     return "$exe bu makinedeki başka işlerin süreçlerini de öldürür; süresi dolan komut zaten başlattıklarıyla birlikte durdurulur, kendi başlattığın süreci numarasıyla durdur (kill <pid>)"
                 } else if (changesServerPython(tokens, rawTokens)) {
                     return "bu, sunucunun kendi Python'unu değiştirir ve başka programları bozabilir; --user ekle: paketler yalnızca bu işin klasörüne kurulur ve python3 onları bulur"
+                } else if (!mayChangePackages && changesServerPackages(tokens)) {
+                    return "bu, sunucunun kendi paketlerini değiştirir ve makineyi paylaşan başka programları bozabilir. Önce `command -v` ile hazır olana bak; yoksa paketi yalnız bu işe aç: apt-get download <paket> && dpkg -x <paket>*.deb .tessera/tmp/pkg. Kullanıcı sunucuya kurulmasını isterse \"apt ile kur\" yazması yeter"
                 } else if ((exe == "gradlew" || exe == "gradle") && tokens.any { it == "--stop" }) {
                     return "gradle --stop başka işlerin derleme sunucusunu da kapatır; buna gerek yok"
                 } else if (exe == "gh") {
@@ -4434,7 +4459,7 @@ class VpsLocalTools(
                 } else if ((exe == "bash" || exe == "sh" || exe == "zsh") && tokens.size >= 3) {
                     val cIdx = tokens.indexOfFirst { it == "-c" || it == "-lc" || it == "-cl" }
                     if (cIdx >= 0 && cIdx + 1 < tokens.size) {
-                        shellBlockReason(tokens[cIdx + 1], checkedOutBranches)?.let { return it }
+                        shellBlockReason(tokens[cIdx + 1], checkedOutBranches, mayChangePackages)?.let { return it }
                     }
                 }
             }
