@@ -340,6 +340,21 @@ class CoreLoopTest {
     }
 
     @Test
+    fun aWrittenCallThatBrokeOffIsAskedForAgain() {
+        val half = "{\"name\":\"edit_file\",\"arguments\":{\"path\":\"index.html\",\"edits\":[{\"new_string\":\"<html>"
+        val host =
+            ScriptedHost(
+                reply(text = half),
+                reply(call("read_file", "path" to "README.md"), text = half),
+                reply(call("finish", "summary" to "ok")),
+            )
+        assertEquals(CoreStop.FINISHED, run(host).stop)
+        assertTrue(host.requests[1].last(), host.requests[1].last().contains("You wrote a call to edit_file into your text"))
+        assertTrue(host.requests[2].last(), host.requests[2].last().contains("You wrote a call to edit_file into your text"))
+        assertFalse("the half does not go along with every later request", host.requests.flatten().any { "<html>" in it })
+    }
+
+    @Test
     fun givesUpAfterTooManyEmptyReplies() {
         val host = ScriptedHost(*Array(CoreLoop.MAX_EMPTY_REPLIES + 1) { reply() })
         assertEquals(CoreStop.EMPTY, run(host).stop)

@@ -99,15 +99,16 @@ internal class CoreLoop(
                 }
             if (reply != null) account(session, reply, startedNs)
 
-            if (reply == null || (reply.text.isBlank() && reply.toolCalls.isEmpty())) {
+            val lost = reply?.lostCall
+            if (reply == null || (reply.toolCalls.isEmpty() && (reply.text.isBlank() || lost != null))) {
                 emptyReplies++
                 // A reply that is only reasoning goes back as it came, so the model can continue the thought.
                 val thought = reply?.takeIf { !dropReasoning && hasReasoning(it.rawMessage) }
                 val cut = reply?.truncated == true
-                emitRetry(session, if (cut && thought != null) "core_cut_thought" else "core_empty_response", emptyReplies)
+                emitRetry(session, if (lost != null) "core_lost_call" else if (cut && thought != null) "core_cut_thought" else "core_empty_response", emptyReplies)
                 if (emptyReplies > MAX_EMPTY_REPLIES) return forcedStop(session, CoreStop.EMPTY)
                 if (thought != null) session.messages += historyMessage(thought)
-                session.addUserMessage(if (!cut) EMPTY_REPLY_NUDGE else if (thought != null) CUT_THOUGHT_NUDGE else CUT_REPLY_NUDGE)
+                session.addUserMessage(if (lost != null) lostCallNudge(lost) else if (!cut) EMPTY_REPLY_NUDGE else if (thought != null) CUT_THOUGHT_NUDGE else CUT_REPLY_NUDGE)
                 continue
             }
             emptyReplies = 0
@@ -142,6 +143,7 @@ internal class CoreLoop(
             }
             textOnlyReplies = 0
             if (runTools(session, reply)) return finished(session)
+            if (lost != null) session.addUserMessage(lostCallNudge(lost))
         }
     }
 
@@ -557,6 +559,9 @@ internal class CoreLoop(
 
         const val EMPTY_REPLY_NUDGE = "Continue. Call the next tool, or call finish when the work is done and checked."
         private const val IN_PARTS = "Write a long file in parts: create it with the first part, then add the rest with edit_file."
+
+        fun lostCallNudge(tool: String) = "You wrote a call to $tool into your text, where it broke off, so it did not run and nothing of it is there. Make it as a real tool call. $IN_PARTS"
+
         const val CUT_REPLY_NUDGE = "Your reply hit the output limit before it reached a tool call. Think less and call one tool now. $IN_PARTS"
         const val CUT_THOUGHT_NUDGE =
             "Your reply was cut off before it reached a tool call. Your thoughts so far are kept. Act on them now with the next tool calls, " +

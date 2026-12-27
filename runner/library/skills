@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Searches the library of skills beside it. See the usage below."""
+
+import json
+import math
+import re
+import shutil
+import sys
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parent
+LIBRARY = HOME / "library"
+TARGET = Path(".tessera/tmp/skills")
+USAGE = """skills find "words in English" [N]   the skills that fit best
+skills get NAME...                   puts them into .tessera/tmp/skills, to be read from there
+skills groups | skills list GROUP    what there is"""
+STOP = set("a an and any are as at be by can do for from how i in into is it its make my new not of on or our should so that the this to use used user using want wants we what when with you your work skill".split())
+
+
+def words(text):
+    out = []
+    for w in re.findall(r"[a-z0-9+#]+", text.lower()):
+        if w in STOP or len(w) < 2 and not w.isdigit():
+            continue
+        for end in ("ing", "ers", "er", "ed", "es", "s"):
+            if w.endswith(end) and len(w) - len(end) >= 4:
+                w = w[: -len(end)]
+                break
+        out.append(w.rstrip("e") if len(w) > 4 else w)
+    return out
+
+
+def find(skills, query, count):
+    """BM25 over name, group and description; a word of the name counts three times."""
+    docs = [words((s["name"].replace("-", " ") + " ") * 3 + s["about"]) for s in skills]
+    mean = sum(map(len, docs)) / max(1, len(docs))
+    asked = list(dict.fromkeys(words(query)))
+    rare = {w: math.log(1 + (len(docs) - n + 0.5) / (n + 0.5)) for w in asked for n in [sum(w in d for d in docs)]}
+    scored = []
+    for skill, doc in zip(skills, docs):
+        score = sum(rare[w] * doc.count(w) * 2.2 / (doc.count(w) + 1.2 * (0.25 + 0.75 * len(doc) / mean)) for w in asked if w in doc)
+        if score > 0:
+            scored.append((score, skill))
+    return [s for _, s in sorted(scored, key=lambda x: (-x[0], x[1]["name"]))[:count]]
+
+
+def line(skill):
+    about = skill["about"]
+    return f"- {skill['name']}: {about if len(about) <= 220 else about[:217].rsplit(' ', 1)[0] + '...'}"
+
+
+def main(args):
+    skills = json.loads((LIBRARY / "index.json").read_text())
+    what, rest = (args[0], args[1:]) if args else ("", [])
+    if what == "find" and rest:
+        count = int(rest.pop()) if len(rest) > 1 and rest[-1].isdigit() else 8
+        found = find(skills, " ".join(rest), count)
+        print("\n".join(map(line, found)) or "Nothing fits. Try other English words, such as the name of the tool or of the kind of work.")
+        if found:
+            print(f"\nskills get {found[0]['name']}   puts the first one into {TARGET}; read its SKILL.md before the work.")
+    elif what == "get" and rest:
+        names = {s["name"]: s for s in skills}
+        for name in rest:
+            if name not in names:
+                near = find(skills, name.replace("-", " "), 3)
+                sys.exit(f"There is no skill {name}." + (f" Do you mean {', '.join(s['name'] for s in near)}?" if near else ""))
+            shutil.copytree(LIBRARY / name, TARGET / name, dirs_exist_ok=True)
+            others = names[name]["files"] - 1
+            print(f"{TARGET}/{name}/SKILL.md: read it with read_file." + (f" {others} more files stand beside it." if others else "") + f" From {names[name]['source']}.")
+        print("They were written for other agents: do with your own tools what they ask for, leave out steps that need helpers you do not have, and what the user and the repository say comes first.")
+    elif what == "groups":
+        groups = {}
+        for s in skills:
+            groups.setdefault(s["group"], []).append(s["name"])
+        print("\n".join(f"{group}: {len(names)}" for group, names in groups.items()))
+    elif what == "list" and rest:
+        wanted = " ".join(rest).lower()
+        print("\n".join(line(s) for s in skills if wanted in s["group"].lower() or wanted in s["source"].lower()) or "No such group. skills groups names them.")
+    else:
+        sys.exit(USAGE)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

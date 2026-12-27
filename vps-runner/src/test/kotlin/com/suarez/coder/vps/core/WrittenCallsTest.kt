@@ -56,8 +56,20 @@ class WrittenCallsTest {
         untouched("{\"name\": \"Ali\", \"arguments\": {\"age\": 3}}")
         untouched("{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}} is how a call looks.")
         untouched("A call looks like {\"name\": \"read_file\", \"arguments\": {\"path\": \"a.py\"}}")
-        untouched("{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.py\"")
         untouched("{\"name\": \"read_file\"}")
+    }
+
+    @Test
+    fun aCallThatBreaksOffLeavesTheTextAndIsNamed() {
+        val made = ScriptedHost.call("read_file", "path" to "a.py")
+        val reply = recovered("Yazıyorum.\n{\"name\":\"edit_file\",\"arguments\":{\"path\":\"index.html\",\"content\":\"<html>\\n<bo", made)
+
+        assertEquals("Yazıyorum.", reply.text)
+        assertEquals("edit_file", reply.lostCall)
+        assertEquals("Yazıyorum.", reply.rawMessage.getString("content"))
+        assertEquals("the real one stays", listOf("read_file"), reply.toolCalls.map { it.name })
+        untouched("{\"name\": \"Ali\", \"arguments\": {\"age\"")
+        untouched("{\"arguments\": {\"path\"")
     }
 
     @Test

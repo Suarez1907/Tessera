@@ -36,6 +36,8 @@ internal data class CoreReply(
     val cachedTokens: Long = 0L,
     val costUsd: Double = 0.0,
     val truncated: Boolean = false,
+    /** The tool of a call that the model began to write into its text and never ended, see [WrittenCalls]. It did not run. */
+    val lostCall: String? = null,
 )
 
 /** Why the loop stopped. [wire] is the name used in events and benchmark records. */

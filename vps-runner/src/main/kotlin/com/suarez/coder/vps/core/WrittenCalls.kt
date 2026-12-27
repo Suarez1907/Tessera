@@ -14,11 +14,16 @@ internal object WrittenCalls {
     private const val WRAPPING = """(?:\s|,|\[|]|```[a-z]*|</?tool_calls?>)*"""
     private val START = Regex("""(?m)^$WRAPPING\{\s*"(?:name|tool|arguments|parameters)"\s*:""")
     private val BETWEEN = Regex(WRAPPING)
+    private val NAME = Regex("""^\{\s*"(?:name|tool)"\s*:\s*"([\w.-]+)"""")
 
     /** What comes before the first written call of [text], or all of it. */
     fun textBefore(text: String): String = START.find(text)?.let { text.substring(0, it.range.first).trimEnd() } ?: text
 
-    /** [reply] with the calls that end its text made real. The same object when there are none, or when something other than calls to [tools] follows. */
+    /**
+     * [reply] with the calls that end its text made real. The same object when there are none, or when something other than calls
+     * to [tools] follows. A call that breaks off leaves the text and is named in [CoreReply.lostCall]: half a file helps nobody,
+     * and it would go along with every later request.
+     */
     fun recovered(
         reply: CoreReply,
         tools: Set<String>,
@@ -26,14 +31,30 @@ internal object WrittenCalls {
         // What Claude wrote goes back as it came, so nothing can be made of it afterwards.
         if (reply.rawMessage.has(ClaudeMessagesClient.BLOCKS)) return reply
         val start = START.find(reply.text) ?: return reply
-        val written = callsOf(reply.text.substring(start.range.first), tools) ?: return reply
         val before = reply.text.substring(0, start.range.first).trimEnd()
+        val written = callsOf(reply.text.substring(start.range.first), tools)
+        if (written == null) {
+            val lost = brokenOff(reply.text.substring(start.range.first), tools) ?: return reply
+            val message = JSONObject(reply.rawMessage.toString()).put("content", before.ifEmpty { JSONObject.NULL })
+            return reply.copy(text = before, rawMessage = message, lostCall = lost)
+        }
         val message = JSONObject(reply.rawMessage.toString())
         val all = JSONArray()
         written.forEach { all.put(asMessage(it)) }
         message.optJSONArray("tool_calls")?.let { made -> for (i in 0 until made.length()) all.put(made.get(i)) }
         message.put("content", before.ifEmpty { JSONObject.NULL }).put("tool_calls", all)
         return reply.copy(text = before, rawMessage = message, toolCalls = written + reply.toolCalls)
+    }
+
+    /** The tool of [text] when that is the beginning of one call to it. */
+    private fun brokenOff(
+        text: String,
+        tools: Set<String>,
+    ): String? {
+        val at = text.indexOf('{')
+        if (objectEnd(text, at) != null) return null
+        val name = NAME.find(text.substring(at))?.groupValues?.get(1) ?: return null
+        return ToolCallNormalizer.normalize(CoreToolCall("", name, JSONObject())).name.takeIf { it in tools }
     }
 
     /** Null unless [text] is nothing but calls to [tools]. */
