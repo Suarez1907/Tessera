@@ -122,6 +122,8 @@ tex() {
   rm -rf "$TOOLS/tex" "$WORK/tex" && mkdir "$WORK/tex"
   tar -xJf "$WORK/tex.tar.xz" -C "$WORK/tex"
   mv "$(dirname "$(find "$WORK/tex" -maxdepth 3 -type d -name texmf-dist)")" "$TOOLS/tex"
+  # An installer that is older than its packages takes none of them.
+  "$TOOLS"/tex/bin/*/tlmgr update --self > "$WORK/tlmgr.log"
   "$TOOLS"/tex/bin/*/tlmgr install amsmath babel-english babel-turkish cm-super ctex doublestroke dvisvgm everysel fundus-calligra jknapltx \
     mathastext microtype physics preview ragged2e relsize rsfs setspace standalone tipa wasy wasysym xcolor xkeyval > "$WORK/tlmgr.log" || (tail -5 "$WORK/tlmgr.log" && return 1)
 }
