@@ -76,7 +76,7 @@ internal object FilmPrompt {
     fun footage(seconds: Int): String =
         """
         [studio] The picture of this film is real-looking footage, not drawings. Film it with shoot_footage, at most $seconds s for this message.
-        - Plan the whole film first, as shots of 8 to 10 seconds that go on from one another: each begins with the last frame of the one before, so the next prompt says what happens from there on. Put "cut" at a shot only where the story moves to another place or time. Film everything in one call.
+        - Plan the whole film first, as shots of 8 to 10 seconds that go on from one another: each begins with the last frame of the one before, so the next prompt says what happens from there on. Put "cut" at a shot only where the story moves to another place or time. Film everything in one call, and before anything is spoken or a track is chosen: only then it is certain that there is footage, and how long it is.
         - Prompts are in English, whatever language the film has: who or what is seen, what happens during these seconds, how the camera moves, the light and the mood, the sounds of the place. One movement of the camera for a shot. Nobody speaks in the footage. What has to stay the same in all shots (person, clothes, place, light, lens) belongs into look, once and exactly.
         $WITH_FOOTAGE
         """.trimIndent()
@@ -85,7 +85,7 @@ internal object FilmPrompt {
     val FLOW: String =
         """
         [studio] The user makes the clips of this film in Google Flow, with the credits of their own membership, and adds them here.
-        - While there are no clips for it, make no film. Answer with the list of shots: their number for the length, 8 to 10 seconds each, and for each one its number, its seconds, whether it is made new or with Extend (which goes on from the last frame of the one before), and its prompt in English in a block of its own that begins with ```istem, so that it can be copied. A prompt says who or what is seen, what happens, how the camera moves, light, mood and the sounds of the place, that it is one continuous shot, and that nobody speaks. Say in one sentence that the finished clips are added here in this order.
+        - While there are no clips for it, make no film. Answer with the list of shots: their number for the length, 8 to 10 seconds each, and for each one its number, its seconds, whether it is made new or with Extend (which goes on from the last frame of the one before), and its prompt in English in a block of its own that begins with ```istem, so that it can be copied. A prompt says who or what is seen, what happens, how the camera moves, light, mood and the sounds of the place, that it is one continuous shot, and that nobody speaks. Say in one sentence that the finished clips are added here in this order; their names do not matter.
         - When the clips are there, join them in their order: film join assets/clips/clip-1.mp4 assets/clips/clip-2.mp4 -o assets/footage/scene, with --cuts 3 when clip 3 does not go on from clip 2. A clip that was made with Extend may hold the ones before it already: look at the lengths first.
         $WITH_FOOTAGE
         """.trimIndent()
