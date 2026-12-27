@@ -85,11 +85,16 @@ def files_of(folder, without=()):
     return keep
 
 
-def put(folder, main, files, target):
+def put(folder, main, files, target, note=None):
+    """Copies a skill. A [note] of sources.json says which of its programs the toolbox has, and stands before the rest."""
     for f in files:
         to = target / ("SKILL.md" if f == main else f.relative_to(folder))
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, to)
+    if note:
+        skill = target / "SKILL.md"
+        head, rest = re.match(r"(---\s*\n.*?\n---)\s*\n(.*)", skill.read_text(), re.S).groups()
+        skill.write_text(f"{head}\n\n**On this machine:** {note}\n\n{rest.lstrip()}")
 
 
 def brand_looks(root, target):
@@ -144,7 +149,7 @@ def main(source_dir, library):
             if why:
                 refused.append(f"{repo} {name}: {why}")
                 continue
-            put(folder, main_file, files, fresh / name)
+            put(folder, main_file, files, fresh / name, source.get("notes", {}).get(name))
             add(name, fields, fresh / name)
             count += 1
         print(f"{repo}: {count}")

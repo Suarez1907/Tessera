@@ -12,7 +12,13 @@
     "brand-guidelines",
     "discernment-nudge"
    ],
-   "license": "Apache-2.0"
+   "license": "Apache-2.0",
+   "notes": {
+    "pptx": "`officejs build.js` is Node with pptxgenjs, react-icons, react and sharp at hand: install nothing. `pylab scripts/NAME.py` runs the Python of this skill, with python-pptx and lxml. `soffice` is there too. Put the PDF and the pictures of the slides into `.tessera/tmp`, not beside the deck, and look at them once when the deck is complete.",
+    "docx": "`officejs build.js` is Node with docx at hand: install nothing. `pylab scripts/NAME.py` runs the Python of this skill, with python-docx and lxml. `soffice` and `pdftoppm` are there too. Put the PDF and the pictures of the pages into `.tessera/tmp`.",
+    "xlsx": "`pylab script.py` is Python with openpyxl and pandas at hand: install nothing. `soffice` and `markitdown` are there too.",
+    "pdf": "`pylab script.py` is Python with pypdf, pdfplumber and reportlab at hand: install nothing. `pdftotext`, `pdftoppm` and `tesseract` are there too."
+   }
   },
   {
    "repo": "addyosmani/agent-skills",
@@ -259,7 +265,9 @@
    ],
    "skip": [
     "pi-agent",
-    "rowan"
+    "rowan",
+    "deepspot-m",
+    "what-if-oracle"
    ],
    "license": "MIT",
    "checked": {
