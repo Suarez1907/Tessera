@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suarez.coder.data.FilmChat
+import com.suarez.coder.execution.FilmWish
 import com.suarez.coder.execution.RunnerFilms
 import com.suarez.coder.ui.FilmController
 import com.suarez.coder.ui.FilmWork
@@ -116,6 +117,10 @@ internal fun FilmPage(
             items(talk) { line ->
                 if (line.fromUser) Said(line) else Told(line, onShow = if (line.version > 0 && film?.versions?.any { it.n == line.version } == true) ({ chosen = line.version }) else null)
             }
+            if (films.canTryAgain(id)) item(key = "again") { OutlinedButton(onClick = { films.tryAgain(id) }, modifier = Modifier.testTag("film_again")) { Text("Yeniden dene") } }
+            if (item?.chat?.wish?.look == FilmWish.Look.FLOW && work == null) {
+                item(key = "clips") { FlowClips(films, id) }
+            }
             if (work != null) item(key = "work") { Work(films, work, onStop = { films.stop(id) }) }
         }
         TesseraSurfaceCard(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -131,7 +136,14 @@ internal fun FilmPage(
                     text = ""
                     pictures = emptyList()
                 },
-            )
+                // What is said during the work goes to the model that is at it.
+            ) {
+                if (work == null) {
+                    FilmModelChoice(films.models)
+                    val wish = item?.chat?.wish ?: FilmWish()
+                    if (films.there?.hasFootage == true) FilmLookChoice(wish, films.canFilm()) { films.choose(id, it) }
+                }
+            }
         }
     }
     if (isLeaving) {
@@ -253,7 +265,7 @@ private fun Said(line: FilmChat.Line) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(line.text, style = MaterialTheme.typography.bodyLarge)
-            if (line.pictures > 0) Text("${line.pictures} görsel", style = MaterialTheme.typography.bodySmall, color = coder.muted)
+            if (line.pictures.isNotEmpty()) Text("${line.pictures.size} görsel", style = MaterialTheme.typography.bodySmall, color = coder.muted)
         }
     }
 }

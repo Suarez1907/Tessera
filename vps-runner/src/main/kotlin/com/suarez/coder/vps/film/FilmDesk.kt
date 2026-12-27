@@ -17,12 +17,21 @@ internal class FilmDesk(
     fun lay(
         wish: FilmSpec,
         pictures: List<Picture>,
+        clips: List<File> = emptyList(),
     ): String {
         out.mkdirs()
         File(out, "wish.json").writeText(wish.toJson().toString())
         val names = pictures.mapNotNull(::keep)
         val files = if (names.isEmpty()) "" else "[studio] The pictures of this message are files of the film now, in the order the user attached them: ${names.joinToString(", ")}."
-        return listOf(wish.describe(), files).filter { it.isNotEmpty() }.joinToString("\n")
+        return listOf(wish.describe(), files, newOf(clips)).filter { it.isNotEmpty() }.joinToString("\n")
+    }
+
+    /** Copies the clips that the film does not have yet. */
+    private fun newOf(clips: List<File>): String {
+        val new = clips.filterNot { File(folder, "assets/clips/${it.name}").isFile }
+        if (new.isEmpty()) return ""
+        new.forEach { it.copyTo(File(folder, "assets/clips/${it.name}")) }
+        return "[studio] The user added clips. They are files of the film now, in the order they came: ${new.joinToString(", ") { "assets/clips/${it.name}" }}."
     }
 
     /** Pictures of earlier messages keep their names. */

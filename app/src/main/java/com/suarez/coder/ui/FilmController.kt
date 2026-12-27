@@ -9,9 +9,13 @@ import com.suarez.coder.data.FilmChats
 import com.suarez.coder.execution.FilmWish
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.execution.RunnerFilms
+import com.suarez.coder.execution.addClip
+import com.suarez.coder.execution.clipsOf
 import com.suarez.coder.execution.deleteFilm
 import com.suarez.coder.execution.fetchFilm
 import com.suarez.coder.execution.films
+import com.suarez.coder.execution.removeClip
+import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +23,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.RequestBody
+import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
@@ -48,7 +54,10 @@ class FilmController(
     private val client: () -> PersistentVpsRunnerClient?,
     /** A job of the user's models for this message. */
     private val request: (PersistentVpsRunnerClient.Conversation, FilmWish) -> PersistentVpsRunnerClient.CreateJobRequest,
+    val models: FilmModels,
     private val store: FilmChats,
+    /** False while the user has no key for the model that films real-looking pictures. */
+    val canFilm: () -> Boolean = { false },
     /** For the files of the films that were looked at. */
     private val cache: File,
     /** Told when a film got a new version: its title and what Tessera says about it. */
@@ -72,6 +81,11 @@ class FilmController(
     var open by mutableStateOf<String?>(null)
     private val works = mutableStateMapOf<String, FilmWork>()
     private val watched = HashMap<String, Job>()
+    private val clips = mutableStateMapOf<String, List<String>>()
+
+    /** How many clips of a film are still on their way to the runner. */
+    private val clipsUnderway = mutableStateMapOf<String, Int>()
+    private val clipTrouble = mutableStateMapOf<String, String>()
 
     val items: List<FilmItem>
         get() {
@@ -139,8 +153,9 @@ class FilmController(
     ) {
         val message = text.trim()
         if (message.isEmpty()) return
+        change(id) { it.copy(wish = it.wish.withLengthOf(message)) }
         val before = chatOf(id)
-        add(id, FilmChat.Line(fromUser = true, text = message, pictures = pictures.size))
+        add(id, FilmChat.Line(fromUser = true, text = message, pictures = pictures, from = from))
         val runner = client() ?: return add(id, trouble("Sunucu bağlı değil. Ayarlar > Sunucu bölümünden bağlayabilirsin."))
         if (before.job.isNotEmpty()) {
             scope.launch {
@@ -149,7 +164,8 @@ class FilmController(
             return
         }
         works[id] = FilmWork("Gönderiliyor", sinceMs = now())
-        val history = before.talk.filterNot { it.isProblem }.map { PersistentVpsRunnerClient.Conversation.Turn(it.fromUser, it.text, it.pictures) }
+        val history = before.talk.filterNot { it.isProblem }.map { PersistentVpsRunnerClient.Conversation.Turn(it.fromUser, it.text, it.pictures.size) }
+        change(id) { it.copy(model = models.next.key) }
         scope.launch {
             val conversation = PersistentVpsRunnerClient.Conversation(id = id, message = message, history = history, images = pictures)
             runCatchingCancellable { withContext(Dispatchers.IO) { runner.createJob(request(conversation, before.wish.copy(from = from))) } }
@@ -161,6 +177,76 @@ class FilmController(
                     add(id, trouble(whyNotStarted(it)))
                 }
         }
+    }
+
+    /** What the picture of the film [id] is made of from the next message on. */
+    fun choose(
+        id: String,
+        look: FilmWish.Look,
+    ) = change(id) { it.copy(wish = it.wish.copy(look = look)) }
+
+    // ---- Clips that the user made elsewhere ----
+
+    /** Their names on the runner, in the order they came. */
+    fun clipsOf(id: String): List<String> = clips[id].orEmpty()
+
+    fun clipsUnderway(id: String): Int = clipsUnderway[id] ?: 0
+
+    /** Why the last clip did not get there. */
+    fun clipTrouble(id: String): String? = clipTrouble[id]
+
+    fun askForClips(id: String) {
+        scope.launch {
+            runCatchingCancellable { withContext(Dispatchers.IO) { client()?.clipsOf(id) } }.onSuccess { if (it != null) clips[id] = it }
+        }
+    }
+
+    /** Sends [files] one after the other, because their order is that of the film. */
+    fun addClips(
+        id: String,
+        files: List<RequestBody>,
+    ) {
+        if (files.isEmpty() || clipsUnderway(id) > 0) return
+        clipTrouble.remove(id)
+        val runner = client()
+        if (runner == null) {
+            clipTrouble[id] = "Sunucu bağlı değil. Ayarlar > Sunucu bölümünden bağlayabilirsin."
+            return
+        }
+        clipsUnderway[id] = files.size
+        scope.launch {
+            for (file in files) {
+                val sent = runCatchingCancellable { withContext(Dispatchers.IO) { runner.addClip(id, file) } }
+                sent.onSuccess { clips[id] = it }.onFailure { clipTrouble[id] = "Klip gönderilemedi: ${it.message?.take(MAX_ERROR).orEmpty()}" }
+                if (sent.isFailure) break
+                clipsUnderway[id] = clipsUnderway(id) - 1
+            }
+            clipsUnderway.remove(id)
+        }
+    }
+
+    fun removeClip(
+        id: String,
+        name: String,
+    ) {
+        clips[id] = clipsOf(id) - name
+        scope.launch {
+            runCatchingCancellable { withContext(Dispatchers.IO) { client()?.removeClip(id, name) } }
+            askForClips(id)
+        }
+    }
+
+    /** True when the last message came to nothing and can be sent once more as it was. */
+    fun canTryAgain(id: String): Boolean = works[id] == null && chatOf(id).talk.let { talk -> talk.lastOrNull()?.isProblem == true && talk.any { it.fromUser } }
+
+    /** Sends the last message once more, in place of what became of it. */
+    fun tryAgain(id: String) {
+        if (!canTryAgain(id)) return
+        val talk = chatOf(id).talk
+        val at = talk.indexOfLast { it.fromUser }
+        val last = talk[at]
+        change(id) { it.copy(talk = talk.take(at)) }
+        say(id, last.text, last.pictures.filter { File(it).isFile }, last.from)
     }
 
     private fun whyNotStarted(e: Throwable): String =
@@ -263,15 +349,16 @@ class FilmController(
         val work = works[id] ?: return
         works[id] =
             when (event.type) {
-                "film_step" -> work.copy(step = stepOf(data.optString("step")) ?: work.step, percent = data.optInt("percent", -1))
+                "film_step" -> work.copy(step = stepOf(data) ?: work.step, percent = data.optInt("percent", -1))
                 "film_frames" -> work.copy(frames = data.optInt("picture").takeIf { it > 0 }?.let { "$job/$it" } ?: work.frames)
                 "tool_call" -> work.copy(step = FilmSteps.of(data.optString("tool"), data.optString("target")) ?: work.step, percent = -1)
                 else -> return
             }
     }
 
-    private fun stepOf(step: String): String? =
-        when (step) {
+    private fun stepOf(data: JSONObject): String? =
+        when (data.optString("step")) {
+            "shoot" -> if (data.optInt("done") < data.optInt("all")) "Sahneleri çekiyor · ${data.optInt("done") + 1}/${data.optInt("all")}" else "Sahneleri birleştiriyor"
             "check" -> "Filmi denetliyor"
             "look" -> "Karelere bakıyor"
             "render" -> "Videoyu çıkarıyor"
@@ -291,7 +378,7 @@ class FilmController(
                 event.isCancelled -> trouble("Durduruldu. Yazarsan kaldığı yerden sürer.")
                 event.type == "completed" && event.answer.isNotEmpty() -> FilmChat.Line(fromUser = false, text = event.answer, version = version)
                 event.type == "completed" -> FilmChat.Line(fromUser = false, text = if (version > 0) "Film hazır." else "Bitti.", version = version)
-                else -> trouble(event.message.take(MAX_TROUBLE))
+                else -> trouble(FilmTrouble.inWords(event.message, ModelRef.parse(chatOf(id).model)))
             }
         change(id) { it.copy(job = "", atMs = now()) }
         add(id, line)
@@ -325,7 +412,6 @@ class FilmController(
 
     private companion object {
         const val MAX_ERROR = 160
-        const val MAX_TROUBLE = 400
         const val ID_LENGTH = 13
         const val NOT_READY = 503
         const val TAKEN = 409
@@ -343,6 +429,7 @@ internal object FilmSteps {
     ): String? =
         when (tool) {
             "write_file", "edit_file" -> "Sahneleri yazıyor"
+            "shoot_footage" -> "Sahneleri çekiyor"
             "web_search", "web_fetch", "view_page" -> "İnternette araştırıyor"
             "run_shell" -> COMMANDS.firstOrNull { (word, _) -> target.contains(word) }?.second
             else -> null
@@ -361,5 +448,6 @@ internal object FilmSteps {
             "film add" to "Hazır sahne ekliyor",
             "film skill" to "Becerilere bakıyor",
             "film manim" to "Matematik sahnesini çiziyor",
+            "film join" to "Sahneleri birleştiriyor",
         )
 }

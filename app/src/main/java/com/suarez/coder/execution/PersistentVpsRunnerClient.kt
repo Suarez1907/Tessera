@@ -19,6 +19,7 @@ import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import com.suarez.coder.vps.VpsJobDetail
@@ -1203,6 +1204,17 @@ class PersistentVpsRunnerClient(
                 }
             }.getOrNull()
         }
+    }
+
+    /** Sends a file of any size. */
+    internal suspend fun upload(
+        path: String,
+        file: RequestBody,
+    ): Pair<Int, JSONObject> {
+        val req = Request.Builder().url(cleanBaseUrl + path).header("Accept", "application/json").withAuth().post(file).build()
+        val client = http.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false).build()
+        val res = withContext(Dispatchers.IO) { Http.execute(req, client) }
+        return res.code to (runCatching { JSONObject(res.body) }.getOrNull() ?: JSONObject())
     }
 
     /** Brings what stands at [path] to [target], which is only there once all of it is. */
@@ -2464,6 +2476,8 @@ class PersistentVpsRunnerClient(
         fun collectModelBindings(
             settings: Settings,
             singleModelOverride: ModelRef? = null,
+            /** Chosen for exactly this job, so it does the work whatever the roles say. */
+            worker: ModelRef? = null,
         ): List<ModelBindingPayload> {
             val effectiveSingle = singleModelOverride?.takeIf { it.model.isNotBlank() }
             val payloads =
@@ -2478,7 +2492,11 @@ class PersistentVpsRunnerClient(
                         }
                     val resolved =
                         runCatching {
-                            RoleBindingResolver.resolve(settings, role, candidateOverride = candidate)
+                            if (worker != null && (role == AgentRole.IMPLEMENTER || role == AgentRole.AGENT)) {
+                                RoleBindingResolver.endpointOf(settings, role, worker)
+                            } else {
+                                RoleBindingResolver.resolve(settings, role, candidateOverride = candidate)
+                            }
                         }.getOrNull() ?: return@mapNotNull null
                     val explicitBinding = settings.roleBindingFor(role)
                     val isLocked =

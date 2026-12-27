@@ -8,6 +8,7 @@
   film voices                     who can speak
   film music [WORDS]              the tracks; film music use ID [--seconds N] [--start S]  cuts one to length, with its beats
   film sfx [use NAME ...]         the sound effects
+  film join FILE ... -o NAME [--cuts 3,5]   clips one after the other as one: NAME.mp4 with its sound in NAME.mp3
   film manim FILE.py SCENE ...    scenes of a Manim file (mathematics, diagrams) as clips for the film
   film doodle scaffold|still|render NAME ...    clips drawn by the engine of anidoodle (its skill tells how)
   film python FILE.py ...         a script with numpy, scipy, Pillow and cairo, for pictures that are computed
@@ -93,6 +94,9 @@ def engine_environment():
     home.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, HOME=str(home), HYPERFRAMES_NO_TELEMETRY="1", DO_NOT_TRACK="1", HF_CLI_TELEMETRY_DISABLED="1",
                HYPERFRAMES_NO_UPDATE_CHECK="1", HYPERFRAMES_SKIP_UPDATE_CHECK="1", HYPERFRAMES_NO_AUTO_INSTALL="1", HYPERFRAMES_NO_OPTIONAL_INSTALL="1")
+    # Of itself the engine gives a film of more than 1000 frames one worker on four cores. Two make a film of a minute in 70 s
+    # instead of 126 s, and a scene that is costly to draw still gets one.
+    env.setdefault("PRODUCER_CORES_PER_WORKER", "2")
     own_node = ENGINE / "node/bin"
     if own_node.is_dir():
         env["PATH"] = f"{own_node}{os.pathsep}{env.get('PATH', '')}"
@@ -300,6 +304,72 @@ def sheet(frames, times, target):
     made = run(["ffmpeg", "-y", "-v", "error", *[a for f in frames for a in ("-i", f)], "-filter_complex", graph, "-map", "[out]", "-frames:v", "1", "-q:v", "3", target])
     if made.returncode != 0:
         fail("The frames could not be put together: " + last_lines(made.stderr, 4))
+
+
+# ------------------------------------------------------------------ clips of real footage
+
+
+def lastframe(args):
+    """For the runner: the picture that the next clip of a scene begins with."""
+    target = Path(option(args, "-o", "last.png"))
+    if not args or not Path(args[0]).is_file():
+        fail("film lastframe CLIP -o PICTURE")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Seeking to the very end finds nothing, so the last half second is decoded and each frame replaces the one before.
+    made = run(["ffmpeg", "-y", "-v", "error", "-sseof", "-0.5", "-i", args[0], "-an", "-update", "1", target])
+    if made.returncode != 0 or not target.is_file():
+        fail("There is no last frame: " + last_lines(made.stderr, 4))
+
+
+def clip_facts(path):
+    out = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate,duration:format=duration", "-of", "json", path]).stdout
+    data = json.loads(out or "{}")
+    streams = data.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if video is None:
+        fail(f"{path} is no video.")
+    above, _, below = str(video.get("r_frame_rate") or "24/1").partition("/")
+    rate = number(above) / (number(below or "1") or 1)
+    seconds = number(str(video.get("duration") or (data.get("format") or {}).get("duration") or 0))
+    return {"width": video["width"], "height": video["height"], "rate": rate if 1 <= rate <= 120 else 24, "seconds": seconds, "sound": any(s.get("codec_type") == "audio" for s in streams)}
+
+
+def join(args):
+    target = option(args, "-o")
+    cuts = {int(number(c)) for c in (option(args, "--cuts") or "").split(",") if c.strip()}
+    if not args or not target:
+        fail('film join CLIP CLIP ... -o assets/footage/NAME. A clip begins with the last frame of the one before; name those that do not with --cuts 3,5.')
+    for path in args:
+        if not Path(path).is_file():
+            fail(f"There is no {path}.")
+    target = Path(target).with_suffix("")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    facts = [clip_facts(p) for p in args]
+    width, height, rate = facts[0]["width"] // 2 * 2, facts[0]["height"] // 2 * 2, min(facts[0]["rate"], 60)
+    graph, starts, at = [], [], 0.0
+    for i, clip in enumerate(facts):
+        # The frame that two clips share would stand still for a moment if both showed it.
+        skip = 1 / clip["rate"] if i > 0 and i + 1 not in cuts else 0
+        length = max(clip["seconds"] - skip, 0.1)
+        starts.append(round(at, 2))
+        at += length
+        graph.append(
+            f"[{i}:v]trim=start={skip / 2 if skip else 0:.5f},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={rate:.5f},format=yuv420p[v{i}]")
+        sound = f"[{i}:a]atrim=start={skip:.5f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo" if clip["sound"] else "anullsrc=r=48000:cl=stereo"
+        fade = min(0.04, length / 4)
+        graph.append(f"{sound},apad,atrim=duration={length:.5f},afade=t=in:d={fade:.3f},afade=t=out:st={length - fade:.3f}:d={fade:.3f}[a{i}]")
+    graph.append("".join(f"[v{i}][a{i}]" for i in range(len(facts))) + f"concat=n={len(facts)}:v=1:a=1[v][a]")
+    video, sound = target.with_suffix(".mp4"), target.with_suffix(".mp3")
+    # Tessera keeps no file of 100 MB or more with a version of the film.
+    most = min(12000, int(700000 / at))
+    made = run(["ffmpeg", "-y", "-v", "error", *[a for p in args for a in ("-i", p)], "-filter_complex", ";".join(graph),
+                "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-maxrate", f"{most}k", "-bufsize", f"{2 * most}k", "-g", str(round(rate)), "-movflags", "+faststart", video,
+                "-map", "[a]", "-c:a", "libmp3lame", "-q:a", "3", sound])
+    if made.returncode != 0:
+        fail("The clips could not be joined: " + last_lines(made.stderr, 6))
+    whole = clip_facts(video)
+    shots = ", ".join(f"{i + 1} at {s:g}{' (cut)' if i and i + 1 in cuts else ''}" for i, s in enumerate(starts))
+    print(f"{video}: {width}x{height}, {rate:.4g} fps, {whole['seconds']:.2f} s. Shots: {shots}. Their own sound: {sound}")
 
 
 # ------------------------------------------------------------------ the finished film
@@ -737,7 +807,7 @@ def skill(args):
     print("film skill get NAME puts one into this folder.")
 
 
-COMMANDS = {"check": check, "shots": shots, "render": render, "say": say, "voices": voices, "music": music, "sfx": sfx, "blocks": blocks, "add": add, "manim": manim, "doodle": doodle, "python": python, "font": font, "skill": skill}
+COMMANDS = {"check": check, "shots": shots, "render": render, "say": say, "voices": voices, "music": music, "sfx": sfx, "blocks": blocks, "add": add, "manim": manim, "doodle": doodle, "python": python, "font": font, "skill": skill, "join": join, "lastframe": lastframe}
 
 
 def main():

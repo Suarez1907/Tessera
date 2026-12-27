@@ -15,6 +15,10 @@ data class FilmSpec(
     val lang: String = "tr",
     /** The version of the film to go on from; 0 for the newest. */
     val from: Int = 0,
+    /** Set when the picture is to be real-looking footage: how sharp it is. Null for a film that is drawn. */
+    val footage: VideoModel.Quality? = null,
+    /** The user makes the clips in Google Flow and gives them to the film. */
+    val isFilmedByUser: Boolean = false,
 ) {
     enum class Sound { AUTO, NONE, MUSIC, VOICE }
 
@@ -40,6 +44,8 @@ data class FilmSpec(
                 Sound.VOICE -> "with a narrator, music under the voice"
             },
         ).let { if (it.isEmpty()) "" else "[studio] The user chose: ${it.joinToString(", ")}." }
+            .plus(if (footage != null) "\n" + FilmPrompt.footage(FilmCamera.secondsOf(this)) else if (isFilmedByUser) "\n" + FilmPrompt.FLOW else "")
+            .trim()
 
     companion object {
         const val DEFAULT_FPS = 30
@@ -55,14 +61,19 @@ data class FilmSpec(
             val width = even(o.optInt("width"))
             val height = even(o.optInt("height"))
             val isSized = width > 0 && height > 0
+            val footage = o.optJSONObject("footage")
+            val isFilmedByUser = footage?.optString("by") == "user"
+            val isFootage = footage != null && !isFilmedByUser
             return FilmSpec(
                 width = if (isSized) width else 0,
                 height = if (isSized) height else 0,
-                fps = o.optInt("fps").takeIf { it in RATES } ?: DEFAULT_FPS,
+                fps = o.optInt("fps").takeIf { it in RATES } ?: if (footage != null) VideoModel.FPS else DEFAULT_FPS,
                 seconds = o.optInt("seconds").coerceIn(0, MAX_SECONDS),
                 sound = Sound.entries.firstOrNull { it.name.equals(o.optString("sound").trim(), ignoreCase = true) } ?: Sound.AUTO,
                 lang = o.optString("lang").trim().lowercase().takeIf { LANG.matches(it) } ?: "tr",
                 from = o.optInt("from").coerceAtLeast(0),
+                footage = if (isFootage) VideoModel.Quality.of(footage!!.optString("resolution")) else null,
+                isFilmedByUser = isFilmedByUser,
             )
         }
 

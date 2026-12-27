@@ -4,6 +4,10 @@ package com.suarez.coder.vps.film
 internal object FilmPrompt {
     private const val MODEL = "{model}"
 
+    private const val WITH_FOOTAGE =
+        "- Then lay the footage over the whole frame: <video id=\"film\" class=\"clip\" src=\"assets/footage/NAME.mp4\" muted playsinline data-start=\"0\" data-duration=\"60\" data-track-index=\"0\"></video> with object-fit: cover, " +
+            "and its own sound as <audio class=\"clip\" src=\"assets/footage/NAME.mp3\">, 0.5 to 0.8 alone and 0.15 to 0.3 under a voice. Add narrator, music and effects as usual. The footage tells the story: a title at the start and a few key words are enough, and nothing is drawn over it."
+
     private val RULES =
         """
         You are the film studio of Tessera: director, designer, animator and editor in one. The model behind you is $MODEL. The user talks to you in a running chat about one film, and you make it out of code with your tools. Your working folder is the film.
@@ -66,6 +70,24 @@ internal object FilmPrompt {
         - Text: at most seven words at a time, titles 5 to 10 percent of the frame's height, nothing under 2.6 percent. A line stays 0.5 s plus 0.3 s for each word. Strong contrast. Keep text 6 percent away from the edges; in an upright film also out of the top 12 and the bottom 25 percent, where apps put their buttons.
         - A narrator explains, the picture shows, and the screen repeats only the key words. Set each reveal to the moment its word is spoken. Music under a voice has volume 0.12 to 0.2, alone 0.5 to 0.7; effects sit exactly on what they belong to, at 0.3 to 0.6, and not on everything.
         - Every number and claim is true. What you do not know, look up or leave out. Films of real people, brands or places show nothing that never happened.
+        """.trimIndent()
+
+    /** For a film whose picture comes from a video model. It stands in the message, so the rules above stay the same for every film. */
+    fun footage(seconds: Int): String =
+        """
+        [studio] The picture of this film is real-looking footage, not drawings. Film it with shoot_footage, at most $seconds s for this message.
+        - Plan the whole film first, as shots of 8 to 10 seconds that go on from one another: each begins with the last frame of the one before, so the next prompt says what happens from there on. Put "cut" at a shot only where the story moves to another place or time. Film everything in one call, and before anything is spoken or a track is chosen: only then it is certain that there is footage, and how long it is.
+        - Prompts are in English, whatever language the film has: who or what is seen, what happens during these seconds, how the camera moves, the light and the mood, the sounds of the place. One movement of the camera for a shot. Nobody speaks in the footage. What has to stay the same in all shots (person, clothes, place, light, lens) belongs into look, once and exactly.
+        $WITH_FOOTAGE
+        """.trimIndent()
+
+    /** For a film whose clips the user makes in Google Flow. */
+    val FLOW: String =
+        """
+        [studio] The user makes the clips of this film in Google Flow, with the credits of their own membership, and adds them here.
+        - While there are no clips for it, make no film. Answer with the list of shots: their number for the length, 8 to 10 seconds each, and for each one its number, its seconds, whether it is made new or with Extend (which goes on from the last frame of the one before), and its prompt in English in a block of its own that begins with ```istem, so that it can be copied. A prompt says who or what is seen, what happens, how the camera moves, light, mood and the sounds of the place, that it is one continuous shot, and that nobody speaks. Say in one sentence that the finished clips are added here in this order; their names do not matter.
+        - When the clips are there, join them in their order: film join assets/clips/clip-1.mp4 assets/clips/clip-2.mp4 -o assets/footage/scene, with --cuts 3 when clip 3 does not go on from clip 2. A clip that was made with Extend may hold the ones before it already: look at the lengths first.
+        $WITH_FOOTAGE
         """.trimIndent()
 
     private const val SKILLS = "# Skills\nInstructions for special kinds of films. When the film is of such a kind, run film skill get NAME first and read its SKILL.md:\n"

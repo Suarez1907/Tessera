@@ -144,6 +144,10 @@ fun ChatViewModel.setArchitectMode(on: Boolean) {
 /** The model that does the work of the next message. */
 fun ChatViewModel.workerModel(): String = com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.IMPLEMENTER).ref.model
 
+/** The same for a job on the runner, where the choice on the chat screen comes before the role's unless that is locked. */
+internal fun ChatViewModel.modelOfNextJob(): ModelRef =
+    com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.IMPLEMENTER, candidateOverride = activeSingleModelOverride()).ref
+
 fun ChatViewModel.setThinking(level: String) {
     settings.thinkingLevel = level
     refreshSettings()

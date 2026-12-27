@@ -2,6 +2,7 @@ package com.suarez.coder.vps.core
 
 import com.suarez.coder.vps.abilities.ServiceTools
 import com.suarez.coder.vps.colab.ColabTool
+import com.suarez.coder.vps.film.FilmCamera
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,6 +24,7 @@ internal object ToolCallNormalizer {
             CoreToolbox.VIEW_PAGE to listOf("verify_web_ui", "screenshot", "view_web_page"),
             ServiceTools.NAME to listOf("call_service", "mcp", "mcp_call", "call_tool"),
             ColabTool.NAME to listOf("colab", "colab_run", "google_colab"),
+            FilmCamera.NAME to listOf("shoot", "film_footage", "generate_video", "generate_footage"),
         ).flatMap { (name, aliases) -> aliases.map { it to name } }.toMap()
 
     private val ARG_ALIASES =
@@ -61,6 +63,7 @@ internal object ToolCallNormalizer {
             CoreToolbox.VIEW_PAGE to setOf("target", "serve", "width", "steps"),
             ServiceTools.NAME to setOf("tool", "arguments"),
             ColabTool.NAME to setOf("command", "machine", "send", "fetch", "minutes", "stop"),
+            FilmCamera.NAME to setOf("name", "look", "shots"),
         )
 
     fun normalize(call: CoreToolCall): CoreToolCall {

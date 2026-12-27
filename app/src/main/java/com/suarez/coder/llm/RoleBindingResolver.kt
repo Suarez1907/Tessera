@@ -190,6 +190,19 @@ object RoleBindingResolver {
         )
     }
 
+    /** [ref] in this [role], past what the settings say about the role. */
+    fun endpointOf(
+        settings: Settings,
+        role: AgentRole,
+        ref: ModelRef,
+    ): ResolvedEndpoint =
+        ResolvedEndpoint(
+            role = role,
+            ref = ref,
+            baseUrl = settings.baseUrlFor(ref.provider),
+            apiKey = CredentialPoolManager.pickKey(ref.provider, settings.keyFor(ref.provider)),
+        )
+
     fun resolveByRoleString(
         settings: Settings,
         roleStr: String?,

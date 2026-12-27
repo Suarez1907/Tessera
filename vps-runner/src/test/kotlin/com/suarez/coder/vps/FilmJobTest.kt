@@ -3,7 +3,12 @@ package com.suarez.coder.vps
 import com.suarez.coder.vps.core.pictureOf
 import com.suarez.coder.vps.film.FilmSpec
 import com.suarez.coder.vps.film.FilmStudio
+import com.suarez.coder.vps.film.VideoModel
 import com.suarez.coder.vps.llm.Picture
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -14,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.util.Base64
+import java.util.Collections
 
 /** Chats that make a film. A small script stands in for the engine; worktree, files, versions and the talk with the model are real. */
 class FilmJobTest : ChatJobTestBase() {
@@ -34,6 +40,8 @@ class FilmJobTest : ChatJobTestBase() {
           shots)
             cp "${'$'}STUDIO/sheet.jpg" ${'$'}out/sheet.jpg
             echo "${'$'}out/sheet.jpg: the film at 0.2s, 3s, 5.8s. Look at it with read_file.";;
+          join) mkdir -p assets/footage; cat ${'$'}2 ${'$'}3 | tr -d "'" > assets/footage/scene.mp4; head -c 6000000 /dev/zero >> assets/footage/scene.mp4; echo "assets/footage/scene.mp4: 1280x720, 24 fps, 15.96 s. Shots: 1 at 0, 2 at 8.";;
+          lastframe) echo "end of ${'$'}(cat "${'$'}2")" > "${'$'}4";;
           render)
             if grep -q CRASHES index.html; then echo "the page crashed"; exit 1; fi
             echo 100 > ${'$'}out/progress
@@ -251,4 +259,110 @@ class FilmJobTest : ChatJobTestBase() {
     }
 
     private fun lastOf(request: JSONObject) = messages(request).last()
+
+    /** Pretends to be Google: every clip says which prompt it was made from. */
+    private fun google(answer: (JSONObject) -> MockResponse): MockWebServer =
+        MockWebServer().apply {
+            dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        shots += request.path!!
+                        return if (request.method == "GET") MockResponse().setBody("{}") else answer(JSONObject(request.body.readUtf8()))
+                    }
+                }
+            start()
+        }
+
+    private val shots = Collections.synchronizedList(ArrayList<String>())
+
+    private fun footageKey(google: MockWebServer) = VpsModelBinding(role = "footage", provider = "gemini", model = "gemini-omni-1.2-flash", baseUrl = google.url("/v1beta").toString(), apiKey = "google-secret-key")
+
+    @Test
+    fun aRealLookingFilmIsShotInOneChain() {
+        film = film!!.copy(seconds = 16, footage = VideoModel.Quality.DRAFT)
+        val asked = Collections.synchronizedList(ArrayList<String>())
+        val google =
+            google { body ->
+                asked += body.toString()
+                MockResponse().setBody("""{"steps":[{"type":"model_output","content":[{"type":"video","data":"${Base64.getEncoder().encodeToString("clip ${asked.size}\n".toByteArray())}"}]}]}""")
+            }
+        val twoShots = """[{"prompt":"A boat leaves the harbour.","seconds":8},{"prompt":"It passes the lighthouse.","seconds":8}]"""
+        reply(call("shoot_footage", "name" to "scene", "look" to "Dawn, 35 mm.", "shots" to JSONArray(twoShots)))
+        reply(write("Tekne", "<video src=assets/footage/scene.mp4>"), finish("Tekne açılıyor."))
+        reply(finish("Tekne açılıyor."))
+
+        val job = say("Bir teknenin yola çıkışı", sees, footageKey(google))
+        google.shutdown()
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals(2, asked.size)
+        val first = JSONObject(asked[1]).getJSONArray("input").getJSONObject(0)
+        assertEquals("the second shot begins where the first ended", "end of clip 1\n", String(Base64.getDecoder().decode(first.getString("data"))))
+        assertTrue(messages(requests[0]).last(), "at most 20 s for this message" in messages(requests[0]).last())
+        assertTrue(lastOf(requests[1]), "Shots: 1 at 0, 2 at 8." in lastOf(requests[1]))
+        assertEquals(listOf("0/2", "1/2", "2/2"), job.payloads("film_step").filter { it.optString("step") == "shoot" }.map { "${it.getInt("done")}/${it.getInt("all")}" })
+        val cost = job.film().getJSONArray("versions").getJSONObject(0).getDouble("costUsd")
+        assertTrue("the footage is part of the cost: $cost", cost >= 16 * 0.0232)
+        assertFalse("the key stays here", "google-secret-key" in requests.toString() || "google-secret-key" in job.trace())
+
+        // The large file is part of the version, so the next message still has it.
+        film = film!!.copy(footage = null)
+        reply(call("run_shell", "command" to "wc -c < assets/footage/scene.mp4"))
+        reply(text = "Duruyor.")
+        say("Sahne duruyor mu?", sees)
+        assertTrue(lastOf(requests.last()), lastOf(requests.last()).contains(Regex("60000\\d\\d")))
+    }
+
+    @Test
+    fun aRefusedGoogleKeyEndsTheJobBeforeItCostsAnything() {
+        film = film!!.copy(footage = VideoModel.Quality.GOOD)
+        val none = say("Bir tekne", sees)
+        assertEquals("error", none.status)
+        assertTrue(none.trace(), "Gemini anahtarı gerekiyor" in none.trace())
+
+        val google = MockWebServer().apply { enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"API key not valid."}}""")) }
+        val refused = say("Bir tekne", sees, footageKey(google))
+        google.shutdown()
+        assertEquals("error", refused.status)
+        assertTrue(refused.trace(), "Google, Gemini anahtarını kabul etmedi." in refused.trace())
+        assertTrue("the worker was not asked", requests.isEmpty())
+    }
+
+    @Test
+    fun aKeyWithoutPaymentEndsTheJobInTheMiddle() {
+        film = film!!.copy(footage = VideoModel.Quality.GOOD)
+        val google = google { MockResponse().setResponseCode(429).setBody("""{"error":{"message":"Quota exceeded: free_tier_requests, limit: 0"}}""") }
+        reply(call("shoot_footage", "name" to "scene", "shots" to JSONArray("""[{"prompt":"A boat.","seconds":6}]""")))
+        val job = say("Bir tekne", sees, footageKey(google))
+        google.shutdown()
+        assertEquals("error", job.status)
+        assertTrue(job.trace(), "ödeme açık değil" in job.trace())
+        assertEquals(1, requests.size)
+
+        film = film!!.copy(footage = null)
+        reply(text = "Çizerek yapabilirim.")
+        assertEquals("the chat goes on", "completed", say("Peki ne yapabilirsin?", sees).status)
+    }
+
+    @Test
+    fun clipsThatTheUserAddedAreFilesOfTheFilm() {
+        film = film!!.copy(isFilmedByUser = true)
+        reply(text = "1. çekim, 8 sn.")
+        say("Bir teknenin yola çıkışı", sees)
+        assertTrue(messages(requests[0]).last(), "Google Flow" in messages(requests[0]).last())
+        val clip = byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray() + ByteArray(20)
+        repeat(2) { studio!!.clips.add(chatId, clip.inputStream()) }
+        reply(call("run_shell", "command" to "film join assets/clips/clip-1.mp4 assets/clips/clip-2.mp4 -o assets/footage/scene"))
+        reply(write("Tekne", "<video src=assets/footage/scene.mp4>"), finish("Hazır."))
+        reply(finish("Hazır."))
+
+        val job = say("Klipler hazır", sees)
+
+        assertEquals(job.trace(), "completed", job.status)
+        assertTrue(messages(requests[1]).last(), "in the order they came: assets/clips/clip-1.mp4, assets/clips/clip-2.mp4" in messages(requests[1]).last())
+        assertTrue(lastOf(requests[2]), "assets/footage/scene.mp4: 1280x720" in lastOf(requests[2]))
+        reply(text = "Evet.")
+        say("Güzel mi?", sees)
+        assertFalse("they are told of once", "The user added clips" in messages(requests.last()).last())
+    }
 }

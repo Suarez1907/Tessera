@@ -353,14 +353,16 @@ fun MarkdownText(
                             }
                         }
                         SelectionContainer {
+                            // Words to copy are read in full; only code keeps its lines.
+                            val isWords = b.lang == PROMPT
                             Text(
                                 b.code,
-                                fontFamily = TesseraFonts.Mono,
-                                fontSize = 12.5.sp,
-                                lineHeight = 19.sp,
+                                fontFamily = if (isWords) null else TesseraFonts.Mono,
+                                fontSize = if (isWords) 14.sp else 12.5.sp,
+                                lineHeight = if (isWords) 21.sp else 19.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
+                                    .then(if (isWords) Modifier else Modifier.horizontalScroll(rememberScrollState()))
                                     .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                             )
                         }
@@ -370,6 +372,9 @@ fun MarkdownText(
         }
     }
 }
+
+/** The language of a block that holds words for another model, not code. */
+private const val PROMPT = "istem"
 
 /** How far the second line of a list item has to move in to stand under the first. */
 @Composable
