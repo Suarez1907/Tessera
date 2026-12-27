@@ -35,10 +35,12 @@ python_tool() { # name packages...
   VIRTUAL_ENV=$home/venv uv pip install -q "$@"
 }
 
-node_tool() { # name package
-  mkdir -p "$TOOLBOX/$1"
-  echo '{"private":true}' > "$TOOLBOX/$1/package.json"
-  (cd "$TOOLBOX/$1" && PATH=$TOOLBOX/.node/bin:$PATH HOME=$TOOLBOX/$1/home npm install --no-audit --no-fund --loglevel=error "$2")
+node_tool() { # name packages...
+  local home=$TOOLBOX/$1
+  shift
+  mkdir -p "$home"
+  echo '{"private":true}' > "$home/package.json"
+  (cd "$home" && PATH=$TOOLBOX/.node/bin:$PATH HOME=$home/home npm install --no-audit --no-fund --loglevel=error "$@")
 }
 
 # Some tools want a newer Node than the server has. It is hidden, so nobody takes it for a tool.

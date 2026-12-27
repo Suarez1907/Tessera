@@ -4974,20 +4974,7 @@ class VpsWheelJobRunner(
             val diffStat = heldDiff.ifBlank { "(git diff --stat boş)" }
             val touchedForReport =
                 (allTouchedFiles + runCatching { tools.changedPaths() }.getOrDefault(emptyList())).distinct().sorted()
-            val newFilesForReport =
-                runCatching {
-                    val r = tools.runCommand(listOf("git", "status", "--porcelain"))
-                    if (r.exitCode != 0) {
-                        emptyList()
-                    } else {
-                        r.output
-                            .lineSequence()
-                            .mapNotNull { line ->
-                                if (line.startsWith("??") && line.length > 3) line.drop(3).trim().removeSurrounding("\"") else null
-                            }.toList()
-                            .let(tools::withoutDownloads)
-                    }
-                }.getOrDefault(emptyList())
+            val newFilesForReport = tools.withoutDownloads(tools.untrackedPaths().toList())
             val workerFinalSummary =
                 (listOf(selfReview) + workerSummaries.reversed()).firstOrNull { it.isNotBlank() }.orEmpty()
             val whatWasDone =

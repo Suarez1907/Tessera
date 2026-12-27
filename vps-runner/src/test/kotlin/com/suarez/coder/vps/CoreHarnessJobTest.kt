@@ -88,6 +88,17 @@ class CoreHarnessJobTest : CoreJobTestBase() {
         assertEquals("[\"src/main/kotlin/demo/Hello.kt\"]", job.payloads("job_summary").single().getJSONArray("modifiedFiles").toString())
     }
 
+    /** Seen when a job made slides: git names a new folder and not what is in it, and the work was taken for nothing. */
+    @Test
+    fun filesThatACommandPutsIntoANewFolderAreDelivered() {
+        reply(call("run_shell", "command" to "mkdir -p belgeler/2026 && printf 'PK\\001\\002' > 'belgeler/2026/Yatırımcı sunumu.pptx'"))
+        reply(call("finish", "summary" to "Sunum hazır."))
+        val job = run(spec())
+        assertEquals(job.trace(), "completed", job.status)
+        assertEquals("belgeler/2026/Yatırımcı sunumu.pptx", git(origin, "-c", "core.quotePath=false", "diff", "--name-only", "main", "feat/core-job").trim())
+        assertTrue(pullRequest!!.getString("body"), "sunumu.pptx" in pullRequest!!.getString("body"))
+    }
+
     @Test
     fun aLargeFileThatTheUserNamesIsDelivered() {
         reply(edit("\"hello\"", "\"hello world\""), call("run_shell", "command" to "truncate -s 6000000 scorer.onnx && ./gradlew test"))

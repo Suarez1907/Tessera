@@ -2275,27 +2275,9 @@ class VpsLocalTools(
                 .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
                 .forEach(paths::add)
         }
-        val status = runAdversarialCommand("untracked/status paths", listOf("git", "status", "--porcelain", "-z"))
-        val entries = status.output.split('\u0000')
-        var index = 0
-        while (index < entries.size) {
-            val entry = entries[index]
-            if (entry.length >= 4) {
-                val statusCode = entry.substring(0, 2)
-                val path = entry.substring(3)
-                val allowMissing = statusCode != "??"
-                if (isReviewableChangedPath(path, allowMissingOnDisk = allowMissing)) {
-                    paths += path
-                }
-                if ((statusCode.contains('R') || statusCode.contains('C')) && index + 1 < entries.size) {
-                    val priorPath = entries[index + 1]
-                    if (isReviewableChangedPath(priorPath, allowMissingOnDisk = true)) {
-                        paths += priorPath
-                    }
-                    index++
-                }
-            }
-            index++
+        for (entry in statusEntries(runAdversarialCommand("untracked/status paths", GIT_STATUS_ARGS).output)) {
+            if (isReviewableChangedPath(entry.path, allowMissingOnDisk = entry.code != "??")) paths += entry.path
+            entry.before?.takeIf { isReviewableChangedPath(it, allowMissingOnDisk = true) }?.let(paths::add)
         }
         return (staged.paths() + paths)
             .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
@@ -2303,20 +2285,39 @@ class VpsLocalTools(
             .sorted()
     }
 
-    /** Returns untracked paths (`??`) reported by `git status`, normalized without quotes or trailing slash. */
+    private class StatusEntry(
+        val code: String,
+        val path: String,
+        /** The name before a rename, null for all else. */
+        val before: String? = null,
+    )
+
+    /**
+     * What `git status` says, the files of a new folder one by one: by itself git names only the folder. A job that wrote a
+     * presentation into a new `docs/` with a script delivered nothing, because its only change was a folder.
+     */
+    private fun statusEntries(output: String): List<StatusEntry> {
+        val isByZero = '\u0000' in output
+        val lines = if (isByZero) output.split('\u0000') else output.lines()
+        val found = ArrayList<StatusEntry>()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i++]
+            if (line.length < 4) continue
+            val code = line.substring(0, 2)
+            val isMoved = 'R' in code || 'C' in code
+            val path = line.substring(3)
+            found += if (isByZero) StatusEntry(code, path, if (isMoved) lines.getOrNull(i++) else null) else StatusEntry(code, path.trim().substringAfterLast(" -> ").removeSurrounding("\""))
+        }
+        return found
+    }
+
+    /** New files (`??`) reported by `git status`. */
     fun untrackedPaths(): Set<String> =
         runCatching {
-            val out = LinkedHashSet<String>()
-            val res = commandRunner.run(listOf("git", "status", "--porcelain", "-z"), root)
+            val res = commandRunner.run(GIT_STATUS_ARGS, root)
             if (res.exitCode != 0) return@runCatching emptySet()
-            val raw = res.output
-            val entries = if (raw.contains('\u0000')) raw.split('\u0000') else raw.lines()
-            for (entry in entries) {
-                if (entry.length < 4 || entry.substring(0, 2) != "??") continue
-                val normalized = normalizeChangedPath(entry.substring(3))
-                if (normalized.isNotBlank()) out += normalized
-            }
-            out
+            statusEntries(res.output).filter { it.code == "??" }.map { normalizeChangedPath(it.path) }.filterTo(LinkedHashSet()) { it.isNotBlank() }
         }.getOrDefault(emptySet())
 
     internal fun isNonRegularOrUnreadableOnDisk(rawPath: String): Boolean {
@@ -2331,24 +2332,13 @@ class VpsLocalTools(
     fun changedPaths(): List<String> {
         val fromGit =
             runCatching {
-                val r = commandRunner.run(listOf("git", "status", "--porcelain"), root)
-                if (r.exitCode != 0) {
-                    emptyList()
-                } else {
-                    r.output
-                        .lineSequence()
-                        .mapNotNull { line ->
-                            if (line.length < 4) return@mapNotNull null
-                            val statusCode = line.substring(0, 2)
-                            val rawPath = line.drop(3).trim().removeSurrounding("\"")
-                            val normalized = rawPath.substringAfterLast(" -> ").trim()
-                            if (normalized.isBlank() || normalized.endsWith("/")) return@mapNotNull null
-                            normalized to (statusCode != "??")
-                        }.filter { (path, allowMissing) -> isReviewableChangedPath(path, allowMissingOnDisk = allowMissing) }
-                        .toList()
-                        .partition { (_, tracked) -> tracked }
-                        .let { (tracked, new) -> tracked.map { it.first } + withoutDownloads(new.map { it.first }) }
-                }
+                val status = commandRunner.run(GIT_STATUS_ARGS, root)
+                if (status.exitCode != 0) return@runCatching emptyList()
+                val (new, tracked) =
+                    statusEntries(status.output)
+                        .filter { isReviewableChangedPath(it.path, allowMissingOnDisk = it.code != "??") }
+                        .partition { it.code == "??" }
+                tracked.map { it.path } + withoutDownloads(new.map { it.path })
             }.getOrDefault(emptyList())
         return (staged.paths() + fromGit)
             .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
@@ -3961,6 +3951,8 @@ class VpsLocalTools(
         internal val GIT_ADD_ALL_ARGS: List<String> = listOf("git", "add", "-A")
         // Kotlin 2.x leaves daemon session files in `.kotlin/` (and Gradle in nested `.gradle/`); a repo whose
         // .gitignore predates that got them committed into a job's PR (seen in a field run). Nested copies count too.
+        internal val GIT_STATUS_ARGS: List<String> = listOf("git", "status", "--porcelain", "-uall", "-z")
+
         internal val GIT_UNSTAGE_EXCLUDED_ARGS: List<String> =
             listOf(
                 "git", "reset", "-q", "--", ".local", ".gradle", "build", ".idea", ".kotlin",

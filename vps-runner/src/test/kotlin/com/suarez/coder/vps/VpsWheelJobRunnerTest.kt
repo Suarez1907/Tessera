@@ -51,7 +51,7 @@ class VpsWheelJobRunnerTest {
         llm.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    statusCountsAtLlm += gitLog.count { it == listOf("git", "status", "--porcelain") }
+                    statusCountsAtLlm += gitLog.count { it == VpsLocalTools.GIT_STATUS_ARGS }
                     val raw = rawLlmQueue.poll()
                     val body = raw ?: chatCompletion(llmQueue.poll() ?: """{"summary":"beklenmeyen çağrı","done":true,"actions":[]}""")
                     writtenPaths += FakeWorkerChanges.writtenPathsInReply(body)
