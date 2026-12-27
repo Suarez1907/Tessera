@@ -126,7 +126,10 @@ private fun FilmHome(
                         pictures = emptyList()
                     },
                     minLines = 3,
-                ) { FilmChoices(wish) { wish = it } }
+                ) {
+                    FilmModelChoice(films.models)
+                    FilmChoices(wish) { wish = it }
+                }
             }
         }
         item(span = StaggeredGridItemSpan.FullLine) {

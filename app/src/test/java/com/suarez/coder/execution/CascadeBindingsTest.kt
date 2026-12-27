@@ -5,6 +5,7 @@ import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.data.Settings
+import com.suarez.coder.llm.ModelRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,6 +29,18 @@ class CascadeBindingsTest {
     @Test fun noneOrBlankSendsNoTiers() {
         assertTrue(PersistentVpsRunnerClient.escalationBindings(settings("none")).isEmpty())
         assertTrue(PersistentVpsRunnerClient.escalationBindings(settings("")).isEmpty())
+    }
+
+    @Test fun aModelChosenForOneJobDoesItsWorkWhateverTheRolesSay() {
+        val settings = settings("none").apply { awsBedrockKey = "bk" }
+        settings.setRoleBinding(AgentRole.IMPLEMENTER, RoleEndpointBinding(Provider.AMD_TOKENLAB, "muse-ember-1.1", locked = true))
+        val ergo = ModelRef(Provider.AWS_BEDROCK, "global.amazon.ergo-1.0")
+        val sent = PersistentVpsRunnerClient.collectModelBindings(settings, singleModelOverride = ModelRef(Provider.QWEN, "qwen3-max"), worker = ergo)
+        for (role in listOf(AgentRole.IMPLEMENTER, AgentRole.AGENT)) {
+            val binding = sent.first { it.role == role.id }
+            assertEquals(listOf("AWS_BEDROCK", ergo.model, "bk"), listOf(binding.provider, binding.model, binding.apiKey))
+        }
+        assertEquals("a locked role is kept without one", "muse-ember-1.1", PersistentVpsRunnerClient.collectModelBindings(settings).first { it.role == AgentRole.IMPLEMENTER.id }.model)
     }
 
     @Test fun theChosenEffortGoesToTheModelThatDoesTheWork() {

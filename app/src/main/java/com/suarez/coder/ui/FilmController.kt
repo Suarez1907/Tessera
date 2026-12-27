@@ -12,6 +12,7 @@ import com.suarez.coder.execution.RunnerFilms
 import com.suarez.coder.execution.deleteFilm
 import com.suarez.coder.execution.fetchFilm
 import com.suarez.coder.execution.films
+import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.util.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,7 @@ class FilmController(
     private val client: () -> PersistentVpsRunnerClient?,
     /** A job of the user's models for this message. */
     private val request: (PersistentVpsRunnerClient.Conversation, FilmWish) -> PersistentVpsRunnerClient.CreateJobRequest,
+    val models: FilmModels,
     private val store: FilmChats,
     /** For the files of the films that were looked at. */
     private val cache: File,
@@ -140,7 +142,7 @@ class FilmController(
         val message = text.trim()
         if (message.isEmpty()) return
         val before = chatOf(id)
-        add(id, FilmChat.Line(fromUser = true, text = message, pictures = pictures.size))
+        add(id, FilmChat.Line(fromUser = true, text = message, pictures = pictures, from = from))
         val runner = client() ?: return add(id, trouble("Sunucu bağlı değil. Ayarlar > Sunucu bölümünden bağlayabilirsin."))
         if (before.job.isNotEmpty()) {
             scope.launch {
@@ -149,7 +151,8 @@ class FilmController(
             return
         }
         works[id] = FilmWork("Gönderiliyor", sinceMs = now())
-        val history = before.talk.filterNot { it.isProblem }.map { PersistentVpsRunnerClient.Conversation.Turn(it.fromUser, it.text, it.pictures) }
+        val history = before.talk.filterNot { it.isProblem }.map { PersistentVpsRunnerClient.Conversation.Turn(it.fromUser, it.text, it.pictures.size) }
+        change(id) { it.copy(model = models.next.key) }
         scope.launch {
             val conversation = PersistentVpsRunnerClient.Conversation(id = id, message = message, history = history, images = pictures)
             runCatchingCancellable { withContext(Dispatchers.IO) { runner.createJob(request(conversation, before.wish.copy(from = from))) } }
@@ -161,6 +164,19 @@ class FilmController(
                     add(id, trouble(whyNotStarted(it)))
                 }
         }
+    }
+
+    /** True when the last message came to nothing and can be sent once more as it was. */
+    fun canTryAgain(id: String): Boolean = works[id] == null && chatOf(id).talk.let { talk -> talk.lastOrNull()?.isProblem == true && talk.any { it.fromUser } }
+
+    /** Sends the last message once more, in place of what became of it. */
+    fun tryAgain(id: String) {
+        if (!canTryAgain(id)) return
+        val talk = chatOf(id).talk
+        val at = talk.indexOfLast { it.fromUser }
+        val last = talk[at]
+        change(id) { it.copy(talk = talk.take(at)) }
+        say(id, last.text, last.pictures.filter { File(it).isFile }, last.from)
     }
 
     private fun whyNotStarted(e: Throwable): String =
@@ -291,7 +307,7 @@ class FilmController(
                 event.isCancelled -> trouble("Durduruldu. Yazarsan kaldığı yerden sürer.")
                 event.type == "completed" && event.answer.isNotEmpty() -> FilmChat.Line(fromUser = false, text = event.answer, version = version)
                 event.type == "completed" -> FilmChat.Line(fromUser = false, text = if (version > 0) "Film hazır." else "Bitti.", version = version)
-                else -> trouble(event.message.take(MAX_TROUBLE))
+                else -> trouble(FilmTrouble.inWords(event.message, ModelRef.parse(chatOf(id).model)))
             }
         change(id) { it.copy(job = "", atMs = now()) }
         add(id, line)
@@ -325,7 +341,6 @@ class FilmController(
 
     private companion object {
         const val MAX_ERROR = 160
-        const val MAX_TROUBLE = 400
         const val ID_LENGTH = 13
         const val NOT_READY = 503
         const val TAKEN = 409

@@ -138,6 +138,14 @@ class ChatViewModel(
             scope = viewModelScope,
             client = { if (settings.sandboxUrl.isBlank()) null else buildPersistentRunnerClient(runnerAddress) },
             request = { conversation, wish -> filmRequest(conversation, wish) },
+            models =
+                FilmModels(
+                    saved = settings.filmModel,
+                    save = { settings.filmModel = it },
+                    ofChat = ::modelOfNextJob,
+                    usable = { Provider.entries.filter { settings.keyFor(it).isNotBlank() }.flatMap { p -> modelOptionsFor(p).map { ModelRef(p, it) } } },
+                    about = ::priceLabel,
+                ),
             store = com.suarez.coder.data.FilmChats(File(app.filesDir, "films.json")),
             cache = File(app.cacheDir, "films"),
             onReady = { title, text -> CoderMissionNotification.notifyBriefing(app, "Video hazır: $title", text) },

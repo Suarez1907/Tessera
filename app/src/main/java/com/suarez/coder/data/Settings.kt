@@ -679,6 +679,11 @@ class Settings(
         get() = bool("project_notes", true)
         set(v) = putBool("project_notes", v)
 
+    /** "provider/model" that makes the films of the Video tab; blank = the model of the chat. */
+    var filmModel: String
+        get() = str("film_model")
+        set(v) = put("film_model", v.trim())
+
     /** "provider/model" between editor and architect for failed edits; blank = automatic, "none" = skip. */
     var escalationModel: String
         get() = str("escalation_model")

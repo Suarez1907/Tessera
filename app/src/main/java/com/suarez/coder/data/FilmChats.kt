@@ -14,6 +14,8 @@ data class FilmChat(
     val talk: List<Line>,
     /** The job on the runner that works on it now, or empty. */
     val job: String = "",
+    /** The key of the model that worked on it last, or empty. */
+    val model: String = "",
     val atMs: Long = System.currentTimeMillis(),
 ) {
     data class Line(
@@ -21,7 +23,10 @@ data class FilmChat(
         val text: String,
         /** The version of the film that came with it, or 0. */
         val version: Int = 0,
-        val pictures: Int = 0,
+        /** The files of the pictures that went along. */
+        val pictures: List<String> = emptyList(),
+        /** The version the change was asked for, or 0 for the newest. */
+        val from: Int = 0,
         /** Something went wrong, and this says what. */
         val isProblem: Boolean = false,
     )
@@ -34,12 +39,13 @@ data class FilmChat(
             .put("id", id)
             .put("wish", wish.toJson())
             .put("job", job)
+            .put("model", model)
             .put("atMs", atMs)
             .put(
                 "talk",
                 JSONArray(
                     talk.map {
-                        JSONObject().put("fromUser", it.fromUser).put("text", it.text).put("version", it.version).put("pictures", it.pictures).put("isProblem", it.isProblem)
+                        JSONObject().put("fromUser", it.fromUser).put("text", it.text).put("version", it.version).put("pictures", JSONArray(it.pictures)).put("from", it.from).put("isProblem", it.isProblem)
                     },
                 ),
             )
@@ -54,12 +60,16 @@ data class FilmChat(
                 wish = FilmWish.fromJson(o.optJSONObject("wish")),
                 talk =
                     (0 until talk.length()).mapNotNull { talk.optJSONObject(it) }.map {
-                        Line(it.optBoolean("fromUser"), it.optString("text"), it.optInt("version"), it.optInt("pictures"), it.optBoolean("isProblem"))
+                        Line(it.optBoolean("fromUser"), it.optString("text"), it.optInt("version"), picturesOf(it), it.optInt("from"), it.optBoolean("isProblem"))
                     },
                 job = o.optString("job"),
+                model = o.optString("model"),
                 atMs = o.optLong("atMs"),
             )
         }
+
+        /** The first version of the Video tab kept only their number here. */
+        private fun picturesOf(line: JSONObject): List<String> = line.optJSONArray("pictures")?.let { all -> (0 until all.length()).map { all.getString(it) } }.orEmpty()
     }
 }
 

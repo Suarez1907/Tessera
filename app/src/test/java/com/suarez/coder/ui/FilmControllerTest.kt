@@ -3,8 +3,10 @@ package com.suarez.coder.ui
 import android.os.Looper
 import com.suarez.coder.data.FilmChat
 import com.suarez.coder.data.FilmChats
+import com.suarez.coder.data.Provider
 import com.suarez.coder.execution.FilmWish
 import com.suarez.coder.execution.PersistentVpsRunnerClient
+import com.suarez.coder.llm.ModelRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -62,6 +64,13 @@ class FilmControllerTest {
         server.shutdown()
     }
 
+    private var savedModel = ""
+    private val models by lazy {
+        FilmModels(saved = savedModel, save = { savedModel = it }, ofChat = { ModelRef(Provider.AMD_TOKENLAB, "muse-ember-1.1") }, usable = {
+            listOf(ModelRef(Provider.AZURE_AI, "MAI-Thinking-1"), ModelRef(Provider.AWS_BEDROCK, "global.amazon.ergo-1.0"))
+        })
+    }
+
     private val store get() = FilmChats(folder.root.resolve("films.json"))
 
     private fun controller(hasRunner: Boolean = true): FilmController {
@@ -70,6 +79,7 @@ class FilmControllerTest {
             scope = scope,
             client = { client.takeIf { hasRunner } },
             request = { conversation, wish -> PersistentVpsRunnerClient.CreateJobRequest(repo = "", baseBranch = "", prompt = conversation.message, conversation = conversation, film = wish) },
+            models = models,
             store = store,
             cache = folder.root.resolve("cache"),
             onReady = { title, _ -> ready += title },
@@ -166,6 +176,58 @@ class FilmControllerTest {
         until { films.workOn(id) == null }
         assertTrue("Bütçe bitti" in films.item(id)!!.chat!!.talk.last().text)
         assertEquals("what went wrong is not told to the model as its own words", 1, bodyOf("POST /v2/jobs").getJSONObject("conversation").getJSONArray("history").length())
+    }
+
+    @Test
+    fun aRefusedKeyIsExplainedAndTheSameWishGoesToAnotherModel() {
+        val films = controller()
+        answers["POST /v2/jobs"] = { MockResponse().setBody("""{"jobId":"job-1","status":"queued"}""") }
+        answers["GET /v2/jobs/job-1/events"] = {
+            events("failed" to """{"message":"LLM HTTP 401 (implementer): {\"error\":{\"message\":\"Invalid Token Lab API key.\",\"code\":\"invalid_api_key\"}} (4sn · 0→0 · $0.00)"}""")
+        }
+        val picture = folder.newFile("one.jpg").apply { writeText("x") }.path
+        films.make("Yapay zekâ belgeseli", FilmWish(seconds = 30), listOf(picture, folder.root.resolve("gone.jpg").path))
+        val id = films.open!!
+        until { films.workOn(id) == null }
+        val said = films.item(id)!!.chat!!.talk.last()
+        assertTrue(said.text, said.isProblem && said.text.startsWith("AMD Token Lab API anahtarını kabul etmedi"))
+        assertTrue(films.canTryAgain(id))
+
+        models.choose(ModelRef(Provider.AWS_BEDROCK, "global.amazon.ergo-1.0"))
+        answers["GET /v2/jobs/job-1/events"] = { events("completed" to """{"answer":"Film hazır."}""") }
+        films.tryAgain(id)
+        until { films.workOn(id) == null }
+        assertEquals("the failed try is gone from the talk", listOf("Yapay zekâ belgeseli", "Film hazır."), films.item(id)!!.chat!!.talk.map { it.text })
+        assertEquals("only what is still there goes along", listOf(picture), films.item(id)!!.chat!!.talk.first().pictures)
+        assertEquals(30, bodyOf("POST /v2/jobs").getJSONObject("film").getInt("seconds"))
+        assertEquals("aws_bedrock/global.amazon.ergo-1.0", store.load().single().model)
+        assertFalse(films.canTryAgain(id))
+    }
+
+    @Test
+    fun theTroubleOfAModelIsSaidInPlainWords() {
+        val azure = ModelRef(Provider.AZURE_AI, "MAI-Thinking-1")
+        fun said(raw: String) = FilmTrouble.inWords(raw, azure)
+        assertTrue(said("LLM HTTP 403 (implementer): no"), "Azure AI API anahtarını kabul etmedi" in said("LLM HTTP 403 (implementer): no"))
+        assertTrue("bakiye" in said("LLM HTTP 402 (implementer): {}"))
+        assertTrue(said("LLM HTTP 404 (implementer): {}"), said("LLM HTTP 404 (implementer): {}").startsWith("Azure AI ${shortModel(azure.model)} modelini bulamadı"))
+        assertTrue("daha fazla istek" in said("LLM HTTP 429 (implementer): {}"))
+        assertTrue("tarafında bir sorun" in said("LLM HTTP 503 (implementer): {}"))
+        assertEquals("Azure AI isteği geri çevirdi: bad size", said("LLM HTTP 400 (implementer): bad size"))
+        assertEquals("Bütçe bitti", said("Bütçe bitti (12sn · 10→20 · $0.40)"))
+        assertTrue("without a known model", FilmTrouble.inWords("LLM HTTP 401 (implementer): x", null).startsWith("Modelin sağlayıcısı"))
+    }
+
+    @Test
+    fun theModelOfTheFilmsIsKeptAndCanGoBackToTheChats() {
+        assertEquals("muse-ember-1.1", models.next.model)
+        assertEquals("the one that was tried comes first", "global.amazon.ergo-1.0", models.all().first().model)
+        assertEquals(listOf("MAI-Thinking-1"), models.all("azure think").map { it.model })
+        models.choose(models.all("azure").single())
+        assertEquals("azure_ai/MAI-Thinking-1", savedModel)
+        assertEquals("MAI-Thinking-1", models.next.model)
+        models.choose(null)
+        assertEquals("" to "muse-ember-1.1", savedModel to models.next.model)
     }
 
     @Test

@@ -2464,6 +2464,8 @@ class PersistentVpsRunnerClient(
         fun collectModelBindings(
             settings: Settings,
             singleModelOverride: ModelRef? = null,
+            /** Chosen for exactly this job, so it does the work whatever the roles say. */
+            worker: ModelRef? = null,
         ): List<ModelBindingPayload> {
             val effectiveSingle = singleModelOverride?.takeIf { it.model.isNotBlank() }
             val payloads =
@@ -2478,7 +2480,11 @@ class PersistentVpsRunnerClient(
                         }
                     val resolved =
                         runCatching {
-                            RoleBindingResolver.resolve(settings, role, candidateOverride = candidate)
+                            if (worker != null && (role == AgentRole.IMPLEMENTER || role == AgentRole.AGENT)) {
+                                RoleBindingResolver.endpointOf(settings, role, worker)
+                            } else {
+                                RoleBindingResolver.resolve(settings, role, candidateOverride = candidate)
+                            }
                         }.getOrNull() ?: return@mapNotNull null
                     val explicitBinding = settings.roleBindingFor(role)
                     val isLocked =

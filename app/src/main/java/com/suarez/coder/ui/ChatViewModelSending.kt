@@ -674,7 +674,7 @@ internal fun ChatViewModel.filmRequest(
         repo = "",
         baseBranch = "",
         prompt = conversation.message,
-        modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings, activeSingleModelOverride(agent)),
+        modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings, activeSingleModelOverride(agent), worker = films.models.chosen),
         maxBudgetUsd = vpsJobBudgetUsd(settings.budgetUsd),
         freeTierMode = settings.freeTierModeEnabled,
         freeTierPool = PersistentVpsRunnerClient.freeTierPoolPayloads(settings),
