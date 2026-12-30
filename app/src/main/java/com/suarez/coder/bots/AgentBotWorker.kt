@@ -446,7 +446,7 @@ class AgentBotWorker(
                 throw ce
             } catch (_: Throwable) {
             }
-            val created = client.createJob(plan.request)
+            val created = client.createJob(plan.request.copy(githubToken = settings.githubToken))
             com.suarez.coder.notifications.CoderMissionService.start(
                 context,
                 com.suarez.coder.notifications.MissionSnapshot(
