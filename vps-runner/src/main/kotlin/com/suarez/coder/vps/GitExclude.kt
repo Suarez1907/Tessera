@@ -11,7 +11,9 @@ internal object GitExclude {
     val GENERATED =
         listOf(
             "__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".tox/", ".venv/", "*.egg-info/", ".coverage",
-            "node_modules/", ".next/", ".turbo/", ".parcel-cache/", ".nyc_output/", ".gradle/", ".kotlin/", ".DS_Store",
+            "node_modules/", ".next/", ".turbo/", ".parcel-cache/", ".nyc_output/", ".gradle/", ".gradle-home/", ".kotlin/", ".DS_Store",
+            // What a browser tool and programs with HOME in the worktree write.
+            ".playwright-mcp/", ".local/state/", ".local/share/",
         )
 
     /** Returns false when [worktree] is not a git worktree or the file cannot be written. */

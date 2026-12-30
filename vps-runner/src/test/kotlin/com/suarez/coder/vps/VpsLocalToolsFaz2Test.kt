@@ -182,4 +182,18 @@ class VpsLocalToolsFaz2Test {
     fun nearbyContextIsEmptyWhenNoAnchorExists() {
         assertEquals("", VpsLocalTools(tmp.newFolder("nc")).nearbyContext("alpha\nbeta\n", "zzzzzz"))
     }
+
+    @Test
+    fun ripgrepUnderstandsAQuotedName() {
+        org.junit.Assume.assumeTrue(VpsLocalTools.RIPGREP_AVAILABLE)
+        val dir = kotlin.io.path.createTempDirectory("rg").toFile()
+        try {
+            java.io.File(dir, "a.py").writeText("price(1)\nx = a.b[0]\nx = aXb[0]\n")
+            val tools = VpsLocalTools(root = dir)
+            org.junit.Assert.assertEquals("a.py:1: price(1)", tools.rgSearchRipgrep("\\b${Regex.escape("price")}\\b", dir))
+            org.junit.Assert.assertEquals("a.py:2: x = a.b[0]", tools.rgSearchRipgrep(Regex.escape("a.b[0]"), dir))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

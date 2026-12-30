@@ -1028,7 +1028,7 @@ class VpsLocalTools(
             mutableListOf(
                 "rg", "--line-number", "--no-heading", "--with-filename", "--color", "never",
                 "--max-filesize", "512K", "--hidden", "--glob", "!.git", "--max-columns", "400",
-                "--regexp", query, "--",
+                "--regexp", withoutJavaQuotes(query), "--",
             )
         // An explicit path matters: with none, rg reads stdin, which this process never closes.
         args += target.ifEmpty { "." }
@@ -1065,6 +1065,13 @@ class VpsLocalTools(
         val result = hits.joinToString("\n")
         return if (truncated) "$result\n$RG_SEARCH_TRUNCATED_MARKER" else result
     }
+
+    /**
+     * `Regex.escape` writes `\Q...\E`, which ripgrep refuses. Every search for callers then went to [rgSearchKotlin], and one
+     * review of a middling change spent six minutes on that before the Critic had read a line.
+     */
+    private fun withoutJavaQuotes(query: String): String =
+        JAVA_QUOTE.replace(query) { quoted -> quoted.groupValues[1].replace(RUST_META) { "\\${it.value}" } }
 
     private fun rgSearchKotlin(
         query: String,
@@ -3877,6 +3884,9 @@ class VpsLocalTools(
         const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
         private const val RG_TIMEOUT_SEC = 30L
         /** True when a real `rg` binary answers `--version` on PATH (checked once per JVM). */
+        private val JAVA_QUOTE = Regex("""\\Q(.*?)\\E""")
+        private val RUST_META = Regex("""[\\.+*?()|\[\]{}^$#&~-]""")
+
         internal val RIPGREP_AVAILABLE: Boolean by lazy {
             runCatching {
                 val p = ProcessBuilder("rg", "--version").redirectErrorStream(true).start()

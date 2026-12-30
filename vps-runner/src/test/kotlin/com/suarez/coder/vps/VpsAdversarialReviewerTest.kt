@@ -753,4 +753,14 @@ class VpsAdversarialReviewerTest {
     private fun chatCompletion(content: String): String = JSONObject()
         .put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
         .toString()
+
+    @Test
+    fun aBlockedReviewIsNotCalledAPass() {
+        val open = VpsAdversarialReviewer.Finding("HIGH", "a.py", "Division by zero.", "check first")
+        val fixed = VpsAdversarialReviewer.Finding("HIGH", "b.py", "Wrong name.", "rename")
+        val words = VpsAdversarialReviewer().summarize(VpsAdversarialReviewer.Result(VpsAdversarialReviewer.Verdict.FIX_REQUIRED, listOf(open)), 2, listOf(open, fixed))
+        assertFalse(words, "PASS" in words)
+        assertTrue(words, "Division by zero." in words.substringAfter("Çözülmemiş").substringBefore("Düzeltilen"))
+        assertTrue(words, "Wrong name." in words.substringAfter("Düzeltilen") && "Division" !in words.substringAfter("Düzeltilen"))
+    }
 }
