@@ -72,6 +72,9 @@ internal data class TaskContract(
             return out.toString().removeSuffix("{").trim()
         }
 
+        private val SKIPPED_FOLDERS = setOf(".git", ".tessera", ".gradle", ".gradle-home", ".venv", "node_modules", "build", "target", "__pycache__")
+        private const val MAX_WALKED = 50_000
+
         private val TRAILING_COMMA = Regex(""",(?=[)\]};])""")
 
         /** A comment starts after a space or a bracket; `//` in a URL and the slash and star of a file pattern do not start one. */
@@ -96,11 +99,28 @@ internal data class TaskContract(
         owns: (String) -> Boolean,
     ): TaskContract = TaskContract(files.filter(owns), declarations.filter { owns(it.file.orEmpty()) }, assertions)
 
+    /**
+     * Where the files stand, for those that are there. A task often leaves out the first folders of a path:
+     * `data_hub/app.py` for `services/data-hub/data_hub/app.py`.
+     */
+    private fun places(root: File): Map<String, String> {
+        val places = HashMap<String, String>()
+        val absent = files.filter { path -> if (File(root, path).exists()) places.put(path, path).let { false } else true }
+        if (absent.isEmpty()) return places
+        root
+            .walkTopDown()
+            .onEnter { it == root || it.name !in SKIPPED_FOLDERS }
+            .take(MAX_WALKED)
+            .forEach { file -> absent.forEach { if (file.path.endsWith("/$it")) places.putIfAbsent(it, file.relativeTo(root).path) } }
+        return places
+    }
+
     /** Files and declarations the task spells out that are not in [root] yet. */
     fun notYetThere(root: File): List<String> {
-        val missing = files.filterNot { File(root, it).exists() }
+        val places = places(root)
+        val missing = files.filter { it !in places }
         val absent =
-            declarations.filter { d -> d.file !in missing && File(root, d.file.orEmpty()).let { it.isFile && SourceOutline.find(it.path, it.readLines(), d.name).isEmpty() } }
+            declarations.filter { d -> d.file !in missing && File(root, places[d.file] ?: d.file.orEmpty()).let { it.isFile && SourceOutline.find(it.path, it.readLines(), d.name).isEmpty() } }
         return missing + absent.map { "${it.name} in ${it.file}" }
     }
 
@@ -110,7 +130,8 @@ internal data class TaskContract(
         changed: Collection<String>,
     ): List<String> {
         val gaps = ArrayList<String>()
-        val missing = files.filterNot { File(root, it).exists() }
+        val standing = places(root)
+        val missing = files.filter { it !in standing }
         if (missing.isNotEmpty()) gaps += "The task names ${plural(missing.size, "file")} that ${if (missing.size == 1) "does" else "do"} not exist: ${missing.joinToString(", ")}"
         val sources = HashMap<String, List<String>>()
 
@@ -119,7 +140,7 @@ internal data class TaskContract(
         val different = ArrayList<String>()
         for (d in declarations) {
             if (d.file in missing) continue
-            val places = (listOfNotNull(d.file) + changed).distinct().filter { SourceOutline.find(it, read(it), d.name).isNotEmpty() }
+            val places = (listOfNotNull(standing[d.file] ?: d.file) + changed).distinct().filter { SourceOutline.find(it, read(it), d.name).isNotEmpty() }
             when {
                 places.isEmpty() -> absent += "${d.name} (${d.file})"
                 places.none { has(squeeze(read(it).joinToString("\n")), d.signature) } -> different += "${d.signature} (${places.first()})"

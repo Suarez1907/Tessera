@@ -97,4 +97,14 @@ class TaskContractTest {
         source.writeText("data class Call(\n    val url: String = \"http://z/*/y\",\n    val waitMs: Long,\n)\n")
         assertEquals("the text of a string counts", 1, c.gaps(root, emptyList()).size)
     }
+
+    @Test
+    fun aPathWithoutItsFirstFoldersNamesTheFileThatEndsLikeIt() {
+        val file = File(tmp.root, "services/hub/docs/guide.md").apply { parentFile.mkdirs() }
+        val contract = TaskContract.extract(task)
+        assertTrue(contract.gaps(tmp.root, emptyList()).first().contains("docs/guide.md"))
+        file.writeText("guide")
+        assertTrue(contract.gaps(tmp.root, emptyList()).none { "docs/guide.md" in it })
+        assertTrue(contract.notYetThere(tmp.root).none { "docs/guide.md" in it })
+    }
 }

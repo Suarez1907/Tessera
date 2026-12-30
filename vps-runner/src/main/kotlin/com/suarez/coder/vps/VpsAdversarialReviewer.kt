@@ -390,18 +390,26 @@ class VpsAdversarialReviewer(
         result: Result,
         repairCycles: Int,
         fixedFindings: List<Finding>,
-    ): String =
-        buildString {
+    ): String {
+        val open = result.highOrCritical
+        // A finding that comes back after its repair is open, not fixed.
+        val fixed = fixedFindings.distinctBy { listOf(it.severity, it.file, it.issue) }.filter { old -> open.none { it.file == old.file } }
+        return buildString {
             when (result.verdict) {
                 Verdict.PASS -> append("PASS")
-                Verdict.FIX_REQUIRED -> append("PASS (yalnızca MEDIUM/LOW bulgular; push engellenmedi)")
+                Verdict.FIX_REQUIRED -> append(if (open.isEmpty()) "PASS (yalnızca MEDIUM/LOW bulgular; push engellenmedi)" else "FIX_REQUIRED")
                 Verdict.UNAVAILABLE -> append("UYARI — inceleme tamamlanamadı")
             }
             if (repairCycles > 0) append(" · $repairCycles onarım döngüsü")
-            if (fixedFindings.isNotEmpty()) {
+            if (open.isNotEmpty()) {
+                appendLine()
+                appendLine("Çözülmemiş HIGH/CRITICAL bulgular:")
+                open.forEach { appendLine("- [${it.severity}] ${it.file}: ${it.issue} → ${it.fix}") }
+            }
+            if (fixed.isNotEmpty()) {
                 appendLine()
                 appendLine("Düzeltilen HIGH/CRITICAL bulgular:")
-                fixedFindings.distinctBy { listOf(it.severity, it.file, it.issue) }.forEach {
+                fixed.forEach {
                     append("- [")
                         .append(it.severity)
                         .append("] ")
@@ -431,6 +439,7 @@ class VpsAdversarialReviewer(
                 append(" — yüksek/kritik bulgu yok.")
             }
         }.trim().take(6_000)
+    }
 
     internal fun deletedProtectionCandidates(diff: String): List<Pair<String, String>> {
         val addedByFile = LinkedHashMap<String, MutableSet<String>>()

@@ -197,6 +197,8 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
 import java.util.Locale
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -2459,8 +2461,15 @@ class VpsWheelJobRunner(
 
                     var diffUnavailableWarning: String? = null
 
+                    // Put together once and outside the time of a model: neither the fallback nor the second try reads the change anew.
+                    var parts: List<String>? = null
+
+                    suspend fun partsOfTheReview(): List<String> =
+                        parts ?: withContext(Dispatchers.IO) { adversarialReviewer.assembleContexts(tools, spec.baseBranch, reviewSecrets) }.also { parts = it }
+
                     suspend fun reviewWith(binding: VpsModelBinding): VpsAdversarialReviewer.Result =
                         runAdversarialReview(
+                            contexts = partsOfTheReview(),
                             reviewer = adversarialReviewer,
                             tools = tools,
                             baseBranch = spec.baseBranch,
@@ -2479,8 +2488,10 @@ class VpsWheelJobRunner(
                     suspend fun invokeCriticOnce(binding: VpsModelBinding = criticBinding): VpsAdversarialReviewer.Result =
                         try {
                             val fallback = alternateCriticBinding(spec, roles, binding) ?: binding
+                            val rounds = (partsOfTheReview().size + CRITIC_PARTS_AT_ONCE - 1) / CRITIC_PARTS_AT_ONCE
                             roleTimeoutGuard.execute(
                                 role = "critic",
+                                timeoutMs = roleTimeoutGuard.criticTimeoutMs * rounds.coerceAtLeast(1),
                                 fallbackModel = fallback.model,
                                 primary = { reviewWith(binding) },
                                 fallback = { reviewWith(fallback) },
@@ -2545,6 +2556,7 @@ class VpsWheelJobRunner(
                         }
                         review = invokeCriticOnce(retryBinding)
                     }
+                    review = criticVerifierContext.withoutEvidenceFindings(review)
                     if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
                         val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
                         val degradedDetail = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
@@ -2596,7 +2608,9 @@ class VpsWheelJobRunner(
                                         ),
                                 )
                                 throw StopException(
-                                    "Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary",
+                                    "Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi." +
+                                        (if (chat != null) " Değişiklik bu sohbette duruyor; \"devam et\" yazarsan oradan sürer." else "") +
+                                        "\n$safeSummary",
                                 )
                             }
                             fixedCriticFindings += blockers
@@ -3881,6 +3895,7 @@ class VpsWheelJobRunner(
             if (securityGateBlocksNonGradle(workerMessages, pytestSummary)) return TurnResult.NEXT
             verified = true
             gradleSummary = pytestSummary
+            criticVerifierContext.capture("pytest", pytest, workdir, 0, tail)
             handoffLedger.recordVerifiedFact("pytest geçti · $pytest · exit=0")
             handoffLedger.clearOpenFailures("gradle")
             bus.markVerifierPassed()
@@ -3904,6 +3919,7 @@ class VpsWheelJobRunner(
             handoffLedger.recordVerifiedFact(note)
             verified = true
             gradleSummary = skippedSummary
+            criticVerifierContext.captureOwnChecks(emptyList())
             return TurnResult.NEXT
         }
 
@@ -4027,9 +4043,10 @@ class VpsWheelJobRunner(
                         .put("task", "")
                         .put("round", turn)
                         .put("skipped", true)
-                        .put("message", "Yerel doğrulama yok: repoda Gradle sarmalayıcısı (gradlew) bulunmuyor; sonuç CI'dan okunacak"),
+                        .put("message", if (coreRuns) "Bu depoda Gradle yok; işçinin geçen testleri ve GitHub CI geçerli" else "Yerel doğrulama yok: repoda Gradle sarmalayıcısı (gradlew) bulunmuyor; sonuç CI'dan okunacak"),
                 )
                 handoffLedger.recordVerifiedFact("Yerel Gradle doğrulaması yok (gradlew bulunmuyor); doğrulama CI'da")
+                criticVerifierContext.captureOwnChecks(emptyList())
                 verified = true
                 gradleSummary = "SKIPPED — repoda gradlew yok; koşucu ayrıca derleme/test çalıştırmadı, doğrulama CI'da."
                 return TurnResult.NEXT
@@ -5376,6 +5393,13 @@ class VpsWheelJobRunner(
             /** The model at work. The main conversation can move to a stronger one while the job runs. */
             val worker: VpsModelBinding get() = branchWorker ?: roles.outer
 
+            /** The model that took over when the quota or the limit of [worker] was used up. It stays for the rest of the job. */
+            private var movedTo: VpsModelBinding? = null
+
+            /** How much of the conversation was there then. What another provider sealed in it means nothing to this one. */
+            private var messagesBeforeMove = 0
+            private val atWork: VpsModelBinding get() = movedTo ?: worker
+
             override fun isTakenBack(): Boolean = chat != null && branch == null && change.isTakenBack()
 
             private fun backups(): List<VpsModelBinding> =
@@ -5387,7 +5411,7 @@ class VpsWheelJobRunner(
                 }
 
             /** Claude's cache of the conversation holds for one effort only, and a thought of its own that was cut off cannot go back. */
-            private val isClaude: Boolean get() = ClaudeMessagesClient.serves(worker.baseUrl, worker.model)
+            private val isClaude: Boolean get() = ClaudeMessagesClient.serves(atWork.baseUrl, atWork.model)
 
             /** One model call. A model that fails hands over to the job's other models; a busy one is waited for. */
             private suspend fun call(
@@ -5398,21 +5422,40 @@ class VpsWheelJobRunner(
                 freeTier: FreeTierCallContext? = null,
             ): CoreReply {
                 val spentBefore = telemetry.estimatedUsd
-                val mayCut = toolDefinitions != null && !isClaude && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(worker).isOn("think_cap", LayerCost.FREE)
+                val mayCut = toolDefinitions != null && !isClaude && cutThoughts < MAX_CUT_THOUGHTS && coreSwitches(atWork).isOn("think_cap", LayerCost.FREE)
                 val decision = gearCtl.resolveTurnEffort(effort, recordTelemetry = true)
-                val resp =
-                    outlastOutages {
+                val asked = atWork
+                val kept = messagesBeforeMove.coerceAtMost(messages.size)
+                val sent = if (movedTo == null) messages else stripProviderSpecificMessageKeys(messages.take(kept)) + messages.drop(kept)
+                var isMoving = false
+                var usedUp: String? = null
+
+                fun note(
+                    type: String,
+                    payload: JSONObject,
+                ) {
+                    if (type == "model_budget_routed") {
+                        isMoving = true
+                        if (payload.optString("reason") == "quota_used_up") usedUp = payload.optString("fromModel")
+                    }
+                    emit(type, payload)
+                }
+
+                suspend fun answer() =
+                    outlastOutages { isDown ->
                         callLlmMessages(
                             watchdog = watchdog,
-                            binding = worker,
-                            messages = messages,
+                            binding = asked,
+                            messages = sent,
                             decision = decision,
                             includeTools = toolDefinitions != null,
                             readOnly = spec.readOnly,
                             secretMasker = secretMasker,
                             immutablePrefixCount = 1,
-                            sse = ::emit,
+                            sse = ::note,
                             freeTier = freeTier,
+                            // Moving costs the provider's cache of the conversation, so it takes more than a short breakdown.
+                            escalationCandidates = if (isDown) backups() else emptyList(),
                             stallFailoverCandidates = backups(),
                             customTools = toolDefinitions,
                             allowEmptyResponse = true,
@@ -5423,11 +5466,24 @@ class VpsWheelJobRunner(
                             live = ctx.live.takeIf { branch == null && toolDefinitions != null },
                         )
                     }
+                val resp =
+                    try {
+                        answer()
+                    } catch (e: IOException) {
+                        // The last error is that of the stand-in, but the user has to hear what began it.
+                        throw if (usedUp == null) e else IOException("$usedUp kotası bitti, yerine denenen model de yanıt vermedi: ${e.message}", e)
+                    }
+                if (isMoving && freeTier == null) {
+                    resp.servedBy?.takeIf { !sameModelBinding(it, asked) }?.let {
+                        movedTo = it
+                        messagesBeforeMove = messages.size
+                    }
+                }
                 cutThoughts = if (!resp.isUsable && resp.truncated) cutThoughts + 1 else 0
                 // A stream the reader cut has no token count of its own. Its input was the conversation so far, most of it cached.
                 val known = session?.contextTokens?.takeIf { resp.truncated && resp.usage.input == 0L && it > 0L }
                 val usage = if (known == null) resp.usage else resp.usage.copy(input = known, cached = known)
-                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, resp.servedBy ?: worker, usage, roleOverride = role)
+                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, resp.servedBy ?: asked, usage, roleOverride = role)
                 return CoreReply(
                     text = resp.text,
                     rawMessage = resp.rawMessage,
@@ -5444,13 +5500,13 @@ class VpsWheelJobRunner(
              * Sends a call again while the provider is down. The conversation has not changed, so waiting loses nothing,
              * and giving up would throw away all the work so far: a live job ended like that after 41 minutes.
              */
-            private suspend fun <T> outlastOutages(call: suspend () -> T): T {
+            private suspend fun <T> outlastOutages(call: suspend (isDown: Boolean) -> T): T {
                 val startedAt = watchdogClock()
                 var waitedMs = 0L
                 var pauseMs = FIRST_OUTAGE_PAUSE_MS
                 while (true) {
                     try {
-                        return call()
+                        return call(waitedMs > 0L)
                     } catch (e: Exception) {
                         if (!isProviderOutage(e) || waitedMs >= MAX_OUTAGE_PAUSES_MS || watchdogClock() - startedAt >= MAX_OUTAGE_MS) throw e
                         emit(
@@ -5486,11 +5542,11 @@ class VpsWheelJobRunner(
                 }
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "core_turn${branch?.subtask?.id.orEmpty()}")
                 // A cheap model makes up for its size by thinking longer, and its thinking costs next to nothing.
-                val thinksLonger = gear == WheelGear.GEAR_3_ARCHITECT || coreSwitches(worker).isOn("think", LayerCost.PAID)
+                val thinksLonger = gear == WheelGear.GEAR_3_ARCHITECT || coreSwitches(atWork).isOn("think", LayerCost.PAID)
                 val effort =
                     WheelGearAndThinkingController.TurnEffortContext(
-                        modelId = worker.model,
-                        roleEffortOverride = worker.effort.ifBlank { if (!isClaude) null else if (thinksLonger) "high" else ClaudeModel.DEFAULT_EFFORT },
+                        modelId = atWork.model,
+                        roleEffortOverride = atWork.effort.ifBlank { if (!isClaude) null else if (thinksLonger) "high" else ClaudeModel.DEFAULT_EFFORT },
                         isSingleFilePatch = true,
                         isVerifierBackpressure = thinksLonger,
                         repeatedErrorCount = failureStreak,
@@ -5841,6 +5897,15 @@ class VpsWheelJobRunner(
         private fun tellOfCode(news: JobConversation.CodeNews) =
             ctx.emit("code_back", JSONObject().put("message", news.text).put("details", JSONArray(news.details.map { tools.redactSensitiveText(it, sensitiveValues) })).put("failed", news.failed))
 
+        /** A user who asked why there was no pull request heard from the worker that it may not open one, and the change stayed where it was. */
+        private fun undeliveredWork(files: List<String>): String =
+            if (files.isEmpty()) {
+                ""
+            } else {
+                "[harness] Changes from earlier in this chat are in no pull request yet: ${files.take(MAX_CORE_HINT_FILES).joinToString(", ")}${if (files.size > MAX_CORE_HINT_FILES) " and ${files.size - MAX_CORE_HINT_FILES} more" else ""}. " +
+                    "When the user wants them delivered, asks for the pull request or says to go on and nothing is left to do, call finish: the change is then checked and its pull request opened."
+            }
+
         /** Runs the job on the core. Returns false when that could not be set up; the caller then takes the plain loop. */
         private suspend fun executeCore(): Boolean {
             val host: JobCoreHost
@@ -5857,7 +5922,8 @@ class VpsWheelJobRunner(
                 host = JobCoreHost(gear)
                 core = newCore(host)
                 val standing = if (inPullRequest.isEmpty() || spec.resumeHeadSha.isNotBlank()) "" else howThePullRequestStands()
-                val context = listOf(placesOfTheTask(), skillsForTheTask(), picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing).filter { it.isNotBlank() }
+                val undelivered = if (chat == null || spec.readOnly || inPullRequest.isNotEmpty()) "" else undeliveredWork(core.toolbox.changedPaths())
+                val context = listOf(placesOfTheTask(), skillsForTheTask(), picturesInWords(host.worker), fromBranches, opening?.context.orEmpty(), standing, undelivered).filter { it.isNotBlank() }
                 session =
                     if (opening == null || opening.earlier.isEmpty()) {
                         core.newSession(context.joinToString("\n\n"))
@@ -5945,7 +6011,9 @@ class VpsWheelJobRunner(
                         val editsBefore = session.work.editSeq
                         val tierBefore = cascadeTier
                         val outcome = work()
-                        val talked = outcome.stop == CoreStop.ANSWERED || outcome.stop == CoreStop.FINISHED && outcome.changedFiles.isEmpty()
+                        // After a finding of the Critic a plain reply says that nothing is left to repair, so the finished change is delivered.
+                        val repliedToCritic = criticRepairCycles > 0 && outcome.stop == CoreStop.ANSWERED && outcome.changedFiles.isNotEmpty() && heldPrUrl == null
+                        val talked = !repliedToCritic && outcome.stop == CoreStop.ANSWERED || outcome.stop == CoreStop.FINISHED && outcome.changedFiles.isEmpty()
                         // An answer closes nothing, unless the files were taken back on the way to it.
                         val takenBack = (outcome.stop == CoreStop.FINISHED || talked && session.work.editSeq != editsBefore) && host.isTakenBack()
                         if (chat != null && (talked || takenBack)) {
@@ -5973,7 +6041,7 @@ class VpsWheelJobRunner(
                             }
                         }
                         val leftOut = if (outcome.changedFiles.isEmpty()) emptyList() else core.toolbox.tree.leftOut()
-                        selfReview = outcome.summary + if (leftOut.isEmpty()) "" else "\n\n${Downloads.noteForUser(leftOut)}"
+                        selfReview = (if (repliedToCritic) workerSummaries.lastOrNull() ?: outcome.summary else outcome.summary) + if (leftOut.isEmpty()) "" else "\n\n${Downloads.noteForUser(leftOut)}"
                         lastWords = ""
                         workerSummaries += selfReview
                         allTouchedFiles += outcome.changedFiles
@@ -6244,6 +6312,10 @@ class VpsWheelJobRunner(
 
         private fun noteFinalChecks(session: CoreSession) {
             finalChecks = session.work.let { it.passedNow + listOfNotNull(it.lastCheck?.takeIf { last -> !last.passed && last.editSeq == it.editSeq }) }
+            // Without a build of the runner's own, the Critic goes by what the job ran itself.
+            if (gradleSummary.startsWith("SKIPPED")) {
+                criticVerifierContext.captureOwnChecks(listedChecks().map { CriticVerifierContext.OwnCheck(it.command, it.passed, it.failures.map(tools::redactSensitiveText)) })
+            }
         }
 
         private fun listedChecks(): List<CheckRun> =
@@ -6764,8 +6836,8 @@ class VpsWheelJobRunner(
         perCallTimeoutMs: Long = criticReviewTimeoutMs,
         verifierEvidence: String = "",
         stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
+        contexts: List<String> = reviewer.assembleContexts(tools, baseBranch, sensitiveValues),
     ): VpsAdversarialReviewer.Result {
-        val contexts = reviewer.assembleContexts(tools, baseBranch, sensitiveValues)
         if (contexts.size > 1) {
             sse?.invoke(
                 "critic_review",
@@ -6776,8 +6848,12 @@ class VpsWheelJobRunner(
             )
         }
         val summary = handoff?.renderSummary()?.takeIf { it.isNotBlank() }
-        val results =
-            contexts.mapIndexed { i, part ->
+        val atOnce = Semaphore(CRITIC_PARTS_AT_ONCE)
+
+        suspend fun review(
+            i: Int,
+            part: String,
+        ): VpsAdversarialReviewer.Result {
                 val context =
                     buildString {
                         summary?.let {
@@ -6791,7 +6867,7 @@ class VpsWheelJobRunner(
                             append(verifierEvidence)
                         }
                     }
-                try {
+                return try {
                     // Each part has the full critic budget: a split review must not time out because it has more calls.
                     withTimeout(perCallTimeoutMs.coerceAtLeast(1L)) {
                         criticCall(
@@ -6811,7 +6887,8 @@ class VpsWheelJobRunner(
                     if (contexts.size == 1) throw timeout
                     reviewer.parseResponse("").copy(warning = "zaman aşımı (parça ${i + 1})")
                 }
-            }
+        }
+        val results = coroutineScope { contexts.mapIndexed { i, part -> async { atOnce.withPermit { review(i, part) } } }.awaitAll() }
         return reviewer.mergeResults(results)
     }
 
@@ -7764,6 +7841,8 @@ class VpsWheelJobRunner(
         val buildHandoffMessages: (fromProvider: String, toEndpoint: FreePoolEndpoint) -> List<JSONObject>,
     )
 
+    private val effortsLoweredInJob = WeakHashMap<ExecutionWatchdog, ConcurrentHashMap<String, String>>()
+
     private suspend fun callLlmMessages(
         watchdog: ExecutionWatchdog,
         binding: VpsModelBinding,
@@ -7898,7 +7977,7 @@ class VpsWheelJobRunner(
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
 
-        fun buildPayload(
+        fun freshPayload(
             binding: VpsModelBinding,
             currentMessages: List<JSONObject>,
         ): JSONObject {
@@ -7965,6 +8044,22 @@ class VpsWheelJobRunner(
             unsupportedParams.stripKnownUnsupported(binding.baseUrl, binding.model, payload)
             return payload
         }
+        // An effort at which the model only thought and wrote nothing is not tried again in this job.
+        val lowerEfforts = synchronized(effortsLoweredInJob) { effortsLoweredInJob.getOrPut(watchdog) { ConcurrentHashMap() } }
+
+        fun effortKey(
+            of: VpsModelBinding,
+            effort: String,
+        ) = "${of.baseUrl}|${of.model}|${of.role}|$effort"
+
+        fun buildPayload(
+            binding: VpsModelBinding,
+            currentMessages: List<JSONObject>,
+        ): JSONObject =
+            freshPayload(binding, currentMessages).also { made ->
+                lowerEfforts[effortKey(binding, made.optString("reasoning_effort"))]?.let { made.put("reasoning_effort", it) }
+            }
+
         var body = buildPayload(activeBinding, outgoingMessages)
 
         fun buildRequest(payload: JSONObject): Request {
@@ -8427,6 +8522,22 @@ class VpsWheelJobRunner(
                         // Only a second 429 in the same call fails over, so one blip does not move the job to another model.
                         // The wait sits outside runWithIdleBreaker, so the idle watchdog never counts it as a stall.
                         // Free Tier calls skip this and rotate to another endpoint at once.
+                        // A quota that is used up stays so for days: no wait helps, only another model does.
+                        val isUsedUp = freeTier == null && freeRouter == null && res.code in QUOTA_HTTP_CODES + 429 && QUOTA_USED_UP.containsMatchIn(res.body)
+                        if (isUsedUp) {
+                            if (tryFailoverAfterFailure(
+                                    candidates = allStallCandidates,
+                                    eventType = "model_budget_routed",
+                                    reasonCode = "quota_used_up",
+                                    failureDescription = "kotası bitti",
+                                    httpCode = 429,
+                                    modelUnavailable = true,
+                                )
+                            ) {
+                                continue
+                            }
+                            throw IOException("LLM HTTP ${res.code} (${binding.role}): ${activeBinding.model} kotası bitti. ${res.body.take(200)}")
+                        }
                         if (res.code == 429 && rateLimitWaits == 0 && freeTier == null && freeRouter == null) {
                             // X5: without a Retry-After header the same model still gets one short wait, so a brief
                             // quota blip does not move the job to another model and drop its warm prompt cache.
@@ -8499,6 +8610,18 @@ class VpsWheelJobRunner(
                             res.code == 429 ||
                                 (res.code in QUOTA_HTTP_CODES && RoleTimeoutGuard.isRateLimitOrQuotaText(res.body))
                         if (finalRateLimited && freeTier == null && freeRouter == null) {
+                            // A limit that holds for minutes is no short jam. Another model of the job goes on, if there is one.
+                            if (rateLimitPacedMs >= RATE_LIMIT_PATIENCE_MS &&
+                                tryFailoverAfterFailure(
+                                    candidates = allStallCandidates,
+                                    eventType = "model_budget_routed",
+                                    reasonCode = "instant_failover_429",
+                                    failureDescription = "istek sınırı ${rateLimitPacedMs / 1_000L} sn'dir dolu",
+                                    httpCode = 429,
+                                )
+                            ) {
+                                continue
+                            }
                             val paceMs = rateLimitPaceMs(res.retryAfter, rateLimitPacedMs)
                             if (paceMs != null) {
                                 rateLimitPacedMs += paceMs
@@ -8587,6 +8710,7 @@ class VpsWheelJobRunner(
                         val currentEffort = body.optString("reasoning_effort", "")
                         val lowered = LlmRequestParams.lowerEffort(currentEffort)
                         if (lowered != null) {
+                            lowerEfforts[effortKey(activeBinding, currentEffort)] = lowered
                             body.put("reasoning_effort", lowered)
                             currentRequest = buildRequest(body)
                             sse?.invoke(
@@ -10150,6 +10274,15 @@ class VpsWheelJobRunner(
 
         /** Longest total time one model call may wait out rate limits before the job gives up on it. */
         const val RATE_LIMIT_PACING_BUDGET_MS: Long = 10L * 60L * 1000L
+
+        /** Paced waiting for the same model before another one of the job goes on. With the short retries in between, two minutes. */
+        private const val RATE_LIMIT_PATIENCE_MS: Long = 60L * 1000L
+
+        /** Not "exceeded your current quota": Gemini says that about a full minute too. */
+        private val QUOTA_USED_UP = Regex("insufficient[_ ]quota|used all your|billing hard limit|monthly quota", RegexOption.IGNORE_CASE)
+
+        /** Parts of one split review that are read at the same time. */
+        private const val CRITIC_PARTS_AT_ONCE = 3
 
         /** One rate-limit pacing wait when no Retry-After is given. */
         const val RATE_LIMIT_PACING_DEFAULT_MS: Long = 30_000L
