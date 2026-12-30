@@ -188,6 +188,8 @@ class PersistentVpsRunnerClient(
         val conversation: Conversation? = null,
         /** Set when the chat makes a film out of code. It has no repository then. */
         val film: FilmWish? = null,
+        /** The user's GitHub key. Without it the runner falls back to the one in its own environment, which may have expired. */
+        val githubToken: String = "",
     )
 
     /**
@@ -530,6 +532,7 @@ class PersistentVpsRunnerClient(
         }
         req.conversation?.let { payload.put("conversation", it.toJson()) }
         req.film?.let { payload.put("film", it.toJson()) }
+        if (req.film == null && req.githubToken.isNotBlank()) payload.put("githubToken", req.githubToken.trim())
         req.tuning?.let { t -> t.keys().forEach { k -> payload.put(k, t.get(k)) } }
         return payload
     }
@@ -608,9 +611,12 @@ class PersistentVpsRunnerClient(
     suspend fun warmUp(
         repo: String,
         baseBranch: String,
+        githubToken: String = "",
     ): WarmUp? {
         if (cleanBaseUrl.isBlank()) return null
-        val (code, answer) = runCatchingCancellable { ask("POST", "/v2/jobs/warm", JSONObject().put("repo", repo).put("baseBranch", baseBranch)) }.getOrNull() ?: return null
+        val body = JSONObject().put("repo", repo).put("baseBranch", baseBranch)
+        if (githubToken.isNotBlank()) body.put("githubToken", githubToken.trim())
+        val (code, answer) = runCatchingCancellable { ask("POST", "/v2/jobs/warm", body) }.getOrNull() ?: return null
         return if (code in 200..299) WarmUp(if (answer.has("abilities")) answer.optString("abilities") else null) else null
     }
 

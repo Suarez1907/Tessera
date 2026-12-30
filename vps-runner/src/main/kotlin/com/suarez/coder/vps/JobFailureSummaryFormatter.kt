@@ -23,6 +23,7 @@ object JobFailureSummaryFormatter {
     enum class Category(val label: String) {
         CANCELLED("iptal edildi"),
         AUTH("kimlik doğrulama/izin hatası"),
+        GITHUB_KEY("GitHub anahtarı geçersiz veya süresi dolmuş"),
         QUOTA("kota veya kredi bitti"),
         CONTEXT_LIMIT("bağlam sınırı aşıldı"),
         RATE_LIMIT("sağlayıcı istek sınırı (429)"),
@@ -92,6 +93,7 @@ object JobFailureSummaryFormatter {
         return when {
             status == "cancelled" || status == "canceled" -> Category.CANCELLED
             ModelRefusedException.TEXT.lowercase(Locale.ROOT) in error -> Category.REFUSED
+            GITHUB_KEY_REGEX.containsMatchIn(error) -> Category.GITHUB_KEY
             AUTH_REGEX.containsMatchIn(error) -> Category.AUTH
             QUOTA_REGEX.containsMatchIn(error) -> Category.QUOTA
             CONTEXT_REGEX.containsMatchIn(error) -> Category.CONTEXT_LIMIT
@@ -125,6 +127,7 @@ object JobFailureSummaryFormatter {
         return when (category) {
             Category.CANCELLED -> "Bilerek iptal edildiyse bir şey gerekmiyor; gerekirse $resume."
             Category.AUTH -> "Modelin API anahtarını veya GitHub iznini düzelt, sonra $resume."
+            Category.GITHUB_KEY -> "Uygulamada Ayarlar → GitHub sayfasına yeni bir anahtar gir, sonra $resume. Uygulaman eskiyse güncelle: eski sürümler bu anahtarı işe göndermez, sunucudaki kullanılır."
             Category.QUOTA -> "Başka bir sağlayıcı veya model seç ya da kotanın yenilenmesini bekle, sonra $resume."
             Category.CONTEXT_LIMIT -> "Görevi daha küçük parçalara böl ya da daha geniş bağlamlı bir model seç, sonra $resume."
             Category.RATE_LIMIT -> "Eşzamanlı işleri azalt ya da daha yüksek dakikalık sınırı olan bir modele geç, sonra $resume."
@@ -197,7 +200,7 @@ object JobFailureSummaryFormatter {
     internal fun redact(text: String): String =
         SECRET_PATTERNS.fold(text) { acc, regex -> regex.replace(acc, "[gizli]") }
 
-    private val NOT_RESUMABLE = setOf(Category.AUTH, Category.QUOTA, Category.REFUSED)
+    private val NOT_RESUMABLE = setOf(Category.AUTH, Category.GITHUB_KEY, Category.QUOTA, Category.REFUSED)
 
     private const val RATE_LIMIT_COUNT_THRESHOLD = 3
     private const val MAX_PARAGRAPH_CHARS = 700
@@ -207,6 +210,10 @@ object JobFailureSummaryFormatter {
 
     private val AUTH_REGEX =
         Regex("(status|http|code|error)[ :=]*(401|403)\\b|\\b(401|403) (unauthori[sz]ed|forbidden)|unauthori[sz]ed|forbidden|invalid[ _-]?api[ _-]?key|authentication|bad credentials")
+
+    /** What git says when GitHub turns the key down: it then asks for a user name, and nobody is there to answer. */
+    private val GITHUB_KEY_REGEX =
+        Regex("could not read (username|password) for '?https://github\\.com|authentication failed for '?https://github\\.com|invalid username or (token|password)")
     private val QUOTA_REGEX =
         Regex("insufficient_quota|quota|kota|billing|credit balance|exceeded your current|monthly limit")
     private val CONTEXT_REGEX =

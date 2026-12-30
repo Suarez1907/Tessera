@@ -662,6 +662,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
                     ).takeIf { it.length() > 0 }
             }.getOrNull(),
         conversation = conversation,
+        githubToken = settings.githubToken,
     )
 }
 
@@ -1761,6 +1762,18 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
     }
 }
 
+/** Where the runner already explained [error] since the last request, or -1. One failure is told once. */
+internal fun summaryOfFailure(
+    work: List<ChatMessage>,
+    error: String,
+): Int {
+    val start = error.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().replace('"', '\'').take(60)
+    if (start.isEmpty()) return -1
+    val asked = work.indexOfLast { it is ChatMessage.User && !it.isHarnessInternal }
+    val at = work.indexOfLast { it is ChatMessage.Notice && it.isError && start in it.text }
+    return if (at > asked) at else -1
+}
+
 internal fun ChatViewModel.applyVpsTerminalOutcome(
     sid: String,
     terminal: PersistentVpsRunnerClient.JobEvent?,
@@ -1796,8 +1809,11 @@ internal fun ChatViewModel.applyVpsTerminalOutcome(
         terminal.isFailed -> {
             val prefix = if (msgText.contains("HARD_STOP", ignoreCase = true)) "" else "HARD_STOP: "
             val base = "$prefix$msgText"
-            val text = if (footer != null && !base.contains(footer)) "$base\n$footer" else base
-            work += ChatMessage.Notice(text, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
+            val explained = summaryOfFailure(work, msgText)
+            val said = (work.getOrNull(explained) as? ChatMessage.Notice)?.text ?: base
+            val text = if (footer != null && !said.contains(footer)) "$said\n$footer" else said
+            val card = ChatMessage.Notice(text, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
+            if (explained >= 0) work[explained] = card else work += card
         }
 
         terminal.isCancelled -> {

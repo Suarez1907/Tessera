@@ -163,6 +163,7 @@ class LogEvolutionService(
                 l1RecentTurns = config.int("vps.l1RecentTurns"),
                 // Every measured value as a job field, so the replay runs exactly this candidate.
                 tuning = EvolvableConfig.runnerFields(config),
+                githubToken = settings.githubToken,
             )
             val job = runCatching { client.createJob(req) }.getOrNull() ?: return null
             var passed: Boolean? = null

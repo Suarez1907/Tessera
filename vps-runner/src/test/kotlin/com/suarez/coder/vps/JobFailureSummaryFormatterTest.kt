@@ -44,6 +44,20 @@ class JobFailureSummaryFormatterTest {
     }
 
     @Test
+    fun aGithubKeyThatIsTurnedDownIsNamed() {
+        for (said in listOf(
+            "could not read Username for 'https://github.com': terminal prompts disabled",
+            "Authentication failed for 'https://github.com/o/r.git/'",
+        )) {
+            val s = summarize(Input(status = "error", lastError = "git fetch başarısız (exit=128): fatal: $said"))
+            assertEquals(said, Category.GITHUB_KEY, s.category)
+            assertFalse(s.resumable)
+            assertTrue(s.paragraph, "GitHub anahtarı geçersiz" in s.paragraph)
+            assertTrue(s.nextStep, "Ayarlar → GitHub" in s.nextStep)
+        }
+    }
+
+    @Test
     fun quotaAndAuthAreNotResumableAsIs() {
         val quota = summarize(Input(status = "error", lastError = "insufficient_quota: You exceeded your current quota"))
         assertEquals(Category.QUOTA, quota.category)

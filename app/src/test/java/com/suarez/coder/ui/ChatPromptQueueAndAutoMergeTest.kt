@@ -252,6 +252,29 @@ class ChatPromptQueueAndAutoMergeTest {
     }
 
     @Test
+    fun aJobCarriesTheGithubKeyOfTheSettings() {
+        val vm = freshVm()
+        val sent = {
+            PersistentVpsRunnerClient("https://vps.example", "tok")
+                .buildCreateJobPayload(vm.buildVpsCreateJobRequest(a = vm.agent, repo = "o/r", baseBranch = "main", prompt = "x"))
+        }
+        vm.settings.githubToken = " gh-new "
+        assertEquals("gh-new", sent().optString("githubToken"))
+        vm.settings.githubToken = ""
+        assertFalse(sent().has("githubToken"))
+    }
+
+    @Test
+    fun aFailureThatTheRunnerExplainedIsToldOnce() {
+        val error = "git fetch başarısız (exit=128): fatal: could not read Username for \"https://github.com\""
+        val card = ChatMessage.Notice("İş durdu. Hata: '" + error.replace('"', '\'') + "'. Öneri: anahtarı yenile", isError = true)
+        assertEquals(1, summaryOfFailure(listOf(ChatMessage.User("yap"), card), error))
+        assertEquals(-1, summaryOfFailure(listOf(card, ChatMessage.User("yeniden")), error))
+        assertEquals(-1, summaryOfFailure(listOf(ChatMessage.User("yap"), card), "başka hata"))
+        assertEquals(-1, summaryOfFailure(listOf(ChatMessage.User("yap"), card), ""))
+    }
+
+    @Test
     fun queueAdvancesOnlyAfterCleanMergedCompletion() {
         val vm = freshVm()
         vm.settings.autoMergeOnGreenCi = true
